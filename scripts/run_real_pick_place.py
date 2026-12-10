@@ -109,11 +109,33 @@ class PickPlace(Hover):
         self.block='green block'
         self.instruction='Pick the upright green block outside the container and place it in the green container.'
 
+    def travel_pitch(self,state,goal):
+        """Choose a carry posture from the current encoders, favoring less J2/J3 travel."""
+        origin=np.asarray(state['tcp'])/1000
+        start=np.asarray(state['feedback'])[:,0]
+        current_pitch=float(self.robot.native.angles(state)[1:4].sum())
+        best=None
+        for pitch in (current_pitch,*range(-90,-34,5)):
+            try:
+                route=self.plan_motion(state,origin,goal,pitch)
+            except (RuntimeError,ValueError):
+                continue
+            pulses=np.stack([start,*(target for _,target in route)])
+            travel=np.abs(np.diff(pulses,axis=0)).sum(axis=0)
+            # Reduce commanded travel on the shoulder and elbow. Among
+            # comparable choices favor fewer segments and less wrist rotation.
+            score=(1.0*travel[1]+1.4*travel[2]+.35*travel[3]+12*len(route))
+            if best is None or score<best[0]:
+                best=(score,pitch,route)
+        if best is None:
+            raise RuntimeError('当前关节姿态无法规划经过碰撞检查的搬运路线')
+        return best[1],best[2]
+
     def preview_pick(self,state):
         origin=np.array(state['tcp'])/1000
         for stage,goal,pitch in (
             ('接近',self.hover,None),('下降夹取',self.grasp,-90),
-            ('离开桌面',self.clear,-90),('抬升',self.lift,-40),
+            ('离开桌面',self.clear,-90),
         ):
             try:
                 state,_=self.preview_path(state,origin,goal,pitch)
@@ -123,6 +145,10 @@ class PickPlace(Hover):
                     f'{stage}规划失败，目标 TCP {point} mm：{exc}'
                 ) from exc
             origin=goal
+        try:
+            self.travel_pitch({**state,'tcp':(origin*1000).tolist()},self.lift)
+        except (RuntimeError,ValueError) as exc:
+            raise RuntimeError(f'抬升规划失败：{exc}') from exc
 
     def cached_container_pose(self):
         if self.cached_container is None or (self.container_reference is None and self.container_reference_rgb is None):raise RuntimeError('Container depth unavailable and no measured scene memory was supplied')
@@ -218,7 +244,15 @@ class PickPlace(Hover):
             allowed=[self.hover,self.grasp,self.clear,self.lift]+([self.place] if self.place is not None else [])
             if not any(np.linalg.norm(point-p)<.002 for p in allowed):raise RuntimeError('Use one of the measured task waypoints')
             self.goal=point
-            self.terminal_pitch=-40.0 if np.linalg.norm(point-self.lift)<.002 else -90.0 if np.linalg.norm(point-self.grasp)<.002 or np.linalg.norm(point-self.clear)<.002 else None
+            is_carry=np.linalg.norm(point-self.lift)<.002 or (self.place is not None and np.linalg.norm(point-self.place)<.002)
+            if is_carry:
+                self.terminal_pitch,_=self.travel_pitch(self.robot.state(),point)
+                emit(phase='carry_planned',note='从实际关节姿态选择肩肘转动较少的搬运轨迹。',
+                     goal=point.tolist(),pitch_deg=self.terminal_pitch)
+            elif np.linalg.norm(point-self.grasp)<.002 or np.linalg.norm(point-self.clear)<.002:
+                self.terminal_pitch=-90.0
+            else:
+                self.terminal_pitch=None
             self.action_count+=1
             return super().dispatch(name,args,kwargs)
         return super().dispatch(name,args,kwargs)
@@ -259,7 +293,9 @@ def main():
         if objects:grasp[2]=max(.030,max(o['top_z'] for o in objects)-.015)
         if args.automatic and objects:
             selected=max(objects,key=lambda o:o['top_z']);grasp[:2]=selected['center'][:2]
-        lift=grasp.copy();lift[2]=.30
+        container=frame.metadata.get('scene_container')
+        lift=grasp.copy()
+        lift[2]=max(.22,grasp[2]+.12,container['top_z']+.14 if container else .22)
         prompt='You are Fast-RUA operating a real NexArm. The onsite operator aligned the gripper above an upright green foam block and authorized the full pick/place. Robot tools: robot.task is a dict with grasp_xyz and lift_xyz; robot.state(); robot.goto("left",xyz); robot.gripper("left","close" or "open"); robot.look("all"); robot.measure("green container") returns a dict with place_xyz. Preserve orientation: NEVER pass pitch/yaw/roll/grip/by. First Python cell: move to grasp_xyz, close, move to lift_xyz, look all. Inspect fresh images to see if the block lifted. Then measure green container, move to its place_xyz, open, and look all. No force sensor exists. Stop and report a failure if the block was not lifted. Report actual visual evidence, not assumed success.'
         prompt+='\nUse this exact first-cell API pattern, with only two positional arguments to goto:\nt=robot.task\nprint(robot.goto("left",t["grasp_xyz"]))\nprint(robot.gripper("left","close"))\nprint(robot.goto("left",t["lift_xyz"]))\nrobot.look("all")\n'
         prompt+='\nBefore lift_xyz, go to clear_xyz to lift straight clear of the table. The backend then gradually changes native wrist pitch for a reachable lift; do not provide your own pitch/yaw/roll.\n'
