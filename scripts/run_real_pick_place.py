@@ -1,10 +1,11 @@
-"""Continue the operator-aligned green-block grasp with real Fast-RUA tools."""
+"""Execute a measured tabletop pick and place with real Fast-RUA tools."""
 import json
 from pathlib import Path
 import sys
 import time
 import threading
 import argparse
+import re
 
 import cv2
 import httpx
@@ -14,6 +15,24 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
                             RemoteKernel,load_config,locate,emit)
 from nexarm_fastrua.real_trace import picture as trace_picture
+
+
+def requested_block(task):
+    """Recognize the supported pick/place targets for motion tool access."""
+    if task is None:
+        return 'green block'
+    task=task.lower()
+    if not re.search(r'绿色?\s*容器|\bgreen container\b', task):
+        return None
+    if not re.search(r'抓|夹|拿|\bpick\b|\bgrasp\b', task):
+        return None
+    if not re.search(r'放|投|\bplace\b|\bput\b|\bdrop\b', task):
+        return None
+    blocks=[label for label,pattern in (
+        ('blue block',r'蓝色?\s*(?:泡沫)?积木|\bblue (?:foam )?block\b'),
+        ('green block',r'绿色?\s*(?:泡沫)?积木|\bgreen (?:foam )?block\b'),
+    ) if re.search(pattern,task)]
+    return blocks[0] if len(blocks)==1 else None
 
 
 class PickPlace(Hover):
@@ -32,7 +51,22 @@ class PickPlace(Hover):
         self.resume_place_goal=None
         self.release_only=False
         self.observe_only=False
+        self.block='green block'
         self.instruction='Pick the upright green block outside the container and place it in the green container.'
+
+    def preview_pick(self,state):
+        origin=np.array(state['tcp'])/1000
+        for stage,goal,pitch in (
+            ('接近',self.hover,None),('下降夹取',self.grasp,-90),
+            ('离开桌面',self.clear,-90),('抬升',self.lift,-40),
+        ):
+            try:
+                state,_=self.preview_path(state,origin,goal,pitch)
+            except (RuntimeError,ValueError) as exc:
+                raise RuntimeError(
+                    f'{stage}路径不可达。请将积木挪近机械臂底座，保持竖立且在腕部相机画面内。'
+                ) from exc
+            origin=goal
 
     def cached_container_pose(self):
         if self.cached_container is None or (self.container_reference is None and self.container_reference_rgb is None):raise RuntimeError('Container depth unavailable and no measured scene memory was supplied')
@@ -119,21 +153,22 @@ class PickPlace(Hover):
 
     def _dispatch(self,name,args,kwargs):
         if name=='task':
-            if self.observe_only:return {'instruction':'Inspect the finished real pick/place from current images. Gripper is open. Do not drive anything.','stage':'verification'}
+            if self.observe_only:return {'instruction':self.instruction,'stage':'observation','motion_available':False}
             if self.place_only:return {'instruction':'The green block is held high. Measure the green container, move above its opening, inspect the real view, and release.','stage':'place','holding_sensor':False}
-            return {'instruction':self.instruction,'hover_xyz':self.hover.tolist(),'grasp_xyz':self.grasp.tolist(),'clear_xyz':self.clear.tolist(),'lift_xyz':self.lift.tolist(),'position_uncertainty_mm':15,'holding_sensor':False}
+            return {'instruction':self.instruction,'block':self.block,'hover_xyz':self.hover.tolist(),'grasp_xyz':self.grasp.tolist(),'clear_xyz':self.clear.tolist(),'lift_xyz':self.lift.tolist(),'position_uncertainty_mm':15,'holding_sensor':False}
         if name=='measure':
-            if args[0]=='green container':return self.container()
-            if args[0]=='green block':
+            target=args[0]
+            if target=='green container' and not self.observe_only:return self.container()
+            if target in ('blue block','green block','green container'):
                 f=self.cameras.capture('external',refresh=True)
                 with Sam3Client(self.robot.config['sam3_url'],timeout_s=30) as sam:
-                    masks=sam.segment(f.rgb,text='green block',min_score=.6)
-                    bins=sam.segment(f.rgb,text='green container',min_score=.6)
-                trace_picture(f.rgb,'SAM3 · green block · external',masks=masks,camera='external')
-                trace_picture(f.rgb,'SAM3 · container · external',masks=bins,camera='external')
+                    masks=sam.segment(f.rgb,text=target,min_score=.6)
+                    bins=sam.segment(f.rgb,text='green container',min_score=.6) if target!='green container' else []
+                trace_picture(f.rgb,f'SAM3 · {target} · 外部相机',masks=masks,camera='external')
+                if bins:trace_picture(f.rgb,'SAM3 · green container · 外部相机',masks=bins,camera='external')
                 region=max(bins,key=lambda m:m.score).mask if bins else None
                 return {'camera':'external','coordinate_frame':'pixels','gripper_open':self.robot.state()['feedback'][5][0]<1250,'objects':[{'box':list(map(int,m.box)),'score':float(m.score),'in_container_projection':float((m.mask&region).sum()/max(1,m.mask.sum())) if region is not None else None} for m in masks]}
-            raise RuntimeError('This task measures green block or green container')
+            raise RuntimeError('Available SAM3 targets: blue block, green block, green container')
         if name=='gripper':
             self.motion_started=True
             self.action_count+=1
@@ -155,17 +190,21 @@ def main():
     if args.verify_only:args.continue_release=True
     if args.continue_release:args.continue_place=True
     if args.continue_place:args.continue_held=True
+    block=requested_block(args.task)
+    observe_only=bool(args.task and block is None)
     config=load_config(args.config);robot=Console(config);cameras=Cameras(robot,config);kernel=None
     try:
-        if args.resume_grasp or args.continue_held:
+        if args.resume_grasp or args.continue_held or observe_only:
             frame=cameras.capture('head',refresh=True);objects=[]
-        else:frame,objects,_=locate(robot,cameras,config)
+        else:
+            emit(phase='perception',note=f'SAM3 · {block} · D405')
+            frame,objects,_=locate(robot,cameras,config,block=block)
         s=robot.state();current=np.array(s['tcp'])/1000
         # Onsite confirmation fixes the aligned XY. The tall block leaves ample
         # table clearance while the fingers engage its upper part.
         grasp=np.array(args.resume_grasp) if args.resume_grasp else current.copy()
-        if not args.resume_grasp and not args.continue_held:grasp[2]=max(.030,max(o['top_z'] for o in objects)-.015)
-        if args.automatic:
+        if objects:grasp[2]=max(.030,max(o['top_z'] for o in objects)-.015)
+        if args.automatic and objects:
             selected=max(objects,key=lambda o:o['top_z']);grasp[:2]=selected['center'][:2]
         lift=grasp.copy();lift[2]=.30
         prompt='You are Fast-RUA operating a real NexArm. The onsite operator aligned the gripper above an upright green foam block and authorized the full pick/place. Robot tools: robot.task is a dict with grasp_xyz and lift_xyz; robot.state(); robot.goto("left",xyz); robot.gripper("left","close" or "open"); robot.look("all"); robot.measure("green container") returns a dict with place_xyz. Preserve orientation: NEVER pass pitch/yaw/roll/grip/by. First Python cell: move to grasp_xyz, close, move to lift_xyz, look all. Inspect fresh images to see if the block lifted. Then measure green container, move to its place_xyz, open, and look all. No force sensor exists. Stop and report a failure if the block was not lifted. Report actual visual evidence, not assumed success.'
@@ -179,26 +218,41 @@ def main():
             prompt='You are Fast-RUA finishing a real NexArm pick/place. Grasp, lift and transfer already executed. Inspect BOTH attached CURRENT camera images. Determine whether the green block held by the gripper is above the green container opening. If it is above the opening, execute exactly: print(robot.gripper("left","open")); robot.look("all"). Inspect fresh images afterward and report whether the block is in the container. Do not move the arm or close again. If the placement is visibly unsafe, finish stuck. This is a real robot, not simulation.'
         if args.automatic:
             prompt='You are Fast-RUA controlling a REAL NexArm with wrist D405, external RGB, and SAM3. Complete the one approved task: pick the upright green foam block outside the green container and place it inside. robot.task is a dictionary with measured hover_xyz, grasp_xyz, clear_xyz, lift_xyz. All xyz are metres in NexArm base. Use ONLY robot.goto("left",xyz), robot.gripper("left","open" or "close"), robot.look("all"), robot.measure("green container"). goto has TWO positional arguments; NEVER pass pitch/yaw/roll/grip/by or a third positional argument. The NexArm backend handles native wrist pitch for the lift. First Python cell exactly:\nt=robot.task\nprint(robot.goto("left",t["hover_xyz"]))\nprint(robot.goto("left",t["grasp_xyz"]))\nprint(robot.gripper("left","close"))\nprint(robot.goto("left",t["clear_xyz"]))\nprint(robot.goto("left",t["lift_xyz"]))\nrobot.look("all")\nInspect fresh images for successful lifting. If held, next measure green container (returns dict with place_xyz), move there, and look all. Inspect above the opening before opening the gripper in the next cell. Then look all and inspect the actual result. Never assume success from motion alone. No confirmation questions; valid tool calls execute immediately.'
-        if args.task and not args.verify_only:
-            prompt=('You are Fast-RUA controlling a REAL NexArm. Follow the user task in robot.task.instruction. '
-                    'Available tools: robot.task (dictionary), robot.state(), robot.look("all"), '
-                    'robot.measure("green block" or "green container"), robot.goto("left",xyz), '
-                    'robot.gripper("left","open" or "close"). The measured motion skill currently supports ONLY '
-                    'the upright green block outside the green container and placing it in that container. '
-                    'For an observation-only task, use look, measure and state without moving or gripping. '
-                    'For another target or unsupported action, finish stuck with the actual limitation; never substitute a different task. '
-                    'For the supported pick/place, use task.hover_xyz then task.grasp_xyz, close, task.clear_xyz, '
-                    'task.lift_xyz and look. Inspect fresh images to verify lifting; measure green container for '
-                    'place_xyz, go there, look, inspect above the opening, then open and look again. '
-                    'goto has exactly TWO positional arguments and uses metres; no pitch/yaw/roll/grip/by. '
-                    'Call valid tools directly without asking confirmation. Inspect actual visual evidence before '
-                    'finish(status="success" or "failed" or "stuck",summary="actual result"). No force sensor exists.')
+        if args.task and not observe_only:
+            prompt=(
+                f'You are Fast-RUA controlling a real NexArm. Follow robot.task["instruction"]. '
+                f'SAM3 and D405 measured the requested {block}; the destination is the green container. '
+                'The four robot.task waypoints are in metres. goto accepts exactly two positional arguments. '
+                'The backend sets wrist pitch. For the requested pick/place, the first Python cell is:\n'
+                't=robot.task\n'
+                'print(robot.goto("left",t["hover_xyz"]))\n'
+                'print(robot.goto("left",t["grasp_xyz"]))\n'
+                'print(robot.gripper("left","close"))\n'
+                'print(robot.goto("left",t["clear_xyz"]))\n'
+                'print(robot.goto("left",t["lift_xyz"]))\n'
+                'robot.look("all")\n'
+                f'Inspect fresh images to check that the {block} lifted. If held, use '
+                'p=robot.measure("green container"); print(p); print(robot.goto("left",p["place_xyz"])); '
+                'robot.look("all"). Inspect above the opening before calling robot.gripper("left","open"), '
+                f'then look again. Use robot.measure("{block}") for external SAM3 evidence if needed. '
+                'Report the actual outcome via finish(status="success" or "failed" or "stuck",summary="..."). '
+                'For instructions outside this skill, finish stuck without issuing movement.'
+            )
+        if observe_only:
+            prompt=(
+                'You are Fast-RUA observing a real NexArm. Read the user task in robot.task["instruction"]. '
+                'Tools: robot.look("all"), robot.state(), robot.measure("blue block", "green block", '
+                'or "green container" as one string). Answer observation requests from the evidence. '
+                'If the task calls for motion, explain that this skill supports a single blue or green '
+                'upright block placed in the green container. Finish with the actual result.'
+            )
         if args.verify_only:
             prompt='You are Fast-RUA inspecting the actual result of a completed physical NexArm pick/place. The gripper already opened above the green container. Inspect BOTH current real images: determine whether the transferred green block is visible inside the green container and the gripper is empty. Do NOT move anything. Tools allowed: robot.look("all"), robot.measure("green block") returns external RGB pixel detections, robot.state(). Then call finish(status="success" or "failed" or "stuck", summary="what the real images show"). Never call goto or gripper during inspection. Do not assume success merely because commands completed.'
         conversation=Conversation(prompt,images_max=4,images_low=2);host=PickPlace(robot,cameras,objects,grasp,lift,conversation)
         if args.task:host.instruction=args.task
+        if block:host.block=block
         host.closed=args.continue_held
-        host.observe_only=args.verify_only
+        host.observe_only=args.verify_only or observe_only
         host.place_only=args.continue_place
         host.resume_place_goal=args.place_goal
         if args.continue_release:host.place=current.copy();host.release_only=True
@@ -207,13 +261,18 @@ def main():
         if frame.metadata.get('scene_container') and not args.container_center:host.cached_container=frame.metadata['scene_container']['center'][:2]
         if args.continue_held:host.clear[2]=max(.12,float(current[2]))
         host.goal=grasp
-        pictures=[conversation.picture(frame.rgb,'Current real D405 view of aligned green block',kind='look')]
+        if args.automatic and objects:
+            host.preview_pick(s)
+        pictures=[conversation.picture(frame.rgb,'Current real wrist D405 view',kind='look')]
         trace_picture(frame.rgb,'智能体输入 · D405')
         external=cameras.capture('external',refresh=True);pictures.append(conversation.picture(external.rgb,'Current real external view',kind='look'))
         if frame.metadata.get('scene_container') and not args.container_reference:host.container_reference_rgb=external.rgb.copy()
         trace_picture(external.rgb,'智能体输入 · 外部相机',camera='external')
         conversation.user(json.dumps(host.dispatch('task',(),{})),pictures)
-        emit(phase='pick_place_started',grasp_xyz=grasp.tolist(),lift_xyz=lift.tolist())
+        if host.observe_only:
+            emit(phase='observation',label='开始观察任务')
+        else:
+            emit(phase='pick_place_started',block=block,grasp_xyz=grasp.tolist(),lift_xyz=lift.tolist())
         kernel=RemoteKernel(config['model_url'],host.dispatch)
         with httpx.Client(timeout=180,trust_env=False) as api:
             for turn in range(6):
@@ -232,6 +291,9 @@ def main():
                 if host.attached:conversation.user('Fresh physical execution images. Check the actual outcome.',host.attached[:]);host.attached.clear()
                 if not calls:return
             emit(phase='model_finish',verdict={'status':'stuck','summary':'Model turn budget reached; inspect the actual execution record'},released=host.released)
+    except Exception as exc:
+        emit(phase='failed',note=str(exc))
+        raise
     finally:
         robot.close()
         if kernel:kernel.close()

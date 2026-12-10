@@ -31,15 +31,15 @@ from rua_harness.runtime.episode import TOOLS
 from rua_harness.vision.sam3_client import Sam3Client
 
 
-def locate(console,cameras,config):
+def locate(console,cameras,config,*,block='green block'):
     frame=cameras.capture('head',refresh=True)
     calibration=json.loads(Path(config['calibration']).read_text())
     transform=np.array(frame.metadata['T_base_mounts']['firmware_tcp'])@np.array(calibration['T_mount_camera'])
     k=frame.metadata['intrinsics']
     with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
-        masks=sam.segment(frame.rgb,text='green block',min_score=.6)
+        masks=sam.segment(frame.rgb,text=block,min_score=.6)
         containers=sam.segment(frame.rgb,text='green container',min_score=.6)
-    trace_picture(frame.rgb,'SAM3 · green block',masks=masks)
+    trace_picture(frame.rgb,f'SAM3 · {block} · D405',masks=masks)
     trace_picture(frame.rgb,'SAM3 · green container',masks=containers)
     container_mask=max(containers,key=lambda m:m.score).mask if containers else None
     if container_mask is not None:
@@ -48,9 +48,10 @@ def locate(console,cameras,config):
             z=frame.depth[y,x];p=np.c_[(x-k['ppx'])*z/k['fx'],(y-k['ppy'])*z/k['fy'],z];p=p@transform[:3,:3].T+transform[:3,3]
             center=(np.percentile(p,5,axis=0)+np.percentile(p,95,axis=0))/2
             frame.metadata['scene_container']={'center':center.tolist(),'top_z':float(np.percentile(p[:,2],95))}
+    outside_masks=[mask for mask in masks if container_mask is None
+                   or (mask.mask&container_mask).sum()/max(1,mask.mask.sum())<=.3]
     objects=[]
-    for mask in masks:
-        if container_mask is not None and (mask.mask&container_mask).sum()/max(1,mask.mask.sum())>.3:continue
+    for mask in outside_masks:
         interior=cv2.erode(mask.mask.astype(np.uint8),np.ones((5,5),np.uint8)).astype(bool)
         y,x=np.where(interior&np.isfinite(frame.depth)&(frame.depth>.08)&(frame.depth<1))
         if len(x)<30:continue
@@ -61,7 +62,19 @@ def locate(console,cameras,config):
         upper=points[points[:,2]>=top-.004]
         center=np.median(upper,axis=0)
         objects.append({'center':center.tolist(),'top_z':top,'score':float(mask.score),'pixel_box':list(map(int,mask.box))})
-    if not objects:raise RuntimeError('No green block with usable native D405 depth')
+    if not objects:
+        target='蓝色积木' if block=='blue block' else '绿色积木'
+        if masks and not outside_masks:
+            raise RuntimeError(f'D405 只在容器内识别到{target}，请将要抓取的积木竖立在容器外。')
+        if outside_masks:
+            raise RuntimeError(f'D405 识别到{target}，但目标没有足够的有效深度。请调整腕部视角，使积木完整可见。')
+        external=cameras.capture('external',refresh=True)
+        with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
+            seen=sam.segment(external.rgb,text=block,min_score=.6)
+        trace_picture(external.rgb,f'SAM3 · {block} · 外部相机',masks=seen,camera='external')
+        if seen:
+            raise RuntimeError(f'外部相机识别到{target}，但腕部 D405 看不到它。请把腕部画面对准积木和容器。')
+        raise RuntimeError(f'两路相机均未识别到{target}。请确认目标在桌面上且清晰可见。')
     selected=max(objects,key=lambda o:o['top_z'])
     goal=np.array(selected['center']);goal[2]=selected['top_z']+.10
     return frame,objects,goal
@@ -108,15 +121,20 @@ class Hover:
             return target
         raise RuntimeError('No collision-checked native IK path for the approved hover')
 
-    def preview(self):
-        s=self.robot.state();origin=np.array(s['tcp'])/1000
-        pitch=float(self.robot.native.angles(s)[1:4].sum())
-        count=max(1,int(np.ceil(np.linalg.norm(self.goal-origin)/.025)))
-        for i,point in enumerate(np.linspace(origin,self.goal,count+1)[1:],1):
-            desired=pitch if self.terminal_pitch is None else pitch+(self.terminal_pitch-pitch)*i/count
-            pulses=self.pulse_goal(s,point,desired)
+    def preview_path(self,state,origin,goal,terminal_pitch):
+        pitch=float(self.robot.native.angles(state)[1:4].sum())
+        count=max(1,int(np.ceil(np.linalg.norm(goal-origin)/.025)))
+        for i,point in enumerate(np.linspace(origin,goal,count+1)[1:],1):
+            desired=pitch if terminal_pitch is None else pitch+(terminal_pitch-pitch)*i/count
+            pulses=self.pulse_goal(state,point,desired)
             angles=np.rint(pulses*self.robot.native.slope+self.robot.native.intercept).astype(int)
-            s={**s,'feedback':np.c_[pulses,angles].tolist()}
+            state={**state,'feedback':np.c_[pulses,angles].tolist()}
+        return state,count
+
+    def preview(self):
+        state=self.robot.state()
+        origin=np.array(state['tcp'])/1000
+        _,count=self.preview_path(state,origin,self.goal,self.terminal_pitch)
         emit(phase='path_checked',goal=self.goal.tolist(),segments=count)
 
     def move(self):

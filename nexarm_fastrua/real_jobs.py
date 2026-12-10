@@ -26,9 +26,27 @@ class RealJobs:
         connection=HTTPConnection('127.0.0.1',8765,timeout=2)
         try:
             connection.request('GET','/api/state');response=connection.getresponse();s=json.loads(response.read())
-            return {k:s.get(k) for k in ('connected','power_ok','voltage','moving','operator_busy','tcp','angles','feedback','result','hz')}
+            return {k:s.get(k) for k in ('connected','port','power_ok','voltage','moving','operator_busy','read_only','tcp','angles','feedback','result','hz')}
         except Exception as error:return {'connected':False,'error':str(error)}
         finally:connection.close()
+
+    @staticmethod
+    def start_blocker(robot, job_active):
+        if job_active:
+            return '已有真机任务正在执行或停止'
+        if robot.get('error'):
+            return '暂时无法读取机械臂控制器状态'
+        if not robot.get('connected'):
+            if robot.get('port'):
+                return '机械臂六轴反馈已中断，请检查控制 USB 连接'
+            return '未连接机械臂控制 USB'
+        if not robot.get('power_ok'):
+            return '机械臂供电未就绪'
+        if robot.get('read_only'):
+            return '机械臂控制器处于只读模式'
+        if robot.get('moving') or robot.get('operator_busy'):
+            return '机械臂被占用，请等待当前操作结束'
+        return ''
 
     def list(self):
         jobs=[]
@@ -38,13 +56,17 @@ class RealJobs:
         return sorted(jobs,key=lambda j:j.get('started_at',0),reverse=True)[:50]
 
     def status(self,identifier=None):
-        with self.lock:result=dict(self.job or {'state':'idle'})
+        with self.lock:
+            result=dict(self.job or {'state':'idle'})
+            job_active=self.process is not None and self.process.poll() is None
         if identifier:
             if not identifier.isdigit():raise ValueError('Invalid run identifier')
             path=DATA/identifier/'job.json'
             if not path.is_file():raise ValueError('Run not found')
             result=json.loads(path.read_text())
-        result.update(robot=self.robot(),model='Fast-RUA-4B-SFT',vision='SAM3',hardware_motion=True)
+        robot=self.robot()
+        result.update(robot=robot,job_active=job_active,start_blocker=self.start_blocker(robot,job_active),
+                      model='Fast-RUA-4B-SFT',vision='SAM3',hardware_motion=True)
         connection=HTTPConnection('127.0.0.1',8765,timeout=2)
         try:
             connection.request('GET','/api/camera-info');response=connection.getresponse();result['cameras']=json.loads(response.read())
@@ -72,15 +94,14 @@ class RealJobs:
         task=task.strip()
         if len(task)>800:raise ValueError('任务请控制在 800 字以内')
         with self.lock:
-            if self.process and self.process.poll() is None:raise ValueError('已有真机任务正在执行')
-            state=self.robot()
-            if not state.get('connected') or not state.get('power_ok'):raise ValueError('机械臂连接或供电尚未就绪')
-            if state.get('moving') or state.get('operator_busy'):raise ValueError('机械臂当前被占用，请等待已有动作结束')
+            active=self.process is not None and self.process.poll() is None
+            blocker=self.start_blocker({} if active else self.robot(),active)
+            if blocker:raise ValueError(blocker)
             identifier=str(time.time_ns());folder=DATA/identifier;folder.mkdir(parents=True)
             self.job={'id':identifier,'state':'running','task':task,'started_at':time.time(),'recording':True,'mode':'real'}
             (folder/'job.json').write_text(json.dumps(self.job,ensure_ascii=False,indent=2))
             env=os.environ.copy();env.update(NEXARM_REAL_RUN_DIR=str(folder),PYTHONUNBUFFERED='1',OPENBLAS_NUM_THREADS='1')
-            command=[str(ROOT/'.venv/bin/python'),'-u',str(ROOT/'scripts/run_real_pick_place.py'),str(ROOT/'configs/nexarm.local.json'),'--automatic','--task',task]
+            command=[str(ROOT/'.venv/bin/python'),'-u',str(ROOT/'scripts/run_real_pick_place.py'),str(ROOT/'configs/nexarm.local.json'),'--automatic',f'--task={task}']
             output=(folder/'console.log').open('w')
             self.process=subprocess.Popen(command,cwd=ROOT,env=env,stdout=output,stderr=subprocess.STDOUT,start_new_session=True)
             process=self.process;job=self.job
