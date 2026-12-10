@@ -33,6 +33,26 @@ class ScenePoseError(RuntimeError):
     """The detected tabletop object cannot be localized in the calibrated workspace."""
 
 
+def container_footprint(detections):
+    """Fill the projected outline so the open mouth counts as inside."""
+    if not detections:
+        return None
+    mask=max(detections,key=lambda item:item.score).mask.astype(np.uint8)
+    pixels=cv2.findNonZero(mask)
+    if pixels is None or len(pixels)<3:
+        return None
+    outline=np.zeros_like(mask)
+    cv2.fillConvexPoly(outline,cv2.convexHull(pixels),1)
+    return outline.astype(bool)
+
+
+def outside_container(detections,footprint):
+    if footprint is None:
+        return detections
+    return [item for item in detections
+            if (item.mask&footprint).sum()/max(1,item.mask.sum())<=.3]
+
+
 def locate(console,cameras,config,*,block='green block'):
     frame=cameras.capture('head',refresh=True)
     calibration=json.loads(Path(config['calibration']).read_text())
@@ -50,8 +70,10 @@ def locate(console,cameras,config,*,block='green block'):
             z=frame.depth[y,x];p=np.c_[(x-k['ppx'])*z/k['fx'],(y-k['ppy'])*z/k['fy'],z];p=p@transform[:3,:3].T+transform[:3,3]
             center=(np.percentile(p,5,axis=0)+np.percentile(p,95,axis=0))/2
             frame.metadata['scene_container']={'center':center.tolist(),'top_z':float(np.percentile(p[:,2],95))}
-    outside_masks=[mask for mask in masks if container_mask is None
-                   or (mask.mask&container_mask).sum()/max(1,mask.mask.sum())<=.3]
+    outside_masks=outside_container(masks,container_footprint(containers))
+    if len(outside_masks)<len(masks):
+        emit(phase='pick_candidates_filtered',
+             note=f'按完整容器轮廓排除 {len(masks)-len(outside_masks)} 个容器内的候选目标')
     objects=[]
     for mask in outside_masks:
         interior=cv2.erode(mask.mask.astype(np.uint8),np.ones((5,5),np.uint8)).astype(bool)
@@ -66,16 +88,17 @@ def locate(console,cameras,config,*,block='green block'):
         objects.append({'center':center.tolist(),'top_z':top,'score':float(mask.score),'pixel_box':list(map(int,mask.box))})
     if not objects:
         target='蓝色积木' if block=='blue block' else '绿色积木'
-        if masks and not outside_masks:
-            raise RuntimeError(f'D405 只在容器内识别到{target}，请将要抓取的积木竖立在容器外。')
         if outside_masks:
             raise ScenePoseError(f'D405 识别到{target}，但目标没有足够的有效深度')
         external=cameras.capture('external',refresh=True)
         with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
             seen=sam.segment(external.rgb,text=block,min_score=.6)
+            bins=sam.segment(external.rgb,text='green container',min_score=.6) if seen else []
         trace_picture(external.rgb,f'SAM3 · {block} · 外部相机',masks=seen,camera='external')
-        if seen:
-            raise ScenePoseError(f'外部相机识别到{target}，腕部 D405 当前未看到目标')
+        if outside_container(seen,container_footprint(bins)):
+            raise ScenePoseError(f'外部相机识别到容器外的{target}，腕部 D405 当前未看到它')
+        if seen or masks:
+            raise RuntimeError(f'当前只在容器内识别到{target}')
         raise RuntimeError(f'两路相机均未识别到{target}。请确认目标在桌面上且清晰可见。')
     table_z=config['table_z_m']
     on_table=[item for item in objects if table_z-.020<=item['top_z']<=table_z+.200]
@@ -208,86 +231,15 @@ class Hover:
         if first:
             emit(phase="control_claimed",note="已取得机械臂控制权，任务期间持续发送心跳。")
 
-    @staticmethod
-    def tracking_axis(state):
-        reason=str(state.get('result'))
-        return next((i for i in range(5) if reason.startswith(f'J{i+1} 跟踪偏差')),None)
-
-    @staticmethod
-    def reached_with_joint_residual(state,point,target):
-        axis=Hover.tracking_axis(state)
-        if axis is None:
-            return False
-        actual=np.array(state['feedback'])[:,0]
-        error=np.abs(target-actual)
-        return (error[axis]<=20 and np.all(np.delete(error,axis)<=12)
-                and np.linalg.norm(np.array(state['tcp'])/1000-point)<=.015)
-
-    @staticmethod
-    def can_adjust_near_waypoint(state,point,target):
-        """Limit replanning to a tracking stop near the commanded endpoint."""
-        if Hover.tracking_axis(state) not in (1,2,3):
-            return False
-        error=np.abs(target-np.array(state['feedback'])[:,0])
-        return (np.max(error[:4])<=36 and np.max(error[4:])<=12
-                and np.linalg.norm(np.array(state['tcp'])/1000-point)<=.030)
-
-    def plan_joint_relief(self,state,point,planned,axis):
-        """Hold the lagging planar joint while solving the same TCP waypoint."""
+    def execute_segment(self,state,command):
         robot=self.robot
-        native=robot.native
-        measured=np.array(state['feedback'])[:,0]
-        actual=np.array(state['tcp'])/1000
-        angles=native.angles(state)
-        pitch=float(((planned*native.slope+native.intercept)/10)[1:4].sum())
-        candidates=[]
-        for offset in np.arange(-5,5.1,.5):
-            reference=angles.copy()
-            reference[3]=pitch+offset-reference[1]-reference[2]
-            try:
-                solutions=inverse(point,reference,native.parameters)
-            except ValueError:
-                continue
-            for solution in solutions:
-                target=native.pulses(solution)
-                if abs(target[axis]-measured[axis])>10:
-                    continue
-                target[axis]=measured[axis]
-                target[4:]=measured[4:]
-                native_angles=(target*native.slope+native.intercept)/10
-                error=float(np.linalg.norm(forward(native_angles,native.parameters)[:3,3]-point))
-                if error>.005 or abs(native_angles[1:4].sum()-pitch)>5:
-                    continue
-                try:
-                    self.check_joint_segment(measured,target,actual,point)
-                except ValueError:
-                    continue
-                candidates.append((error,float(np.linalg.norm(target-measured)),target))
-        return min(candidates,key=lambda candidate:candidate[:2])[2] if candidates else None
-
-    def execute_segment(self,state,command,*,point=None,allow_adjustment=False):
-        robot=self.robot
-        if point is None:
-            angles=(command*robot.native.slope+robot.native.intercept)/10
-            point=forward(angles,robot.native.parameters)[:3,3]
         angles=robot.check_joint_command(state,command)
         if not robot.owned or not state['armed']:
             self.ensure_control(state)
-        try:
-            robot.post("move-joints",{"angles":angles,"completion_tolerance_ticks":12})
-        except MotionRefused as exc:
-            latest=robot.state()
-            if not latest["armed"] and latest.get("result"):
-                raise MotionRefused(latest["result"]) from exc
-            raise
+        robot.post("move-joints",{"angles":angles})
         current=np.array(state['feedback'])[:,0]
         timeout=max(8,5+np.max(np.abs(command-current))/75)
-
-        def settled_or_adjustable(feedback):
-            return (self.reached_with_joint_residual(feedback,point,command)
-                    or (allow_adjustment and self.can_adjust_near_waypoint(feedback,point,command)))
-
-        return robot.wait_motion(timeout=timeout,accept_stopped=settled_or_adjustable)
+        return robot.wait_motion(timeout=timeout)
 
     def move(self):
         r=self.robot
@@ -301,31 +253,26 @@ class Hover:
         for leg,(point,pulses) in enumerate(route,1):
             state=r.state()
             r.check_joint_readiness(state)
-            actual=np.array(state["tcp"])/1000
-            current=np.array(state["feedback"])[:,0]
-            command=None
-            if 12<abs(pulses[2]-current[2])<=36 and np.linalg.norm(actual-point)<=.030:
-                command=self.plan_joint_relief(state,point,pulses,axis=2)
-            if command is None:
-                command=pulses.copy()
-                command[2]-=int(np.clip(pulses[2]-current[2],-6,6))
-                try:
-                    self.check_joint_segment(current,command,actual,point)
-                except ValueError:
-                    command=pulses
-                    self.check_joint_segment(current,command,actual,point)
-            state=self.execute_segment(state,command,point=point,allow_adjustment=True)
-            if not state['armed'] and not self.reached_with_joint_residual(state,point,command):
-                axis=self.tracking_axis(state)
-                command=self.plan_joint_relief(state,point,pulses,axis=axis)
-                if command is None:
-                    raise MotionRefused(f"{state['result']}。按当前位置无法补偿到目标路点")
-                emit(phase='joint_replan',note=f'按实测姿态重算路径，保持 J{axis+1}，由其余关节补偿。',
-                     actual_xyz=(np.array(state['tcp'])/1000).tolist(),goal=point.tolist())
-                state=self.execute_segment(state,command,point=point)
             actual=np.array(state['tcp'])/1000
-            emit(phase='physical_waypoint',leg=leg,actual_xyz=actual.tolist(),
-                 error_mm=float(np.linalg.norm(actual-point)*1000),settled_joint_residual=not state['armed'])
+            current=np.array(state['feedback'])[:,0]
+            try:
+                self.check_joint_segment(current,pulses,actual,point)
+                segments=[(point,pulses)]
+            except ValueError:
+                pitch=float(((pulses*r.native.slope+r.native.intercept)/10)[1:4].sum())
+                segments=self.plan_motion(state,actual,point,pitch)
+                emit(phase='joint_replan',goal=point.tolist(),
+                     note='从当前实测姿态重新规划剩余路点。')
+            for segment_point,command in segments:
+                actual=np.array(state['tcp'])/1000
+                current=np.array(state['feedback'])[:,0]
+                self.check_joint_segment(current,command,actual,segment_point)
+                state=self.execute_segment(state,command)
+                actual=np.array(state['tcp'])/1000
+                emit(phase='physical_waypoint',leg=leg,actual_xyz=actual.tolist(),
+                     error_mm=float(np.linalg.norm(actual-segment_point)*1000),
+                     target_pulses=command.tolist(),
+                     actual_pulses=[axis[0] for axis in state['feedback']])
         actual=np.array(state["tcp"])/1000
         error_mm=float(np.linalg.norm(self.goal-actual)*1000)
         if error_mm>15:

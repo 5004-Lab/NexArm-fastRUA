@@ -7,6 +7,7 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from nexarm_fastrua.native_kinematics import NativeGeometry
 from nexarm_fastrua.console_overlay import apply_calibration
+from nexarm_fastrua.bridge_motion import install_bridge_motion
 
 
 def main():
@@ -23,6 +24,7 @@ def main():
     metadata,signature=apply_calibration(kinematics,native,config['table_z_m'])
     from nexarm import server
     server.JOINTS=kinematics.JOINTS
+    install_bridge_motion(server)
     transmit=server.Controller.transmit
     def synchronized_transmit(self,link,frame):
         # A previous process may have exited with the follower still in bridge
@@ -32,21 +34,13 @@ def main():
             transmit(self,link,server.packet(server.BRIDGE_MODE,b'\x00'))
         return transmit(self,link,frame)
     server.Controller.transmit=synchronized_transmit
-    tick_motion=server.Controller.tick_motion
-    def calibrated_tick_motion(self,link,now):
-        entering=self.bridge_started is None
-        result=tick_motion(self,link,now)
-        if entering and self.bridge_started is not None:
-            # Normal-mode torque bookkeeping is not a bridge-mode enable ACK.
-            self.torque[:]=[None]*6
-        return result
-    server.Controller.tick_motion=calibrated_tick_motion
     original=server.Controller.snapshot
     def snapshot(self,client):
         result=original(self,client)
         result['fastrua_control_model_signature']=signature
         result['fastrua_native_geometry_signature']=native.signature
         result['fastrua_calibrated_model']=metadata
+        result['fastrua_bridge_completion']='encoder_stationary'
         return result
     server.Controller.snapshot=snapshot
     sys.argv=[sys.argv[0]]+sys.argv[3:]

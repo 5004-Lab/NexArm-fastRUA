@@ -9,6 +9,8 @@ from urllib.parse import urlsplit
 import httpx
 import numpy as np
 
+_STOPPED_RESULTS = ("坐标运动已停稳", "关节运动已停稳", "坐标运动完成", "关节运动完成")
+
 
 class MotionRefused(RuntimeError):
     pass
@@ -181,7 +183,7 @@ class Console:
             raise MotionRefused("Episode motion budget exhausted")
         self.motion_calls += 1
 
-    def wait_motion(self, timeout=40, *, closing_from=None, accept_stopped=None):
+    def wait_motion(self, timeout=40):
         deadline = time.monotonic() + timeout
         try:
             # The controller has a pending-command stage before moving becomes true.
@@ -192,19 +194,13 @@ class Console:
                     # The controller already stopped and released the lease.
                     self._stop.set()
                     self.owned = False
-                    if (s.get("connected") and s.get("power_ok") and s.get("hz",0)>0
-                            and not s.get("operator_busy") and not s.get("moving") and not s.get("settling")):
-                        closing_contact=(closing_from is not None and str(s.get("result")).startswith("J6 跟踪偏差")
-                                         and s["feedback"][5][0]>=closing_from+12)
-                        if closing_contact or (accept_stopped is not None and accept_stopped(s)):
-                            return s
                     raise MotionRefused(s.get("result") or "机械臂控制权已中断")
                 if not s.get("connected") or not s.get("power_ok"):
                     raise MotionRefused(s.get("result") or "机械臂反馈或供电中断")
                 if self._heartbeat_error:
                     raise MotionRefused(f"控制心跳中断：{self._heartbeat_error}")
                 if not s.get("moving") and not s.get("settling") and not s.get("task"):
-                    if not str(s.get("result", "")).startswith(("坐标运动完成", "关节运动完成")):
+                    if not str(s.get("result", "")).startswith(_STOPPED_RESULTS):
                         raise MotionRefused(f"Controller result: {s['result']}")
                     return s
                 time.sleep(.1)
@@ -230,6 +226,11 @@ class Console:
     def check_joint_command(self, state, target):
         """Validate the commanded interpolation of all six joints from live feedback."""
         self.check_joint_readiness(state)
+        if self.overlay_signature and state.get("fastrua_bridge_completion") != "encoder_stationary":
+            raise MotionRefused("真机控制器尚未加载新版 NexArm 运动模块")
+        target = np.asarray(target)
+        if target.shape != (6,) or not np.issubdtype(target.dtype, np.integer) or np.any((target < 0) | (target > 4095)):
+            raise ValueError("NexArm 需要六个 0–4095 的整数编码器目标")
         measured = np.asarray(state["feedback"])[:, 0]
         try:
             self.vendor_model.check_path(measured, target, self.vendor_model.joint_limits(measured))
@@ -246,8 +247,7 @@ class Console:
             raise MotionRefused("复位需要已加载的 NexArm 关节模型")
         positions = np.asarray(state["feedback"])[:,0]
         goal = np.asarray(model.SETUP["park_positions"])
-        tolerance = 12
-        if np.max(np.abs(goal - positions)) <= tolerance:
+        if np.array_equal(goal, positions):
             return dict(state, already_parked=True)
         try:
             plan = model.plan_park(positions.tolist(), model.joint_limits(positions))
@@ -257,16 +257,14 @@ class Console:
             target = np.asarray(phase["positions"])
             state = self.state()
             positions = np.asarray(state["feedback"])[:,0]
-            if np.max(np.abs(target - positions)) <= tolerance:
+            if np.array_equal(target, positions):
                 continue
             angles = self.check_joint_command(state, target)
             self._claim_control()
-            self.post("move-joints", {"angles": angles, "completion_tolerance_ticks": tolerance})
+            self.post("move-joints", {"angles": angles})
             state = self.wait_motion(timeout=max(8, 5 + np.max(np.abs(target - positions))/75))
         final_error = int(np.max(np.abs(goal - np.asarray(state["feedback"])[:,0])))
-        if final_error > tolerance:
-            raise MotionRefused(f"机械臂已停稳，复位仍有 {final_error} 个编码器计数的偏差")
-        return state
+        return dict(state, park_residual_ticks=final_error)
 
     def move(self, xyz):
         failures = self.gates()
@@ -277,13 +275,14 @@ class Console:
         if np.linalg.norm(target - current) > float(self.config.get("max_step_m", .04)):
             raise MotionRefused("Move exceeds max_step_m; use short observed steps")
         plan=self.preview(target)
+        if self.native is not None:
+            angles = self.check_joint_command(self.state(), plan["positions"])
+            action, payload = "move-joints", {"angles": angles}
+        else:
+            action, payload = "move-target", {"xyz": (target * 1000).tolist()}
         self.arm()
         self._budget()
-        if self.native is not None:
-            self.post("move-joints",{"angles":plan["angles_for_console_deg"],
-                                    "completion_tolerance_ticks":self.config.get('completion_tolerance_ticks',12)})
-        else:
-            self.post("move-target", {"xyz": (target * 1000).tolist()})
+        self.post(action, payload)
         result = self.wait_motion()
         measured = vector(result["tcp"]) / 1000
         if np.linalg.norm(measured - target) > .003:
@@ -299,16 +298,18 @@ class Console:
         value = float(opening)
         if not np.isfinite(value) or not 0 <= value <= 1:
             raise ValueError("Gripper opening must be within 0..1")
-        self.arm()
-        self._budget()
         closed, opened = self.config["gripper_closed_deg"], self.config["gripper_open_deg"]
         target = closed + value * (opened - closed)
-        self.post("move-joints", {"angles": [None] * 5 + [target],
-                                  "completion_tolerance_ticks":self.config.get('completion_tolerance_ticks',12)})
+        if self.vendor_model is not None:
+            state = self.state()
+            positions = np.asarray(state["feedback"])[:, 0].copy()
+            positions[5] = self.vendor_model.position_for_angle(5, target)
+            self.check_joint_command(state, positions)
+        self.arm()
+        self._budget()
+        self.post("move-joints", {"angles": [None] * 5 + [target]})
         s = self.wait_motion()
         actual = float(s["angles"][5])
-        if abs(actual - target) > 2:
-            raise MotionRefused("Gripper stopped before target; inspect obstruction/contact")
         return {"opening": (actual - closed) / (opened - closed), "holding": None,
                 "warning": "No force/contact sensor; visually verify grasp"}
 

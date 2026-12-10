@@ -11,7 +11,7 @@ import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
-                            RemoteKernel,ScenePoseError,load_config,locate,emit)
+                            RemoteKernel,ScenePoseError,container_footprint,load_config,locate,forward,emit)
 from nexarm_fastrua.real_trace import picture as trace_picture
 
 
@@ -70,7 +70,7 @@ def locate_for_pick(robot,cameras,config,block,*,automatic):
         angles[3]=view_pitch+offset-angles[1]-angles[2]
         target=measured.copy()
         target[3]=native.pulses(angles)[3]
-        if abs(target[3]-measured[3])<=12:
+        if target[3]==measured[3]:
             continue
         try:
             host.check_joint_segment(measured,target)
@@ -92,12 +92,21 @@ def locate_for_pick(robot,cameras,config,block,*,automatic):
 
 
 class PickPlace(Hover):
+    PICK_PITCHES=(-90.,-86.,-94.,-82.,-98.)
+    TABLE_SEPARATION_M=.040
+    WAYPOINT_TOLERANCE_M=.015
+
     def __init__(self,robot,cameras,objects,grasp,lift,conversation):
         super().__init__(robot,cameras,grasp,objects,conversation,True)
         self.grasp,self.lift=grasp,lift
-        self.clear=grasp.copy();self.clear[2]=.12
+        # Lift the same grasp point vertically. The part's lowest point
+        # initially rests at the table, so the rise is clearance plus
+        # the permitted Cartesian tracking error.
+        self.clear=grasp.copy()
+        self.clear[2]+=self.TABLE_SEPARATION_M+self.WAYPOINT_TOLERANCE_M
         self.hover=grasp.copy();self.hover[2]+=.115
         self.place=None;self.closed=False;self.released=False
+        self.gripped_at=None
         self.action_count=0
         self.cached_container=None
         self.container_reference=None
@@ -109,44 +118,66 @@ class PickPlace(Hover):
         self.block='green block'
         self.instruction='Pick the upright green block outside the container and place it in the green container.'
 
-    def travel_pitch(self,state,goal):
-        """Choose a carry posture from the current encoders, favoring less J2/J3 travel."""
-        origin=np.asarray(state['tcp'])/1000
+    def route_cost(self,state,route):
         start=np.asarray(state['feedback'])[:,0]
-        current_pitch=float(self.robot.native.angles(state)[1:4].sum())
+        pulses=np.stack([start,*(target for _,target in route)])
+        travel=np.abs(np.diff(pulses,axis=0)).sum(axis=0)
+        return float(1.0*travel[1]+1.4*travel[2]+.35*travel[3]+12*len(route))
+
+    def planned_state(self,state,route):
+        native=self.robot.native
+        target=route[-1][1]
+        angles=np.rint(target*native.slope+native.intercept).astype(int)
+        xyz=forward(angles/10,native.parameters)[:3,3]
+        return {**state,'feedback':np.c_[target,angles].tolist(),'tcp':(xyz*1000).tolist()}
+
+    def travel_pitch(self,state,goal,pitches=None):
+        """Choose a feasible posture with less shoulder and elbow travel."""
+        origin=np.asarray(state['tcp'])/1000
+        if pitches is None:
+            current_pitch=float(self.robot.native.angles(state)[1:4].sum())
+            pitches=(current_pitch,*range(-90,-34,5))
         best=None
-        for pitch in (current_pitch,*range(-90,-34,5)):
+        for pitch in pitches:
             try:
                 route=self.plan_motion(state,origin,goal,pitch)
             except (RuntimeError,ValueError):
                 continue
-            pulses=np.stack([start,*(target for _,target in route)])
-            travel=np.abs(np.diff(pulses,axis=0)).sum(axis=0)
-            # Reduce commanded travel on the shoulder and elbow. Among
-            # comparable choices favor fewer segments and less wrist rotation.
-            score=(1.0*travel[1]+1.4*travel[2]+.35*travel[3]+12*len(route))
+            score=self.route_cost(state,route)
             if best is None or score<best[0]:
                 best=(score,pitch,route)
         if best is None:
             raise RuntimeError('当前关节姿态无法规划经过碰撞检查的搬运路线')
         return best[1],best[2]
 
+    def grasp_and_separate(self,state):
+        """Select grasp and departure together before descending to the object."""
+        origin=np.asarray(state['tcp'])/1000
+        best=None
+        for pitch in self.PICK_PITCHES:
+            try:
+                descent=self.plan_motion(state,origin,self.grasp,pitch)
+                at_grasp=self.planned_state(state,descent)
+                _,separation=self.travel_pitch(at_grasp,self.clear,self.PICK_PITCHES)
+            except (RuntimeError,ValueError):
+                continue
+            score=self.route_cost(state,descent)+self.route_cost(at_grasp,separation)+abs(pitch+90)
+            if best is None or score<best[0]:
+                best=(score,pitch,self.planned_state(at_grasp,separation))
+        if best is None:
+            raise RuntimeError('当前目标没有同时满足下探和垂直离桌的轨迹')
+        return best[1],best[2]
+
     def preview_pick(self,state):
         origin=np.array(state['tcp'])/1000
-        for stage,goal,pitch in (
-            ('接近',self.hover,None),('下降夹取',self.grasp,-90),
-            ('离开桌面',self.clear,-90),
-        ):
-            try:
-                state,_=self.preview_path(state,origin,goal,pitch)
-            except (RuntimeError,ValueError) as exc:
-                point=' / '.join(f'{v*1000:.0f}' for v in goal)
-                raise RuntimeError(
-                    f'{stage}规划失败，目标 TCP {point} mm：{exc}'
-                ) from exc
-            origin=goal
         try:
-            self.travel_pitch({**state,'tcp':(origin*1000).tolist()},self.lift)
+            approach=self.plan_motion(state,origin,self.hover,None)
+            at_hover=self.planned_state(state,approach)
+        except (RuntimeError,ValueError) as exc:
+            raise RuntimeError(f'接近规划失败：{exc}') from exc
+        _,at_clear=self.grasp_and_separate(at_hover)
+        try:
+            self.travel_pitch(at_clear,self.lift)
         except (RuntimeError,ValueError) as exc:
             raise RuntimeError(f'抬升规划失败：{exc}') from exc
 
@@ -202,11 +233,15 @@ class PickPlace(Hover):
         target[5]=goal
         angles=r.check_joint_command(state,target)
         self.ensure_control(state)
-        r.post('move-joints',{'angles':[None]*5+[angles[5]],'completion_tolerance_ticks':12})
-        reached=r.wait_motion(timeout=15,closing_from=state['feedback'][5][0] if close else None)
+        r.post('move-joints',{'angles':[None]*5+[angles[5]]})
+        reached=r.wait_motion(timeout=15)
         self.closed=close;self.released=not close
-        return {'opening':opening,'actual_pulse':reached['feedback'][5][0],
-                'contact_candidate':not reached['armed'],'holding':None,'requires_visual_verification':True}
+        if close:
+            self.gripped_at=np.array(reached['tcp'])/1000
+        pulse=reached['feedback'][5][0]
+        return {'opening':opening,'actual_pulse':pulse,
+                'contact_candidate':close and state['feedback'][5][0]<pulse<goal,
+                'holding':None,'requires_visual_verification':True}
 
     def dispatch(self,name,args,kwargs):
         if self.observe_only and name in ('goto','gripper','home'):raise RuntimeError('Result inspection does not drive the robot')
@@ -233,7 +268,7 @@ class PickPlace(Hover):
                     bins=sam.segment(f.rgb,text='green container',min_score=.6) if target!='green container' else []
                 trace_picture(f.rgb,f'SAM3 · {target} · 外部相机',masks=masks,camera='external')
                 if bins:trace_picture(f.rgb,'SAM3 · green container · 外部相机',masks=bins,camera='external')
-                region=max(bins,key=lambda m:m.score).mask if bins else None
+                region=container_footprint(bins)
                 return {'camera':'external','coordinate_frame':'pixels','gripper_open':self.robot.state()['feedback'][5][0]<1250,'objects':[{'box':list(map(int,m.box)),'score':float(m.score),'in_container_projection':float((m.mask&region).sum()/max(1,m.mask.sum())) if region is not None else None} for m in masks]}
             raise RuntimeError('Available SAM3 targets: blue block, green block, green container')
         if name=='gripper':
@@ -249,8 +284,17 @@ class PickPlace(Hover):
                 self.terminal_pitch,_=self.travel_pitch(self.robot.state(),point)
                 emit(phase='carry_planned',note='从实际关节姿态选择肩肘转动较少的搬运轨迹。',
                      goal=point.tolist(),pitch_deg=self.terminal_pitch)
-            elif np.linalg.norm(point-self.grasp)<.002 or np.linalg.norm(point-self.clear)<.002:
-                self.terminal_pitch=-90.0
+            elif np.linalg.norm(point-self.grasp)<.002:
+                self.terminal_pitch,_=self.grasp_and_separate(self.robot.state())
+            elif np.linalg.norm(point-self.clear)<.002:
+                if self.gripped_at is not None:
+                    point=self.gripped_at.copy()
+                    point[2]+=self.TABLE_SEPARATION_M+self.WAYPOINT_TOLERANCE_M
+                    self.goal=point
+                    args=(args[0],point.tolist())
+                self.terminal_pitch,_=self.travel_pitch(self.robot.state(),point,self.PICK_PITCHES)
+                emit(phase='carry_planned',note='按夹持位置和离桌净空规划垂直抬升。',
+                     goal=point.tolist(),pitch_deg=self.terminal_pitch)
             else:
                 self.terminal_pitch=None
             self.action_count+=1
@@ -269,7 +313,8 @@ def main():
         try:
             emit(phase='park_started',note='按 NexArm 控制台的预设姿态复位。')
             state=robot.park()
-            note='当前姿态已在复位容差内。' if state.get('already_parked') else '已收到真机回位反馈。'
+            residual=state.get('park_residual_ticks',0)
+            note=f'已停稳，复位目标与实测最多相差 {residual} 个编码器计数。' if residual else '已收到真机回位反馈。'
             emit(phase='park_complete',note=note,actual_xyz=(np.array(state['tcp'])/1000).tolist())
         except Exception as exc:
             emit(phase='failed',note=str(exc))
@@ -348,7 +393,7 @@ def main():
         host.cached_container=args.container_center
         host.container_reference=args.container_reference
         if frame.metadata.get('scene_container') and not args.container_center:host.cached_container=frame.metadata['scene_container']['center'][:2]
-        if args.continue_held:host.clear[2]=max(.12,float(current[2]))
+        if args.continue_held:host.clear[2]=max(float(host.clear[2]),float(current[2]))
         host.goal=grasp
         if args.automatic and objects:
             host.preview_pick(s)

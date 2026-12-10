@@ -14,7 +14,7 @@ function renderControls() {
  label.classList.toggle('blocked',!!blocker&&!busy);
 }
 const clock=n=>`${String(Math.floor(n/60)).padStart(2,'0')}:${String(Math.floor(n%60)).padStart(2,'0')}`;
-const phaseNames={model_request:'Fast-RUA 正在推理',idle:'等待任务',initializing:'连接相机与机械臂',perception:'SAM3 识别与三维测量',observation_reposition:'恢复标定观测姿态',sam3:'SAM3 分割已返回',model_decision:'Fast-RUA 模型决策',tool_start:'执行模型工具调用',tool_end:'工具已返回',physical_waypoint:'机械臂真实运动',control_claimed:'控制权已取得',park_started:'机械臂复位中',park_complete:'机械臂已复位',j3_replan:'按实测关节位置调整轨迹',joint_replan:'按实测关节位置调整轨迹',carry_planned:'搬运轨迹已规划',python_result:'Python 调用已返回',container_measured:'容器三维位置已测量',container_scene_memory:'使用已核对的场景测量',model_finish:'模型结果核对',path_checked:'运动路径已检查',pick_place_started:'实机任务已启动',observation:'智能体获取真实画面',failed:'执行中断',completed:'本轮执行结束',stopped:'已停止',interrupted:'进程已中断'};
+const phaseNames={model_request:'Fast-RUA 正在推理',idle:'等待任务',initializing:'连接相机与机械臂',perception:'SAM3 识别与三维测量',observation_reposition:'恢复标定观测姿态',sam3:'SAM3 分割已返回',pick_candidates_filtered:'排除容器内的候选目标',model_decision:'Fast-RUA 模型决策',tool_start:'执行模型工具调用',tool_end:'工具已返回',physical_waypoint:'机械臂真实运动',control_claimed:'控制权已取得',park_started:'机械臂复位中',park_complete:'机械臂已复位',j3_replan:'按实测关节位置调整轨迹',joint_replan:'按实测关节位置调整轨迹',carry_planned:'搬运轨迹已规划',python_result:'Python 调用已返回',container_measured:'容器三维位置已测量',container_scene_memory:'使用已核对的场景测量',model_finish:'模型结果核对',path_checked:'运动路径已检查',pick_place_started:'实机任务已启动',observation:'智能体获取真实画面',failed:'执行中断',completed:'本轮执行结束',stopped:'已停止',interrupted:'进程已中断'};
 const names={task:'读取任务',state:'读取真实状态',look:'观察真实画面',measure:'SAM3 / 测量目标',goto:'移动机械臂',gripper:'夹爪开合'};
 const media=p=>'/fastrua/api/real/media?path='+encodeURIComponent(p);
 async function api(path,body){const r=await fetch('/fastrua/api/'+path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Sim-Key':token},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error||`HTTP ${r.status}`);return d;}
@@ -27,8 +27,10 @@ function timeline(s){const rows=[];for(const e of s.events||[]){
  else if(e.phase==='tool_end')rows.push(entry(`${names[e.name]||e.name} · ${e.error?'出错':'已返回'}`,e.error||'',e,a=>detail(a,e.error?'错误详情':'工具返回',e.error||e.result),!!e.error));
  else if(e.phase==='physical_waypoint'){
    const tcp=e.actual_xyz?.map(x=>(x*1000).toFixed(1)).join(' / ');
-   const residual=(e.settled_joint_residual||e.small_j3_residual)?` · 末端余差 ${Number(e.error_mm).toFixed(1)} mm，已到位`:'';
-   rows.push(entry(`真实运动 · 路点 ${e.leg}`,`TCP ${tcp} mm${residual}`,e));
+   const residual=Number.isFinite(e.error_mm)?` · 距目标 ${e.error_mm.toFixed(1)} mm`:'';
+   rows.push(entry(`真实运动 · 路点 ${e.leg}`,`TCP ${tcp} mm${residual}`,e,a=>{
+     if(e.actual_pulses)detail(a,'六轴编码器',{目标:e.target_pulses,实测:e.actual_pulses});
+   }));
  }
  else if(e.phase==='sam3')rows.push(entry(e.label||'SAM3 分割',`返回 ${e.detections?.length||0} 个真实分割实例`,e,a=>detail(a,'分割置信度与像素框',e.detections)));
  else if(e.phase==='python_result')rows.push(entry('Python 工具调用已结束',e.error?'执行返回错误':'已收到真实工具反馈',e,a=>{detail(a,'工具输出',e.output);detail(a,'错误详情',e.error);},!!e.error));
