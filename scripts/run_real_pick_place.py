@@ -11,7 +11,7 @@ import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
-                            RemoteKernel,ScenePoseError,load_config,locate,forward,emit)
+                            RemoteKernel,ScenePoseError,load_config,locate,emit)
 from nexarm_fastrua.real_trace import picture as trace_picture
 
 
@@ -79,11 +79,7 @@ def locate_for_pick(robot,cameras,config,block,*,automatic):
         planned_views+=1
         emit(phase='observation_reposition',note=f'{reason}。调整腕部视角后重新测量。',
              view=planned_views,pitch_deg=view_pitch+offset)
-        view_xyz=forward((target*native.slope+native.intercept)/10,native.parameters)[:3,3]
-        host.execute_segment(
-            state,target,
-            accept_stopped=lambda feedback:host.reached_with_joint_residual(feedback,view_xyz,target),
-        )
+        host.execute_segment(state,target)
         cameras.invalidate()
         emit(phase='perception',note=f'SAM3 · {block} · 第 {planned_views} 个自动视角')
         try:

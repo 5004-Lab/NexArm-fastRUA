@@ -209,26 +209,31 @@ class Hover:
             emit(phase="control_claimed",note="已取得机械臂控制权，任务期间持续发送心跳。")
 
     @staticmethod
-    def reached_with_joint_residual(state,point,target):
+    def tracking_axis(state):
         reason=str(state.get('result'))
-        if not reason.startswith(tuple(f'J{i} 跟踪偏差' for i in range(1,6))):
+        return next((i for i in range(5) if reason.startswith(f'J{i+1} 跟踪偏差')),None)
+
+    @staticmethod
+    def reached_with_joint_residual(state,point,target):
+        axis=Hover.tracking_axis(state)
+        if axis is None:
             return False
         actual=np.array(state['feedback'])[:,0]
         error=np.abs(target-actual)
-        return (np.max(error[:5])<=20 and np.count_nonzero(error[:5]>12)<=1 and error[5]<=12
+        return (error[axis]<=20 and np.all(np.delete(error,axis)<=12)
                 and np.linalg.norm(np.array(state['tcp'])/1000-point)<=.015)
 
     @staticmethod
-    def j3_near_waypoint(state,point,target):
+    def can_adjust_near_waypoint(state,point,target):
         """Limit replanning to a tracking stop near the commanded endpoint."""
-        if not str(state.get('result')).startswith('J3 跟踪偏差'):
+        if Hover.tracking_axis(state) not in (1,2,3):
             return False
         error=np.abs(target-np.array(state['feedback'])[:,0])
         return (np.max(error[:4])<=36 and np.max(error[4:])<=12
                 and np.linalg.norm(np.array(state['tcp'])/1000-point)<=.030)
 
-    def plan_j3_relief(self,state,point,planned):
-        """Keep J3 at the settled encoder value and reach the same TCP with J2/J4."""
+    def plan_joint_relief(self,state,point,planned,axis):
+        """Hold the lagging planar joint while solving the same TCP waypoint."""
         robot=self.robot
         native=robot.native
         measured=np.array(state['feedback'])[:,0]
@@ -245,9 +250,9 @@ class Hover:
                 continue
             for solution in solutions:
                 target=native.pulses(solution)
-                if abs(target[2]-measured[2])>10:
+                if abs(target[axis]-measured[axis])>10:
                     continue
-                target[2]=measured[2]
+                target[axis]=measured[axis]
                 target[4:]=measured[4:]
                 native_angles=(target*native.slope+native.intercept)/10
                 error=float(np.linalg.norm(forward(native_angles,native.parameters)[:3,3]-point))
@@ -260,8 +265,11 @@ class Hover:
                 candidates.append((error,float(np.linalg.norm(target-measured)),target))
         return min(candidates,key=lambda candidate:candidate[:2])[2] if candidates else None
 
-    def execute_segment(self,state,command,*,accept_stopped=None):
+    def execute_segment(self,state,command,*,point=None,allow_adjustment=False):
         robot=self.robot
+        if point is None:
+            angles=(command*robot.native.slope+robot.native.intercept)/10
+            point=forward(angles,robot.native.parameters)[:3,3]
         angles=robot.check_joint_command(state,command)
         if not robot.owned or not state['armed']:
             self.ensure_control(state)
@@ -274,7 +282,12 @@ class Hover:
             raise
         current=np.array(state['feedback'])[:,0]
         timeout=max(8,5+np.max(np.abs(command-current))/75)
-        return robot.wait_motion(timeout=timeout,accept_stopped=accept_stopped)
+
+        def settled_or_adjustable(feedback):
+            return (self.reached_with_joint_residual(feedback,point,command)
+                    or (allow_adjustment and self.can_adjust_near_waypoint(feedback,point,command)))
+
+        return robot.wait_motion(timeout=timeout,accept_stopped=settled_or_adjustable)
 
     def move(self):
         r=self.robot
@@ -292,7 +305,7 @@ class Hover:
             current=np.array(state["feedback"])[:,0]
             command=None
             if 12<abs(pulses[2]-current[2])<=36 and np.linalg.norm(actual-point)<=.030:
-                command=self.plan_j3_relief(state,point,pulses)
+                command=self.plan_joint_relief(state,point,pulses,axis=2)
             if command is None:
                 command=pulses.copy()
                 command[2]-=int(np.clip(pulses[2]-current[2],-6,6))
@@ -301,18 +314,15 @@ class Hover:
                 except ValueError:
                     command=pulses
                     self.check_joint_segment(current,command,actual,point)
-            state=self.execute_segment(
-                state,command,
-                accept_stopped=lambda feedback:(self.reached_with_joint_residual(feedback,point,command)
-                                                 or self.j3_near_waypoint(feedback,point,command)),
-            )
+            state=self.execute_segment(state,command,point=point,allow_adjustment=True)
             if not state['armed'] and not self.reached_with_joint_residual(state,point,command):
-                command=self.plan_j3_relief(state,point,pulses)
+                axis=self.tracking_axis(state)
+                command=self.plan_joint_relief(state,point,pulses,axis=axis)
                 if command is None:
-                    raise MotionRefused(f"{state['result']}。保持 J3 的补偿轨迹不可达")
-                emit(phase='j3_replan',note='按停稳后的实测姿态重算路径，保持 J3，补偿肩关节和腕关节。',
+                    raise MotionRefused(f"{state['result']}。按当前位置无法补偿到目标路点")
+                emit(phase='joint_replan',note=f'按实测姿态重算路径，保持 J{axis+1}，由其余关节补偿。',
                      actual_xyz=(np.array(state['tcp'])/1000).tolist(),goal=point.tolist())
-                state=self.execute_segment(state,command)
+                state=self.execute_segment(state,command,point=point)
             actual=np.array(state['tcp'])/1000
             emit(phase='physical_waypoint',leg=leg,actual_xyz=actual.tolist(),
                  error_mm=float(np.linalg.norm(actual-point)*1000),settled_joint_residual=not state['armed'])
