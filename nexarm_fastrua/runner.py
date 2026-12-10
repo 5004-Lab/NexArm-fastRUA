@@ -89,6 +89,11 @@ def run_episode(config, instruction, output, *, execute=False, turns=10):
                     cell = kernel.run(args["code"])
                     entry["cells"].append(asdict(cell))
                     conversation.tool(call["id"], (cell.output + ("\nERROR: " + cell.error if cell.error else ""))[:16000])
+                    if cell.error and execute:
+                        console.stop()
+                        result["ended_by"] = "live_tool_error"
+                        finished = True
+                        break
                     if cell.stopped:
                         finished = True
                         break

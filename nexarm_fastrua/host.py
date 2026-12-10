@@ -28,16 +28,29 @@ class NexArmHost:
         self.scene.bind(cameras.views)
         self.mask_id = 0
         self.last_metric_stamp = None
+        self.faulted = None
 
     def dispatch(self, tool, args, kwargs):
         if tool not in PUBLIC:
             raise CallFailed("RobotError", f"NexArm does not expose {tool}")
+        if self.faulted and tool in ("goto", "gripper", "home"):
+            raise CallFailed("NotExecuted", f"Episode locked after a tool failure: {self.faulted}")
         try:
             return getattr(self, tool)(*args, **kwargs)
         except MotionRefused as exc:
+            self._trip(exc)
             raise CallFailed("NotExecuted", str(exc)) from exc
         except (ValueError, RuntimeError, TimeoutError) as exc:
+            self._trip(exc)
             raise CallFailed("RobotError", str(exc)) from exc
+
+    def _trip(self, exc):
+        if self.console.allow_motion:
+            self.faulted = str(exc)
+            try:
+                self.console.stop()
+            except Exception:
+                pass
 
     @staticmethod
     def arm_name(arm):

@@ -1,6 +1,7 @@
 from io import BytesIO
 import json
 import struct
+import sys
 import time
 
 import httpx
@@ -181,3 +182,25 @@ def test_released_qwen35_xml_tool_format_and_multiline_python():
     assert code == 'x = 1\nif x < 2:\n    print(robot.state())'
     with pytest.raises(ValueError, match="Incomplete"):
         parse_reply(text[:-12])
+
+
+@pytest.mark.skipif(sys.version_info < (3, 10), reason="Upstream host requires supported Python >=3.10")
+def test_live_tool_refusal_latches_episode_and_blocks_later_motion():
+    from types import SimpleNamespace
+    from nexarm_fastrua.host import NexArmHost
+    from rua_harness.kernel.host import CallFailed
+    events = []
+    host = NexArmHost.__new__(NexArmHost)
+    host.console = SimpleNamespace(allow_motion=True, stop=lambda: events.append("stop"))
+    host.faulted = None
+
+    def refuse(*args, **kwargs):
+        raise MotionRefused("target not reachable")
+
+    host.goto = refuse
+    host.gripper = lambda *args: events.append("gripper")
+    with pytest.raises(CallFailed, match="not reachable"):
+        host.dispatch("goto", ("left", [.1, 0, .1]), {})
+    with pytest.raises(CallFailed, match="Episode locked"):
+        host.dispatch("gripper", ("left", "close"), {})
+    assert events == ["stop"]

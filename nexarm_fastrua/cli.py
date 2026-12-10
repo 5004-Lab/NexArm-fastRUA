@@ -82,6 +82,11 @@ def main():
     c = commands.add_parser("calibrate", help="fit camera-to-base transform with held-out physical points")
     c.add_argument("--points", required=True)
     c.add_argument("--output", required=True)
+    b = commands.add_parser("chessboard", help="capture real checkerboard RGB-D and camera-relative pose; no robot motion")
+    b.add_argument("--columns", type=int, required=True, help="inner corners per row, not square count")
+    b.add_argument("--rows", type=int, required=True, help="inner corner rows")
+    b.add_argument("--square-mm", type=float, required=True)
+    b.add_argument("--output", required=True)
     a = p.parse_args()
     try:
         if a.command == "calibrate":
@@ -97,6 +102,16 @@ def main():
         config = load_config(a.config)
         if a.command == "doctor":
             return doctor(config, a.output)
+        if a.command == "chessboard":
+            from .chessboard import capture_board
+            console = Console(config)
+            try:
+                frame = Cameras(console, config).capture("head", refresh=True)
+                result = capture_board(frame, a.output, columns=a.columns, rows=a.rows, square_mm=a.square_mm)
+                print(json.dumps({k:v for k,v in result.items() if k not in ("pixels", "board_points_m", "camera_depth_points_m")}, indent=2))
+                return 0
+            finally:
+                console.close()
         from .runner import run_episode
         result = run_episode(config, a.task, a.output, execute=a.execute, turns=a.turns)
         print(json.dumps({"result": str(Path(a.output).resolve()/"result.json"),
