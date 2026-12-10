@@ -15,7 +15,9 @@ import numpy as np
 class Recorder:
     def __init__(self, directory):
         self.directory=Path(directory)
-        (self.directory/'frames').mkdir(parents=True,exist_ok=True)
+        self.record=os.environ.get('NEXARM_SIM_RECORD','0')=='1'
+        self.directory.mkdir(parents=True,exist_ok=True)
+        if self.record:(self.directory/'frames').mkdir(exist_ok=True)
         self.started=time.time()
         self.sequence=0
         self.latest=None
@@ -57,16 +59,17 @@ class Recorder:
             temporary=self.directory/(cam+'.next.jpg')
             temporary.write_bytes(encoded.tobytes())
             temporary.replace(self.directory/(cam+'.jpg'))
-            (self.directory/'frames'/f'{self.sequence:06d}-{cam}.jpg').write_bytes(encoded.tobytes())
-        self.latest=np.concatenate(images,axis=1).tobytes()
-        if self.thread is None:
+            if self.record:(self.directory/'frames'/f'{self.sequence:06d}-{cam}.jpg').write_bytes(encoded.tobytes())
+        if self.record:self.latest=np.concatenate(images,axis=1).tobytes()
+        if self.record and self.thread is None:
             self.thread=threading.Thread(target=self.video,daemon=True)
             self.thread.start()
         state={'sequence':self.sequence,'step':sim.steps,'horizon':sim.horizon,
                'sim_seconds':round(sim.steps*.05,2),'wall_seconds':round(time.time()-self.started,3),
                'captured_at':time.time(),'success':bool(sim.success),'fps':10}
         temp=self.directory/'state.next.json';temp.write_text(json.dumps(state));temp.replace(self.directory/'state.json')
-        with (self.directory/'frames.jsonl').open('a') as output:output.write(json.dumps(state)+'\n')
+        if self.record:
+            with (self.directory/'frames.jsonl').open('a') as output:output.write(json.dumps(state)+'\n')
 
     def close(self):
         self.finished.set()

@@ -160,7 +160,9 @@ class Console:
                 self._heartbeat_error = str(exc)
                 # Losing the lease also stops the existing controller; request a stop immediately.
                 try:
-                    self.post("stop")
+                    state=self.state()
+                    if state.get('armed') or state.get('moving'):
+                        self.post("stop")
                 except Exception:
                     pass
                 return
@@ -178,7 +180,7 @@ class Console:
             while time.monotonic() < deadline:
                 s = self.state()
                 if not s.get("connected") or not s.get("power_ok") or not s.get("armed") or self._heartbeat_error:
-                    raise MotionRefused("Motion interrupted: power, ownership or feedback lost")
+                    raise MotionRefused(f"Motion interrupted: {s.get('result') or 'power, ownership or feedback lost'}; heartbeat={self._heartbeat_error}")
                 if not s.get("moving") and not s.get("settling") and not s.get("task"):
                     if not str(s.get("result", "")).startswith(("坐标运动完成", "关节运动完成")):
                         raise MotionRefused(f"Controller result: {s['result']}")
@@ -201,7 +203,8 @@ class Console:
         self.arm()
         self._budget()
         if self.native is not None:
-            self.post("move-joints",{"angles":plan["angles_for_console_deg"]})
+            self.post("move-joints",{"angles":plan["angles_for_console_deg"],
+                                    "completion_tolerance_ticks":self.config.get('completion_tolerance_ticks',12)})
         else:
             self.post("move-target", {"xyz": (target * 1000).tolist()})
         result = self.wait_motion()
@@ -223,7 +226,8 @@ class Console:
         self._budget()
         closed, opened = self.config["gripper_closed_deg"], self.config["gripper_open_deg"]
         target = closed + value * (opened - closed)
-        self.post("move-joints", {"angles": [None] * 5 + [target]})
+        self.post("move-joints", {"angles": [None] * 5 + [target],
+                                  "completion_tolerance_ticks":self.config.get('completion_tolerance_ticks',12)})
         s = self.wait_motion()
         actual = float(s["angles"][5])
         if abs(actual - target) > 2:

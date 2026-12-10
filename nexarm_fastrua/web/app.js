@@ -19,11 +19,13 @@ function failure(s){
   return '';
 }
 function ending(s){
+  if(s.success===true)return '模拟器已确认任务目标满足。';
   if(failure(s))return failure(s);
   if(s.result?.end==='turn_limit')return `达到 ${s.turn_limit} 轮模型预算，任务目标尚未满足。`;
   if(s.result?.step>=s.result?.step_limit&&!s.success)return '模拟器动作步数已耗尽，任务目标尚未满足。';
-  return s.result?.finish?.summary||s.result?.end||'结果与完整记录已保存。';
+  return s.result?.finish?.summary||s.result?.end||'本轮已结束。';
 }
+const successfulStop=(s,error)=>(s.success===true||s.live?.success===true)&&/the environment reports SUCCESS: the task is complete/i.test(error||'');
 function details(parent,title,content){if(!content)return;const d=document.createElement('details'),s=document.createElement('summary'),p=document.createElement('pre');s.textContent=title;p.textContent=content;d.append(s,p);parent.append(d);}
 function event(title,text,t,extra,failed=false){
   const d=document.createElement('article');d.className=`event${failed?' error':''}`;
@@ -39,11 +41,13 @@ function timeline(s){
     if(e.kind==='reply')list.push(event(`第 ${e.turn} 轮 · 模型决策`,e.text||`已生成 ${(e.calls||[]).length} 个工具调用 · 推理 ${e.seconds||0}s`,e.t));
     if(e.kind==='tool_start'){
       const end=ended.get(e.tool_id),text=end?.error||end?.output|| (e.name==='goto'&&!e.dry_run?'执行真实仿真动作，画面随物理步骤更新。':'');
-      list.push(event(`${e.dry_run?'规划预览 · ':''}${toolNames[e.name]||e.name}${end?(end.error?' · 出错':' · 已返回'):''}`,text.slice(0,250),e.t,d=>{details(d,'调用参数',`${e.args||''} ${e.kwargs||''}`);if(text.length>250)details(d,'完整返回信息',text);},!!end?.error));
+      const done=successfulStop(s,end?.error);
+      list.push(event(`${e.dry_run?'规划预览 · ':''}${toolNames[e.name]||e.name}${end?(done?' · 任务完成':end.error?' · 出错':' · 已返回'):''}`,done?'模拟器目标已满足，动作正常结束。':text.slice(0,250),e.t,d=>{details(d,'调用参数',`${e.args||''} ${e.kwargs||''}`);if(text.length>250)details(d,'完整返回信息',text);},!!end?.error&&!done));
     }
     if(e.kind==='cell_start'){
       const c=byCell.get(e.cell)||byTurn.get(e.turn);
-      list.push(event(`第 ${e.turn} 轮 · Python 工具调用`,c?`${c.error?'执行出错':'已执行'} · 物理步 ${c.step_before??'—'} → ${c.step_after??'—'}${c.seconds!==undefined?` · ${c.seconds}s`:''}`:'执行中',e.t,d=>{details(d,'模型生成的代码',e.code);if(c){details(d,'工具输出',c.output);details(d,'错误详情',c.error);}},!!c?.error));
+      const done=successfulStop(s,c?.error);
+      list.push(event(`第 ${e.turn} 轮 · Python 工具调用`,c?`${done?'任务完成':c.error?'执行出错':'已执行'} · 物理步 ${c.step_before??'—'} → ${c.step_after??'—'}${c.seconds!==undefined?` · ${c.seconds}s`:''}`:'执行中',e.t,d=>{details(d,'模型生成的代码',e.code);if(c){details(d,'工具输出',c.output);details(d,done?'模拟器结束说明':'错误详情',c.error);}},!!c?.error&&!done));
     }
     if(e.kind==='finish')list.push(event('模型结束本轮',e.summary||e.status,e.t));
     if(e.kind==='error')list.push(event('执行错误',e.error||e.traceback||'请展开原始日志查看。',e.t,null,true));
@@ -55,6 +59,12 @@ function timeline(s){
 function switchView(replay){$('#live-views').hidden=replay;$('#replay-view').hidden=!replay;$('#live-tab').classList.toggle('selected',!replay);$('#replay-tab').classList.toggle('selected',replay);if(!replay)$('#video').pause();}
 function render(s){
   state=s;const busy=s.state==='running';
+  const lastCode=(s.events||[]).filter(e=>e.kind==='cell_start').at(-1);
+  const lastReply=(s.events||[]).filter(e=>e.kind==='reply').at(-1);
+  $('#hud-turn').textContent=`TURN ${String(s.turn||0).padStart(2,'0')}`;
+  $('#hud-status').textContent=phases[s.phase]||phases[s.state]||s.state;
+  $('#hud-summary').textContent=s.phase==='thinking'?`等待下一轮代码${lastReply?` · 上轮推理 ${lastReply.seconds}s`:''}`:lastReply?.text||'模型生成的 Python · 工具与动作实时执行';
+  $('#hud-code').textContent=lastCode?.code||'# 等待模型生成第一步操作';
   if(s.id!==jobId){jobId=s.id;eventsKey='';mediaKey='';videoJob='';for(const cam of ['agentview','wrist']){$(`#${cam}`).removeAttribute('src');$(`#${cam}`).hidden=true;$(`#${cam}`).dataset.job='';$(`#${cam}`).nextElementSibling.hidden=false;}$('#video').removeAttribute('src');$('#instruction').textContent='正在加载任务信息…';switchView(false);}
   $('#preview').disabled=$('#run').disabled=busy||!s.simulator_installed;$('#stop').disabled=!busy;
   $('#status').textContent=!s.simulator_installed?'LIBERO 环境尚未就绪':`${phases[s.phase]||phases[s.state]||s.state}${s.task?` · ${s.task} · seed ${s.seed}`:''}`;
@@ -76,7 +86,7 @@ function render(s){
   const signatureMedia=(s.images||[]).map(p=>p.path).join('|');if(signatureMedia!==mediaKey){mediaKey=signatureMedia;$('#gallery').replaceChildren(...(s.images||[]).map(p=>{const a=document.createElement('a'),im=document.createElement('img');a.href=media(p.path);a.target='_blank';im.src=media(p.path);im.loading='lazy';im.alt=p.path.split('/').pop();a.append(im);return a;}));}
   $('#replay-tab').disabled=!s.video_ready;$('#download').hidden=!s.video_ready;
   if(s.video_ready&&videoJob!==s.id){const url=media(`${s.id}/live/process.mp4`);$('#video').src=url;$('#download').href=url;videoJob=s.id;}
-  $('#record-label').textContent=s.id?`记录 ${s.id} · 全部步骤与视频自动保存`:'运行自动保存画面、模型调用、动作与模拟器判定。';
+  $('#record-label').textContent='实时画面 · 模型代码 · 模拟器任务判定';
 }
 async function refresh(){try{const s=await request('sim/status');render(s);error(failure(s));}catch(e){error(e.message);$('#status').textContent='仿真服务未连接';}finally{setTimeout(refresh,500);}}
 async function start(mode){error('');$('#run').disabled=$('#preview').disabled=true;try{await request('sim/start',{mode,task:`${$('#suite').value}_t${$('#task').value}`,seed:Number($('#seed').value),turns:Number($('#turns').value)});}catch(e){error(e.message);}}

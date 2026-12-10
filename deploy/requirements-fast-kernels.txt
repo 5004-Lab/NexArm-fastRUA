@@ -1,0 +1,5 @@
+# Installed with --no-deps into the project venv; preserve the shared Torch env.
+triton==3.9.0
+flash-linear-attention==0.6.1
+fla-core==0.6.1
+causal-conv1d==1.7.0

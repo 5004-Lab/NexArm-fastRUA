@@ -86,6 +86,9 @@ class Engine:
         self.lock = threading.Lock()
         self.images = OrderedDict()
         self.images_lock = threading.Lock()
+        self.vision_cache=OrderedDict()
+        from transformers.models.qwen3_5.modeling_qwen3_5 import is_fast_path_available
+        self.fast_kernels=bool(is_fast_path_available)
         self.max_context_tokens=int(os.environ.get('MAX_CONTEXT_TOKENS','24576'))
         self.model_name = Path(model_path).name
         print("Loading Fast-RUA", model_path, flush=True)
@@ -131,6 +134,7 @@ class Engine:
             if "pixel_values" in inputs:
                 inputs["pixel_values"] = inputs["pixel_values"].to(self.torch.bfloat16)
             count = inputs["input_ids"].shape[1]
+            prepared=time.perf_counter()
             generated = self.model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False)
             new = generated[:, count:]
             raw = self.processor.batch_decode(new, skip_special_tokens=False)[0]
@@ -141,7 +145,9 @@ class Engine:
                         "finish_reason": "length" if new.shape[1] == max_tokens else "stop"}],
                         "usage": {"prompt_tokens": count, "completion_tokens": new.shape[1],
                                   "total_tokens": generated.shape[1]},
-                        "timing": {"total_seconds": time.perf_counter()-started}, "raw_text": raw}
+                        "timing": {"total_seconds": time.perf_counter()-started,
+                                   "prepare_seconds":prepared-started,
+                                   "generate_seconds":time.perf_counter()-prepared}, "raw_text": raw}
             response['context']={'limit_tokens':self.max_context_tokens,'omitted_old_turns':omitted}
             return response
 
@@ -179,6 +185,8 @@ class Engine:
             raise ValueError("Invalid mask limit or score threshold")
         t0 = time.perf_counter()
         with self.lock, self.torch.inference_mode(), self.torch.autocast('cuda',dtype=self.torch.bfloat16):
+            feature_key=('tracker' if geometric else 'detector',body['image_id'])
+            reused=feature_key in self.vision_cache
             if geometric:
                 prompts = {}
                 if 'points' in body:
@@ -194,16 +202,22 @@ class Engine:
                     prompts['input_boxes']=[[box.tolist()]]
                 inputs=self.tracker_processor(images=Image.fromarray(rgb),return_tensors='pt',**prompts).to('cuda')
                 inputs['pixel_values']=inputs['pixel_values'].to(self.torch.bfloat16)
-                outputs=self.tracker(**inputs,multimask_output=body.get('multimask',True))
+                if not reused:self.vision_cache[feature_key]=self.tracker.get_image_embeddings(inputs['pixel_values'])
+                inputs.pop('pixel_values')
+                outputs=self.tracker(**inputs,image_embeddings=self.vision_cache[feature_key],multimask_output=body.get('multimask',True))
                 predicted=self.tracker_processor.post_process_masks(outputs.pred_masks.float(),inputs['original_sizes'])[0][0]
                 scores=outputs.iou_scores[0,0].float()
                 found={'masks':predicted,'scores':scores}
             else:
                 inputs = self.sam_processor(images=Image.fromarray(rgb), text=text, return_tensors="pt").to("cuda")
                 inputs["pixel_values"] = inputs["pixel_values"].to(self.torch.bfloat16)
-                outputs = self.sam(**inputs)
+                if not reused:self.vision_cache[feature_key]=self.sam.get_vision_features(inputs['pixel_values'])
+                inputs.pop('pixel_values')
+                outputs = self.sam(**inputs,vision_embeds=self.vision_cache[feature_key])
                 found = self.sam_processor.post_process_instance_segmentation(
                     outputs, threshold=threshold, target_sizes=[rgb.shape[:2]])[0]
+            self.vision_cache.move_to_end(feature_key)
+            while len(self.vision_cache)>2:self.vision_cache.popitem(last=False)
             order = found["scores"].argsort(descending=True)[:limit]
             masks = []
             for i in order:
@@ -217,7 +231,7 @@ class Engine:
                 masks.append({"score": float(found["scores"][i]), "box": [int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())],
                               "area": int(mask.sum()), "png_b64": base64.b64encode(buf.getvalue()).decode()})
             return {"masks": masks, "kind": "geometric" if geometric else "text", "h": rgb.shape[0], "w": rgb.shape[1],
-                    "ms": round(1000*(time.perf_counter()-t0), 1), "wait_ms": 0}
+                    "ms": round(1000*(time.perf_counter()-t0), 1), "wait_ms": 0,"vision_cache_hit":reused}
 
 
 def create_app(engine):
@@ -235,6 +249,7 @@ def create_app(engine):
     def health():
         return {"ok": True, "model": engine.model_name, "backend": "transformers-bf16",
                 "sam3": "text-points-boxes", "max_context_tokens":engine.max_context_tokens,
+                "fast_kernels":engine.fast_kernels,"sam3_feature_cache_entries":len(engine.vision_cache),
                 "cuda_allocated_bytes": engine.torch.cuda.memory_allocated()}
 
     @app.get("/v1/models")

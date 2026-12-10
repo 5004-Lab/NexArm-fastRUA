@@ -10,10 +10,11 @@
 <section class="workspace">
 <div class="visual"><div class="section-title"><div class="viewer-tabs"><button id="live-tab" class="selected">实时画面</button><button id="replay-tab" disabled>完整回放</button></div><span id="live-label">等待场景</span></div>
 <div id="live-views" class="live-views"><figure><div class="view-title"><b>主视角</b><span>Agent view</span></div><div class="camera"><img id="agentview" alt="模拟器主视角" hidden><div class="placeholder">场景加载后显示实时主视角</div></div></figure><figure><div class="view-title"><b>腕部视角</b><span>Wrist view</span></div><div class="camera"><img id="wrist" alt="模拟器腕部视角" hidden><div class="placeholder">场景加载后显示实时腕部视角</div></div></figure></div>
+<div class="code-hud"><div class="hud-title"><b id="hud-turn">TURN —</b><span id="hud-status">等待模型</span></div><div id="hud-summary">显示模型已生成的操作代码与执行状态。</div><pre id="hud-code"># 场景启动后实时显示 Python 操作</pre></div>
 <div id="replay-view" class="replay-view" hidden><video id="video" controls playsinline preload="metadata"></video></div>
 <div class="task-card"><div class="task-label">当前任务 <span id="job-label"></span></div><p id="instruction">选择任务并加载场景，或直接运行模型。</p></div>
 <div class="viewer-footer"><span id="frame-info">画面来自模拟器实际渲染</span><a id="download" hidden download="Fast-RUA-process.mp4">下载完整录像 ↓</a></div></div>
 <aside><div class="section-title"><h2>执行过程</h2><span id="outcome">尚未运行</span></div><div id="phase-rail" class="phase-rail"><span data-phase="initializing">① 初始化</span><span data-phase="thinking">② 决策</span><span data-phase="perception">③ 感知</span><span data-phase="motion">④ 执行</span><span data-phase="completed">⑤ 结果</span></div><div id="timeline" class="timeline"><div class="timeline-empty">每次模型决策、测量、规划和运动都会按时间显示在这里。</div></div><details class="raw"><summary>原始日志与错误详情</summary><pre id="log">等待仿真启动。</pre></details><details class="snapshots"><summary>模型所见的过程截图</summary><div id="gallery"></div></details></aside>
 </section>
-<footer><span>仿真控制 Panda，不驱动 NexArm 真机。</span><span id="record-label">运行自动保存画面、模型调用、动作与模拟器判定。</span></footer>
+<footer><span>仿真控制 Panda，不驱动 NexArm 真机。</span><span id="record-label">实时画面 · 模型代码 · 模拟器任务判定</span></footer>
 </main><script src="/fastrua/app.js" defer></script></body></html>

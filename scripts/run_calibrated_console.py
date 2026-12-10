@@ -23,6 +23,24 @@ def main():
     metadata,signature=apply_calibration(kinematics,native,config['table_z_m'])
     from nexarm import server
     server.JOINTS=kinematics.JOINTS
+    transmit=server.Controller.transmit
+    def synchronized_transmit(self,link,frame):
+        # A previous process may have exited with the follower still in bridge
+        # mode. Synchronize the mode through the driver's sole serial owner.
+        if frame[4]==server.JOINT_FEEDBACK and self.feedback is None and not getattr(self,'fastrua_mode_synced',False):
+            self.fastrua_mode_synced=True
+            transmit(self,link,server.packet(server.BRIDGE_MODE,b'\x00'))
+        return transmit(self,link,frame)
+    server.Controller.transmit=synchronized_transmit
+    tick_motion=server.Controller.tick_motion
+    def calibrated_tick_motion(self,link,now):
+        entering=self.bridge_started is None
+        result=tick_motion(self,link,now)
+        if entering and self.bridge_started is not None:
+            # Normal-mode torque bookkeeping is not a bridge-mode enable ACK.
+            self.torque[:]=[None]*6
+        return result
+    server.Controller.tick_motion=calibrated_tick_motion
     original=server.Controller.snapshot
     def snapshot(self,client):
         result=original(self,client)
