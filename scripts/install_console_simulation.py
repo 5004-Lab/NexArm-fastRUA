@@ -15,6 +15,9 @@ if 'href="/fastrua/"' not in source:
     backup=args.console_source/'.data/fastrua-main-before-simulation.js'
     if not backup.exists():backup.write_text(source)
     main.write_text(source.replace(marker,marker+'<a href="/fastrua/">Fast-RUA 仿真</a>',1))
+source=main.read_text()
+if 'href="/fastrua/real/"' not in source:
+    main.write_text(source.replace('<a href="/fastrua/">','<a href="/fastrua/real/">Fast-RUA 真机</a><a href="/fastrua/">',1))
 dropin=Path.home()/'.config/systemd/user/nexarm-control.service.d/fastrua.conf'
 dropin.parent.mkdir(parents=True,exist_ok=True)
 dropin.write_text('[Service]\nExecStart=\nExecStart='+str(args.console_source/'.venv/bin/python')+' '+str(root/'scripts/run_web_gateway.py')+' --console-source '+str(args.console_source)+' --host '+args.host+' --allow-any-peer\n')

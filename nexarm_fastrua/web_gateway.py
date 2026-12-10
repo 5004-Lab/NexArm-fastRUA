@@ -3,14 +3,50 @@ from http.client import HTTPConnection
 import json
 from pathlib import Path
 import secrets
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit,parse_qs
+import time
+import gzip
+from io import BytesIO
+from .real_jobs import RealJobs,media_path
 
 WEB=Path(__file__).parent/'web'
 
 
 def application(base,host,port,sim_port=18881):
     token=secrets.token_urlsafe(32)
+    real=RealJobs()
     class Handler(base):
+        def real_camera(self,view):
+            route={'head':'/api/camera/realsense','external':'/api/camera/external','wrist':'/api/camera','depth':'/api/depth'}.get(view)
+            if not route:return self.reply(404,{'error':'Unknown camera'})
+            self.send_response(200);self.send_header('Content-Type','multipart/x-mixed-replace; boundary=frame');self.send_header('Cache-Control','no-store');self.end_headers()
+            try:
+                missing=0
+                while True:
+                    source=HTTPConnection('127.0.0.1',8765,timeout=3)
+                    try:
+                        source.request('GET',route);response=source.getresponse();data=response.read()
+                        kind=response.getheader('Content-Type','')
+                        if view=='depth' and response.status==200:
+                            import numpy as np
+                            from PIL import Image
+                            if response.getheader('Content-Encoding')=='gzip':data=gzip.decompress(data)
+                            length=int.from_bytes(data[:4],'little');meta=json.loads(data[4:4+length]);w,h=meta['width'],meta['height']
+                            raw=np.frombuffer(data,dtype='<u2',count=w*h,offset=4+length).reshape(h,w)
+                            value=1-np.clip((raw.astype(np.float32)*meta['depth_scale_m']-.05)/.70,0,1)
+                            color=np.stack([np.clip(1.5-np.abs(4*value-3),0,1),np.clip(1.5-np.abs(4*value-2),0,1),np.clip(1.5-np.abs(4*value-1),0,1)],axis=-1)
+                            color=(color*255).astype(np.uint8);color[raw==0]=0
+                            stream=BytesIO();Image.fromarray(color).save(stream,format='JPEG',quality=85);data=stream.getvalue();kind='image/jpeg'
+                        if response.status==200 and kind.startswith('image/'):
+                            missing=0
+                            self.wfile.write(b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: '+str(len(data)).encode()+b'\r\n\r\n'+data+b'\r\n');self.wfile.flush()
+                        else:
+                            missing+=1
+                            if missing>=10:return
+                    finally:source.close()
+                    time.sleep(.12)
+            except (OSError,ConnectionError):pass
+
         def simulation_relay(self,path,body=None):
             connection=HTTPConnection('127.0.0.1',sim_port,timeout=15)
             sent=False
@@ -40,9 +76,21 @@ def application(base,host,port,sim_port=18881):
                 return super().do_GET()
             if not self.authorized():return
             if path=='/fastrua/api/session':return self.reply(200,{'key':token})
+            if path.startswith('/fastrua/api/real/'):
+                query=parse_qs(urlsplit(self.path).query)
+                try:
+                    if path.endswith('/status'):return self.reply(200,real.status(query.get('id',[None])[0]))
+                    if path.endswith('/runs'):return self.reply(200,{'runs':real.list()})
+                    if path.endswith('/camera'):return self.real_camera(query.get('view',['external'])[0])
+                    if path.endswith('/media'):
+                        file=media_path(query.get('path',[''])[0]);data=file.read_bytes();self.send_response(200)
+                        self.send_header('Content-Type','image/jpeg' if file.suffix=='.jpg' else 'image/png' if file.suffix=='.png' else 'text/plain; charset=utf-8')
+                        self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data);return
+                except (ValueError,OSError) as error:return self.reply(404,{'error':str(error)})
+                return self.reply(404,{'error':'Unknown real-robot endpoint'})
             if path.startswith('/fastrua/api/sim/'):
                 return self.simulation_relay(self.path[len('/fastrua'):])
-            filename={'/fastrua/':'index.html','/fastrua/app.js':'app.js','/fastrua/style.css':'style.css'}.get(path)
+            filename={'/fastrua/':'index.html','/fastrua/app.js':'app.js','/fastrua/style.css':'style.css','/fastrua/real/':'real.html','/fastrua/real.js':'real.js','/fastrua/real.css':'real.css'}.get(path)
             if not filename:return self.reply(404,{'error':'资源不存在'})
             data=(WEB/filename).read_bytes();self.send_response(200)
             self.send_header('Content-Type',{'html':'text/html; charset=utf-8','js':'text/javascript; charset=utf-8','css':'text/css; charset=utf-8'}[filename.rsplit('.',1)[-1]])
@@ -57,6 +105,14 @@ def application(base,host,port,sim_port=18881):
             if not self.authorized():return
             if self.headers.get('Origin')!=f'http://{host}:{port}' or not secrets.compare_digest(self.headers.get('X-Sim-Key',''),token):
                 return self.reply(403,{'error':'请从仿真页面操作'})
+            if self.path in ('/fastrua/api/real/start','/fastrua/api/real/stop'):
+                size=int(self.headers.get('Content-Length','0'))
+                if not 0<size<=4096:return self.reply(400,{'error':'请求大小无效'})
+                try:
+                    body=json.loads(self.rfile.read(size))
+                    if not isinstance(body,dict):raise ValueError('请求内容无效')
+                    return self.reply(200,real.start(body.get('task')) if self.path.endswith('/start') else real.stop())
+                except (ValueError,OSError) as error:return self.reply(409,{'error':str(error)})
             if self.path not in ('/fastrua/api/sim/start','/fastrua/api/sim/stop'):
                 return self.reply(404,{'error':'资源不存在'})
             size=int(self.headers.get('Content-Length','0'))
