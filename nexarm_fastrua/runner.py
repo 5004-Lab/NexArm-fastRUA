@@ -16,7 +16,7 @@ from .cameras import Cameras
 
 def run_episode(config, instruction, output, *, execute=False, turns=10):
     enable_upstream()
-    from rua_harness.kernel.host import Kernel
+    from .remote_kernel import RemoteKernel
     from rua_harness.runtime.conversation import Conversation
     from rua_harness.runtime.episode import TOOLS
     from .host import NexArmHost
@@ -52,7 +52,7 @@ def run_episode(config, instruction, output, *, execute=False, turns=10):
         host.look("all")
         conversation.user(instruction + "\nRobot state: " + json.dumps(host.state(), ensure_ascii=False), attached[:])
         attached.clear()
-        kernel = Kernel(output/"workspace", host.dispatch, cpu_s=15, idle_s=30, total_s=180)
+        kernel = RemoteKernel(config["model_url"], host.dispatch)
         with httpx.Client(timeout=240, trust_env=False) as api:
             for turn in range(turns):
                 conversation.trim()

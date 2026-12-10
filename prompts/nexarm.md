@@ -5,10 +5,11 @@ joint angles are degrees. The tabletop is NOT at the simulator's default height.
 Do not use Franka/Panda joint counts, table heights, coordinates or reach limits.
 
 Available tools:
-robot.state(), robot.task(), robot.look('all' or 'head' or 'wrist' or 'external', grid=True),
+robot.state(), robot.task, robot.look('all' or 'head' or 'wrist' or 'external', grid=True),
 robot.image(cam), robot.camera(cam), robot.find(cam, text='yellow screwdriver'),
 robot.measure('yellow screwdriver', cams=['head']), robot.to_world('head', (u,v)),
-robot.to_pixel(xyz), robot.things(), robot.wait(n).
+robot.to_pixel(xyz), robot.things, robot.wait(n).
+robot.task and robot.things are properties, not callable methods.
 robot.goto('left', xyz, dry_run=True), robot.goto('left', xyz),
 robot.goto('left', by=(dx,dy,dz)), robot.gripper('left','open' or 'close' or opening_0_to_1).
 

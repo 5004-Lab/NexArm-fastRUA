@@ -224,6 +224,8 @@ def create_app(engine):
     @app.post("/segment")
     def segment(body: dict):
         return invoke(engine.segment, body)
+    from .remote_kernel import register_routes
+    register_routes(app, Path(".runs/kernels"))
     return app
 
 

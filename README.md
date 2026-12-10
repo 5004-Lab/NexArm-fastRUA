@@ -1,6 +1,6 @@
 # NexArm-fastRUA
 
-将 [Fast-RUA](https://github.com/roboterax/Fast-RUA) 的视觉语言模型、SAM3 感知和 Python 工具闭环接入 Hiwonder NexArm。GPU 服务器负责推理，NexArm 主机使用现有 `nexarm-console` 采集 RGB-D 和执行已检查的运动。上游固定为 `652562b661f726fa02150ff681ce79fe9fd035ce`，保留原许可证和署名。
+将 [Fast-RUA](https://github.com/roboterax/Fast-RUA) 的视觉语言模型、SAM3 感知和 Python 工具闭环接入 Hiwonder NexArm。GPU 服务器负责推理及生成代码的系统隔离执行，NexArm 主机使用现有 `nexarm-console` 采集 RGB-D 和执行已检查的运动。上游固定为 `652562b661f726fa02150ff681ce79fe9fd035ce`，保留原许可证和署名。
 
 **当前提供可部署的 4B BF16 推理基线、三路真实相机读取、上游隔离 Python 执行器、NexArm 位置控制与标定检查。是否已完成真实抓取，请查看 [部署验收记录](docs/DEPLOYMENT_STATUS.md)。** 模型输出、无运动联调、合成测试和真实成功率分别记录，模型自行报告完成不会被计为成功。
 
@@ -13,6 +13,8 @@
 | 已有控制台 | `/home/ztl/nexarm-console` | `127.0.0.1:8765` |
 
 密码、控制密钥和私钥不保存在仓库。GPU 服务仅监听本机，经 SSH 隧道访问。隧道专用公钥仅允许转发 GPU 的 `127.0.0.1:18880`。启动 GPU 服务不会自动启用机械臂控制或执行任务。
+
+机器人 ARM 内核不支持上游完整 Landlock/seccomp；生成的 Python 因此在 x86 GPU 机的隔离进程执行，通过受限数据 RPC 请求机器人端工具。远端执行器在系统隔离不可用时拒绝启动，不会退回到机器人端执行任意 Python。
 
 机器人端：
 
