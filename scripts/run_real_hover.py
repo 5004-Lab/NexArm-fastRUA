@@ -9,7 +9,6 @@ import argparse
 import json
 from pathlib import Path
 import sys
-import time
 
 import cv2
 import httpx
@@ -103,8 +102,9 @@ class Hover:
                 raise RuntimeError('This onsite-approved action has one fixed hover destination')
             if any(kwargs.get(k) is not None for k in ('pitch','yaw','roll','grip','by')):
                 raise RuntimeError('Keep the current orientation and gripper; use the approved xyz only')
-            self.preview()
-            if kwargs.get('dry_run') or not self.execute:return {'dry_run':True,'goal':self.goal.tolist()}
+            if kwargs.get('dry_run') or not self.execute:
+                self.preview()
+                return {'dry_run':True,'goal':self.goal.tolist()}
             self.result=self.move()
             return self.result
         raise RuntimeError('This supervised hover exposes only task, state, look and goto; gripper remains unchanged')
@@ -120,15 +120,66 @@ class Hover:
             return target
         raise RuntimeError('No collision-checked native IK path for the approved hover')
 
-    def preview_path(self,state,origin,goal,terminal_pitch):
-        pitch=float(self.robot.native.angles(state)[1:4].sum())
-        count=max(1,int(np.ceil(np.linalg.norm(goal-origin)/.025)))
+    def check_joint_segment(self, start, target, origin, goal):
+        """Check the smooth joint interpolation the installed controller executes."""
+        robot=self.robot
+        robot.vendor_model.check_path(start,target,robot.vendor_model.joint_limits(start))
+        delta=target-start
+        intervals=max(2,int(np.ceil(np.max(np.abs(delta))/8)))
+        direction=goal-origin
+        distance_squared=max(float(direction@direction),1e-12)
+        floor=robot.config['table_z_m']+robot.config.get('minimum_tcp_clearance_m',.01)
+        for fraction in np.linspace(0,1,intervals+1):
+            pulses=start+delta*fraction
+            angles=(pulses*robot.native.slope+robot.native.intercept)/10
+            tcp=forward(angles,robot.native.parameters)[:3,3]
+            progress=np.clip((tcp-origin)@direction/distance_squared,0,1)
+            if tcp[2]<floor or np.linalg.norm(tcp-origin-progress*direction)>.008:
+                raise ValueError('关节插补会离开安全的直线轨迹')
+
+    def plan_motion(self,state,origin,goal,terminal_pitch):
+        robot=self.robot
+        start=np.array(state['feedback'])[:,0]
+        pitch=float(robot.native.angles(state)[1:4].sum())
+        end_pitch=pitch if terminal_pitch is None else terminal_pitch
+        try:
+            target=self.pulse_goal(state,goal,end_pitch)
+            self.check_joint_segment(start,target,origin,goal)
+            return [(goal,target)]
+        except (ValueError,RuntimeError):
+            # A joint-space chord can bend away from a vertical or narrow
+            # approach. Keep the intermediate poses where the curve needs them.
+            pass
+
+        count=max(2,int(np.ceil(np.linalg.norm(goal-origin)/.025)))
+        samples=[(origin,start)]
         for i,point in enumerate(np.linspace(origin,goal,count+1)[1:],1):
-            desired=pitch if terminal_pitch is None else pitch+(terminal_pitch-pitch)*i/count
-            pulses=self.pulse_goal(state,point,desired)
-            angles=np.rint(pulses*self.robot.native.slope+self.robot.native.intercept).astype(int)
-            state={**state,'feedback':np.c_[pulses,angles].tolist()}
-        return state,count
+            target=self.pulse_goal(state,point,pitch+(end_pitch-pitch)*i/count)
+            angles=np.rint(target*robot.native.slope+robot.native.intercept).astype(int)
+            state={**state,'feedback':np.c_[target,angles].tolist()}
+            samples.append((point,target))
+        route=[]
+        current=0
+        while current<count:
+            origin,start=samples[current]
+            for next_index in range(count,current,-1):
+                point,target=samples[next_index]
+                try:
+                    self.check_joint_segment(start,target,origin,point)
+                except ValueError:
+                    continue
+                route.append((point,target))
+                current=next_index
+                break
+            else:
+                raise MotionRefused('无法在当前姿态规划可执行的移动轨迹')
+        return route
+
+    def preview_path(self,state,origin,goal,terminal_pitch):
+        route=self.plan_motion(state,origin,goal,terminal_pitch)
+        _,target=route[-1]
+        angles=np.rint(target*self.robot.native.slope+self.robot.native.intercept).astype(int)
+        return {**state,'feedback':np.c_[target,angles].tolist()},len(route)
 
     def preview(self):
         state=self.robot.state()
@@ -148,36 +199,29 @@ class Hover:
 
     def move(self):
         r=self.robot
-        initial=r.state()
-        origin=np.array(initial["tcp"])/1000
-        start_pitch=float(r.native.angles(initial)[1:4].sum())
-        started=time.monotonic()
-        for leg in range(24):
-            state=r.state()
-            self.ensure_control(state)
-            actual=np.array(state["tcp"])/1000
-            remaining=float(np.linalg.norm(self.goal-actual))
-            if remaining<=.015:
-                return {"reached":True,"actual_xyz":actual.tolist(),"error_mm":remaining*1000}
-            if time.monotonic()-started>60:
-                raise MotionRefused("机械臂移动超时")
+        state=r.state()
+        origin=np.array(state["tcp"])/1000
+        if np.linalg.norm(self.goal-origin)<=.015 and self.terminal_pitch is None:
+            return {"reached":True,"actual_xyz":origin.tolist(),"error_mm":float(np.linalg.norm(self.goal-origin)*1000)}
+        route=self.plan_motion(state,origin,self.goal,self.terminal_pitch)
+        emit(phase='path_checked',goal=self.goal.tolist(),segments=len(route))
+        self.ensure_control(state)
+        for leg,(point,pulses) in enumerate(route,1):
             if state["moving"]:
                 raise MotionRefused("机械臂仍在执行前一动作")
-            point=actual+(self.goal-actual)*min(1,.025/remaining)
-            progress=float(np.clip(np.dot(point-origin,self.goal-origin)/max(np.linalg.norm(self.goal-origin)**2,1e-9),0,1))
-            pitch=start_pitch if self.terminal_pitch is None else start_pitch+(self.terminal_pitch-start_pitch)*progress
-            pulses=self.pulse_goal(state,point,pitch)
+            actual=np.array(state["tcp"])/1000
             current=np.array(state["feedback"])[:,0]
-            # J3 can settle just short under load. Request a point slightly
-            # toward the measured joint, then judge arrival from the real TCP.
-            softened=pulses.copy()
-            softened[2]-=int(np.clip(pulses[2]-current[2],-6,6))
-            try:
-                r.vendor_model.check_path(current,softened,r.vendor_model.joint_limits(current))
-            except ValueError:
-                pass
-            else:
-                pulses=softened
+            if leg==len(route):
+                # Leave the established J3 allowance at the final stop only.
+                softened=pulses.copy()
+                softened[2]-=int(np.clip(pulses[2]-current[2],-6,6))
+                try:
+                    self.check_joint_segment(current,softened,actual,point)
+                except ValueError:
+                    pass
+                else:
+                    pulses=softened
+            self.check_joint_segment(current,pulses,actual,point)
             angles=[r.vendor_model.angle(i,int(p)) for i,p in enumerate(pulses)]
             try:
                 r.post("move-joints",{"angles":angles,"completion_tolerance_ticks":12})
@@ -186,9 +230,14 @@ class Hover:
                 if not latest["armed"] and latest.get("result"):
                     raise MotionRefused(latest["result"]) from exc
                 raise
-            reached=r.wait_motion(timeout=8)
-            emit(phase="physical_waypoint",leg=leg+1,actual_xyz=(np.array(reached["tcp"])/1000).tolist())
-        raise MotionRefused("机械臂未到达目标路点")
+            timeout=max(8,5+np.max(np.abs(pulses-current))/75)
+            state=r.wait_motion(timeout=timeout)
+            emit(phase="physical_waypoint",leg=leg,actual_xyz=(np.array(state["tcp"])/1000).tolist())
+        actual=np.array(state["tcp"])/1000
+        error_mm=float(np.linalg.norm(self.goal-actual)*1000)
+        if error_mm>15:
+            raise MotionRefused(f"机械臂已停稳，末端距目标 {error_mm:.1f} mm")
+        return {"reached":True,"actual_xyz":actual.tolist(),"error_mm":error_mm}
 
 
 def main():
