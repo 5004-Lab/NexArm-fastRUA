@@ -142,26 +142,35 @@ class Console:
         failures = self.gates()
         if failures:
             raise MotionRefused("; ".join(failures))
+        self._claim_control()
+
+    def _claim_control(self):
+        """Start the lease once the caller has checked its motion prerequisites."""
         if self.owned:
-            if not self.state().get("armed"):
-                self.owned = False
-                raise MotionRefused("Control ownership was lost; restart the episode after inspection")
+            state = self.state()
+            if not state.get("armed") or self._heartbeat_error:
+                reason = state.get("result") or self._heartbeat_error or "control ownership was lost"
+                raise MotionRefused(f"控制中断：{reason}")
             return
         self.post("arm")
         self.owned = True
-        self._thread = threading.Thread(target=self._heartbeat, daemon=True)
+        self._heartbeat_error = None
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._heartbeat, args=(self._stop,), daemon=True)
         self._thread.start()
 
-    def _heartbeat(self):
-        while not self._stop.wait(.3):
+    def _heartbeat(self, stop):
+        while not stop.wait(.3):
             try:
                 self.post("heartbeat")
             except Exception as exc:
+                if stop.is_set():
+                    return
                 self._heartbeat_error = str(exc)
                 # Losing the lease also stops the existing controller; request a stop immediately.
                 try:
                     state=self.state()
-                    if state.get('armed') or state.get('moving'):
+                    if state.get('armed'):
                         self.post("stop")
                 except Exception:
                     pass
@@ -172,13 +181,22 @@ class Console:
             raise MotionRefused("Episode motion budget exhausted")
         self.motion_calls += 1
 
-    def wait_motion(self, timeout=40):
+    def wait_motion(self, timeout=40, *, closing_from=None):
         deadline = time.monotonic() + timeout
         try:
             # The controller has a pending-command stage before moving becomes true.
             time.sleep(.25)
             while time.monotonic() < deadline:
                 s = self.state()
+                if (closing_from is not None and s.get("connected") and s.get("power_ok")
+                        and not s.get("armed") and not s.get("operator_busy")
+                        and str(s.get("result")).startswith("J6 跟踪偏差")
+                        and s["feedback"][5][0] >= closing_from + 12):
+                    # A closing jaw can meet the object before reaching the empty-jaw goal.
+                    # Preserve the encoder observation for visual verification.
+                    self._stop.set()
+                    self.owned = False
+                    return s
                 if not s.get("connected") or not s.get("power_ok") or not s.get("armed") or self._heartbeat_error:
                     raise MotionRefused(f"Motion interrupted: {s.get('result') or 'power, ownership or feedback lost'}; heartbeat={self._heartbeat_error}")
                 if not s.get("moving") and not s.get("settling") and not s.get("task"):
@@ -188,7 +206,10 @@ class Console:
                 time.sleep(.1)
             raise TimeoutError("Robot motion timed out")
         except BaseException:
-            self.stop()
+            try:
+                self.stop()
+            except Exception:
+                pass
             raise
 
     def move(self, xyz):
@@ -236,6 +257,7 @@ class Console:
                 "warning": "No force/contact sensor; visually verify grasp"}
 
     def stop(self):
+        self._stop.set()
         if self.owned:
             try:
                 self.post("stop")

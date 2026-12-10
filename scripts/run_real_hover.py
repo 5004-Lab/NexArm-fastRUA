@@ -9,7 +9,6 @@ import argparse
 import json
 from pathlib import Path
 import sys
-import threading
 import time
 
 import cv2
@@ -19,7 +18,7 @@ import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from nexarm_fastrua import enable_upstream
 from nexarm_fastrua.cli import load_config
-from nexarm_fastrua.console import Console
+from nexarm_fastrua.console import Console, MotionRefused
 from nexarm_fastrua.cameras import Cameras
 from nexarm_fastrua.native_kinematics import inverse,forward
 from nexarm_fastrua.remote_kernel import RemoteKernel
@@ -137,69 +136,59 @@ class Hover:
         _,count=self.preview_path(state,origin,self.goal,self.terminal_pitch)
         emit(phase='path_checked',goal=self.goal.tolist(),segments=count)
 
+    def ensure_control(self,state):
+        if not state["connected"] or not state["power_ok"] or state["operator_busy"]:
+            raise MotionRefused("机械臂反馈、供电或控制权不可用")
+        if state.get("fastrua_control_model_signature")!=self.robot.overlay_signature:
+            raise MotionRefused("机械臂控制模型与当前任务不匹配")
+        first=not self.robot.owned
+        self.robot._claim_control()
+        if first:
+            emit(phase="control_claimed",note="已取得机械臂控制权，任务期间持续发送心跳。")
+
     def move(self):
-        r=self.robot;stop=threading.Event();guard=threading.RLock();heartbeat_error=[]
-        def heartbeat():
-            while not stop.wait(.25):
-                with guard:
-                    if not r.owned:continue
-                    try:r.post('heartbeat')
-                    except Exception as e:heartbeat_error.append(str(e));return
-        def release():
-            with guard:
-                if r.owned:
-                    try:r.post('stop')
-                    finally:r.owned=False
-        thread=threading.Thread(target=heartbeat,daemon=True);thread.start()
-        started=time.monotonic()
-        initial=self.robot.state();origin=np.array(initial['tcp'])/1000
+        r=self.robot
+        initial=r.state()
+        origin=np.array(initial["tcp"])/1000
         start_pitch=float(r.native.angles(initial)[1:4].sum())
-        try:
-            for leg in range(24):
-                s=r.state();actual=np.array(s['tcp'])/1000
-                remaining=float(np.linalg.norm(self.goal-actual))
-                if remaining<=.015:
-                    return {'hover_reached':True,'actual_xyz':actual.tolist(),'error_mm':remaining*1000,'gripper_changed':False}
-                if time.monotonic()-started>60:raise RuntimeError('Hover execution exceeded 60 seconds')
-                if not s['connected'] or not s['power_ok'] or s['operator_busy'] or s['moving']:
-                    raise RuntimeError('Controller must have live power/feedback and be idle')
-                point=actual+(self.goal-actual)*min(1,.040/remaining)
-                fraction=float(np.clip(np.dot(point-origin,self.goal-origin)/max(np.linalg.norm(self.goal-origin)**2,1e-9),0,1))
-                desired=start_pitch if self.terminal_pitch is None else start_pitch+(self.terminal_pitch-start_pitch)*fraction
-                pulses=self.pulse_goal(s,point,desired)
-                angles=[r.vendor_model.angle(i,int(p)) for i,p in enumerate(pulses)]
-                with guard:r.post('arm');r.owned=True
-                deadline=time.monotonic()+10
-                previous=actual.copy();previous_at=time.monotonic();slow=0
-                arrived=0
-                while time.monotonic()<deadline:
-                    s=r.state()
-                    if heartbeat_error or not s['connected'] or not s['power_ok'] or not s['armed']:
-                        raise RuntimeError('Motion stopped: '+str(s.get('result'))+' '+str(heartbeat_error))
-                    actual=np.array(s['tcp'])/1000
-                    measured=np.array(s['feedback'])[:,0]
-                    error=pulses-measured
-                    # Use the controller's documented streaming API and fresh
-                    # encoder feedback. Compensate servo deadband/load error,
-                    # keeping every command inside its 55-count tracking window.
-                    command=measured+np.clip(error+np.clip(2*error,-32,32),-40,40)
-                    command[4:]=pulses[4:]
-                    bounds=np.array(r.vendor_model.joint_limits(measured))
-                    command=np.clip(command,bounds[:,0],bounds[:,1]).astype(int)
-                    r.post('policy-step',{'angles':[r.vendor_model.angle(i,int(p)) for i,p in enumerate(command)],'backend':'bridge'})
-                    now=time.monotonic();speed=np.linalg.norm(actual-previous)/max(now-previous_at,.001)
-                    previous,previous_at=actual.copy(),now
-                    # The operator approved a coarse hover. Stop at the measured
-                    # waypoint instead of waiting for an unattainable encoder tick.
-                    arrived=arrived+1 if np.linalg.norm(point-actual)<=.015 else 0
-                    if arrived>=2:break
-                    time.sleep(.08)
-                else:raise RuntimeError('No progress toward hover waypoint')
-                release();time.sleep(.2)
-                emit(phase='physical_waypoint',leg=leg+1,actual_xyz=(np.array(r.state()['tcp'])/1000).tolist())
-            raise RuntimeError('Hover waypoint budget exhausted')
-        finally:
-            release();stop.set();thread.join(2)
+        started=time.monotonic()
+        for leg in range(24):
+            state=r.state()
+            self.ensure_control(state)
+            actual=np.array(state["tcp"])/1000
+            remaining=float(np.linalg.norm(self.goal-actual))
+            if remaining<=.015:
+                return {"reached":True,"actual_xyz":actual.tolist(),"error_mm":remaining*1000}
+            if time.monotonic()-started>60:
+                raise MotionRefused("机械臂移动超时")
+            if state["moving"]:
+                raise MotionRefused("机械臂仍在执行前一动作")
+            point=actual+(self.goal-actual)*min(1,.025/remaining)
+            progress=float(np.clip(np.dot(point-origin,self.goal-origin)/max(np.linalg.norm(self.goal-origin)**2,1e-9),0,1))
+            pitch=start_pitch if self.terminal_pitch is None else start_pitch+(self.terminal_pitch-start_pitch)*progress
+            pulses=self.pulse_goal(state,point,pitch)
+            current=np.array(state["feedback"])[:,0]
+            # J3 can settle just short under load. Request a point slightly
+            # toward the measured joint, then judge arrival from the real TCP.
+            softened=pulses.copy()
+            softened[2]-=int(np.clip(pulses[2]-current[2],-6,6))
+            try:
+                r.vendor_model.check_path(current,softened,r.vendor_model.joint_limits(current))
+            except ValueError:
+                pass
+            else:
+                pulses=softened
+            angles=[r.vendor_model.angle(i,int(p)) for i,p in enumerate(pulses)]
+            try:
+                r.post("move-joints",{"angles":angles,"completion_tolerance_ticks":12})
+            except MotionRefused as exc:
+                latest=r.state()
+                if not latest["armed"] and latest.get("result"):
+                    raise MotionRefused(latest["result"]) from exc
+                raise
+            reached=r.wait_motion(timeout=8)
+            emit(phase="physical_waypoint",leg=leg+1,actual_xyz=(np.array(reached["tcp"])/1000).tolist())
+        raise MotionRefused("机械臂未到达目标路点")
 
 
 def main():

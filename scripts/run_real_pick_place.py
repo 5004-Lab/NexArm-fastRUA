@@ -2,8 +2,6 @@
 import json
 from pathlib import Path
 import sys
-import time
-import threading
 import argparse
 import re
 
@@ -42,7 +40,6 @@ class PickPlace(Hover):
         self.clear=grasp.copy();self.clear[2]=.12
         self.hover=grasp.copy();self.hover[2]+=.115
         self.place=None;self.closed=False;self.released=False
-        self.motion_started=False
         self.action_count=0
         self.cached_container=None
         self.container_reference=None
@@ -110,36 +107,18 @@ class PickPlace(Hover):
     def grip(self,opening):
         close=opening=='close'
         if opening not in ('open','close'):raise RuntimeError('Use open or close')
-        actual=np.array(self.robot.state()['tcp'])/1000
-        if close and np.linalg.norm(actual-self.grasp)>.03:raise RuntimeError('Reach the operator-aligned grasp pose before closing')
+        state=self.robot.state()
+        actual=np.array(state['tcp'])/1000
+        if close and np.linalg.norm(actual-self.grasp)>.03:raise RuntimeError('Reach the measured grasp pose before closing')
         if not close and (self.place is None or np.linalg.norm(actual-self.place)>.03):raise RuntimeError('Reach above the measured container before releasing')
-        r=self.robot;goal=2350 if close else 1191
-        r.post('arm');r.owned=True;done=threading.Event();errors=[]
-        def heartbeat():
-            while not done.wait(.25):
-                try:r.post('heartbeat')
-                except Exception as e:errors.append(str(e));return
-        worker=threading.Thread(target=heartbeat,daemon=True);worker.start()
-        try:
-            r.post('move-joints',{'angles':[None]*5+[r.vendor_model.angle(5,goal)],'completion_tolerance_ticks':12})
-            deadline=time.monotonic()+15
-            while time.monotonic()<deadline:
-                time.sleep(.1);s=r.state()
-                if not s['connected'] or not s['power_ok']:raise RuntimeError('Gripper feedback or power lost')
-                if not s['armed']:
-                    # A held object may prevent the gripper reaching an empty-hand
-                    # position. This is only a contact candidate, never a force reading.
-                    if close and 'J6' in str(s.get('result')):break
-                    raise RuntimeError('Gripper stopped: '+str(s.get('result')))
-                if not s['moving']:break
-            else:raise RuntimeError('Gripper move timed out')
-            self.closed=close;self.released=not close
-            return {'opening':opening,'actual_pulse':s['feedback'][5][0],'holding':None,'requires_visual_verification':True}
-        finally:
-            done.set();worker.join(2)
-            if r.owned:
-                try:r.post('stop')
-                finally:r.owned=False
+        self.ensure_control(state)
+        r=self.robot
+        goal=2350 if close else 1191
+        r.post('move-joints',{'angles':[None]*5+[r.vendor_model.angle(5,goal)],'completion_tolerance_ticks':12})
+        reached=r.wait_motion(timeout=15,closing_from=state['feedback'][5][0] if close else None)
+        self.closed=close;self.released=not close
+        return {'opening':opening,'actual_pulse':reached['feedback'][5][0],
+                'contact_candidate':not reached['armed'],'holding':None,'requires_visual_verification':True}
 
     def dispatch(self,name,args,kwargs):
         if self.observe_only and name in ('goto','gripper','home'):raise RuntimeError('Result inspection does not drive the robot')
@@ -170,7 +149,6 @@ class PickPlace(Hover):
                 return {'camera':'external','coordinate_frame':'pixels','gripper_open':self.robot.state()['feedback'][5][0]<1250,'objects':[{'box':list(map(int,m.box)),'score':float(m.score),'in_container_projection':float((m.mask&region).sum()/max(1,m.mask.sum())) if region is not None else None} for m in masks]}
             raise RuntimeError('Available SAM3 targets: blue block, green block, green container')
         if name=='gripper':
-            self.motion_started=True
             self.action_count+=1
             return self.grip(args[1])
         if name=='goto':
@@ -179,7 +157,6 @@ class PickPlace(Hover):
             if not any(np.linalg.norm(point-p)<.002 for p in allowed):raise RuntimeError('Use one of the measured task waypoints')
             self.goal=point
             self.terminal_pitch=-40.0 if np.linalg.norm(point-self.lift)<.002 else -90.0 if np.linalg.norm(point-self.grasp)<.002 or np.linalg.norm(point-self.clear)<.002 else None
-            self.motion_started=True
             self.action_count+=1
             return super().dispatch(name,args,kwargs)
         return super().dispatch(name,args,kwargs)
