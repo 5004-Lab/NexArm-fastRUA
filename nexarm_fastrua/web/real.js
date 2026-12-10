@@ -25,7 +25,11 @@ function timeline(s){const rows=[];for(const e of s.events||[]){
  if(e.phase==='model_decision'){const calls=e.message?.tool_calls||[];rows.push(entry(`第 ${e.turn} 轮 · 模型决策`,e.message?.content||`生成 ${calls.length} 个工具调用 · 推理 ${(e.timing?.total_seconds||0).toFixed(2)}s`,e,a=>{for(const c of calls){let v=c.function.arguments;try{v=JSON.parse(v).code||v;}catch{}detail(a,'模型生成的 Python',v);}}));}
  else if(e.phase==='tool_start')rows.push(entry(`${names[e.name]||e.name} · 执行中`,'',e,a=>detail(a,'调用参数',{args:e.args,kwargs:e.kwargs})));
  else if(e.phase==='tool_end')rows.push(entry(`${names[e.name]||e.name} · ${e.error?'出错':'已返回'}`,e.error||'',e,a=>detail(a,e.error?'错误详情':'工具返回',e.error||e.result),!!e.error));
- else if(e.phase==='physical_waypoint')rows.push(entry(`真实运动 · 路点 ${e.leg}`,`TCP ${e.actual_xyz?.map(x=>(x*1000).toFixed(1)).join(' / ')} mm`,e));
+ else if(e.phase==='physical_waypoint'){
+   const tcp=e.actual_xyz?.map(x=>(x*1000).toFixed(1)).join(' / ');
+   const residual=e.small_j3_residual?` · 末端余差 ${Number(e.error_mm).toFixed(1)} mm，已到位`:'';
+   rows.push(entry(`真实运动 · 路点 ${e.leg}`,`TCP ${tcp} mm${residual}`,e));
+ }
  else if(e.phase==='sam3')rows.push(entry(e.label||'SAM3 分割',`返回 ${e.detections?.length||0} 个真实分割实例`,e,a=>detail(a,'分割置信度与像素框',e.detections)));
  else if(e.phase==='python_result')rows.push(entry('Python 工具调用已结束',e.error?'执行返回错误':'已收到真实工具反馈',e,a=>{detail(a,'工具输出',e.output);detail(a,'错误详情',e.error);},!!e.error));
  else if(e.phase==='model_finish')rows.push(entry('模型结果核对',e.verdict?.summary||JSON.stringify(e.verdict),e,a=>detail(a,'本轮模型判定与松爪调用状态',{verdict:e.verdict,released:e.released})));

@@ -181,24 +181,28 @@ class Console:
             raise MotionRefused("Episode motion budget exhausted")
         self.motion_calls += 1
 
-    def wait_motion(self, timeout=40, *, closing_from=None):
+    def wait_motion(self, timeout=40, *, closing_from=None, accept_stopped=None):
         deadline = time.monotonic() + timeout
         try:
             # The controller has a pending-command stage before moving becomes true.
             time.sleep(.25)
             while time.monotonic() < deadline:
                 s = self.state()
-                if (closing_from is not None and s.get("connected") and s.get("power_ok")
-                        and not s.get("armed") and not s.get("operator_busy")
-                        and str(s.get("result")).startswith("J6 跟踪偏差")
-                        and s["feedback"][5][0] >= closing_from + 12):
-                    # A closing jaw can meet the object before reaching the empty-jaw goal.
-                    # Preserve the encoder observation for visual verification.
+                if not s.get("armed"):
+                    # The controller already stopped and released the lease.
                     self._stop.set()
                     self.owned = False
-                    return s
-                if not s.get("connected") or not s.get("power_ok") or not s.get("armed") or self._heartbeat_error:
-                    raise MotionRefused(f"Motion interrupted: {s.get('result') or 'power, ownership or feedback lost'}; heartbeat={self._heartbeat_error}")
+                    if (s.get("connected") and s.get("power_ok") and s.get("hz",0)>0
+                            and not s.get("operator_busy") and not s.get("moving") and not s.get("settling")):
+                        closing_contact=(closing_from is not None and str(s.get("result")).startswith("J6 跟踪偏差")
+                                         and s["feedback"][5][0]>=closing_from+12)
+                        if closing_contact or (accept_stopped is not None and accept_stopped(s)):
+                            return s
+                    raise MotionRefused(s.get("result") or "机械臂控制权已中断")
+                if not s.get("connected") or not s.get("power_ok"):
+                    raise MotionRefused(s.get("result") or "机械臂反馈或供电中断")
+                if self._heartbeat_error:
+                    raise MotionRefused(f"控制心跳中断：{self._heartbeat_error}")
                 if not s.get("moving") and not s.get("settling") and not s.get("task"):
                     if not str(s.get("result", "")).startswith(("坐标运动完成", "关节运动完成")):
                         raise MotionRefused(f"Controller result: {s['result']}")

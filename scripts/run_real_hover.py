@@ -197,6 +197,15 @@ class Hover:
         if first:
             emit(phase="control_claimed",note="已取得机械臂控制权，任务期间持续发送心跳。")
 
+    @staticmethod
+    def reached_with_j3_residual(state,point,target):
+        if not str(state.get('result')).startswith('J3 跟踪偏差'):
+            return False
+        actual=np.array(state['feedback'])[:,0]
+        error=np.abs(target-actual)
+        return (error[2]<=20 and np.all(error[[0,1,3,4,5]]<=12)
+                and np.linalg.norm(np.array(state['tcp'])/1000-point)<=.015)
+
     def move(self):
         r=self.robot
         state=r.state()
@@ -205,24 +214,21 @@ class Hover:
             return {"reached":True,"actual_xyz":origin.tolist(),"error_mm":float(np.linalg.norm(self.goal-origin)*1000)}
         route=self.plan_motion(state,origin,self.goal,self.terminal_pitch)
         emit(phase='path_checked',goal=self.goal.tolist(),segments=len(route))
-        self.ensure_control(state)
         for leg,(point,pulses) in enumerate(route,1):
             if state["moving"]:
                 raise MotionRefused("机械臂仍在执行前一动作")
             actual=np.array(state["tcp"])/1000
             current=np.array(state["feedback"])[:,0]
-            if leg==len(route):
-                # Leave the established J3 allowance at the final stop only.
-                softened=pulses.copy()
-                softened[2]-=int(np.clip(pulses[2]-current[2],-6,6))
-                try:
-                    self.check_joint_segment(current,softened,actual,point)
-                except ValueError:
-                    pass
-                else:
-                    pulses=softened
-            self.check_joint_segment(current,pulses,actual,point)
-            angles=[r.vendor_model.angle(i,int(p)) for i,p in enumerate(pulses)]
+            command=pulses.copy()
+            command[2]-=int(np.clip(pulses[2]-current[2],-6,6))
+            try:
+                self.check_joint_segment(current,command,actual,point)
+            except ValueError:
+                command=pulses
+                self.check_joint_segment(current,command,actual,point)
+            if not r.owned or not state['armed']:
+                self.ensure_control(state)
+            angles=[r.vendor_model.angle(i,int(p)) for i,p in enumerate(command)]
             try:
                 r.post("move-joints",{"angles":angles,"completion_tolerance_ticks":12})
             except MotionRefused as exc:
@@ -230,9 +236,14 @@ class Hover:
                 if not latest["armed"] and latest.get("result"):
                     raise MotionRefused(latest["result"]) from exc
                 raise
-            timeout=max(8,5+np.max(np.abs(pulses-current))/75)
-            state=r.wait_motion(timeout=timeout)
-            emit(phase="physical_waypoint",leg=leg,actual_xyz=(np.array(state["tcp"])/1000).tolist())
+            timeout=max(8,5+np.max(np.abs(command-current))/75)
+            state=r.wait_motion(
+                timeout=timeout,
+                accept_stopped=lambda feedback:self.reached_with_j3_residual(feedback,point,command),
+            )
+            actual=np.array(state['tcp'])/1000
+            emit(phase='physical_waypoint',leg=leg,actual_xyz=actual.tolist(),
+                 error_mm=float(np.linalg.norm(actual-point)*1000),small_j3_residual=not state['armed'])
         actual=np.array(state["tcp"])/1000
         error_mm=float(np.linalg.norm(self.goal-actual)*1000)
         if error_mm>15:
