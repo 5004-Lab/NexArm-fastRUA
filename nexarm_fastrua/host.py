@@ -140,7 +140,7 @@ class NexArmHost:
 
     def to_world(self, cam, xy, *, z=None, pair=None):
         if name(cam) != "head" or pair is not None:
-            raise ValueError("Only fixed D405 RGB-D backprojection is supported")
+            raise ValueError("Only calibrated D405 RGB-D backprojection is supported")
         result = spot(self.cameras.views(["head"]), "head", xy, z=z)
         self.last_metric_stamp = self.cameras.capture("head").stamp
         return result

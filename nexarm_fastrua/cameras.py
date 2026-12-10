@@ -45,13 +45,16 @@ def decode_depth(payload):
     return depth, meta
 
 
-def load_calibration(path, *, serial=None, resolution=None, max_error_mm=5):
+def load_calibration(path, *, serial=None, resolution=None, max_error_mm=5, mount=None):
     if not path:
         raise ValueError("No measured camera-to-base calibration; metric robot coordinates unavailable")
     cal = json.loads(Path(path).read_text(encoding="utf-8"))
-    if cal.get("verified") is not True or cal.get("frame") != "camera_optical_to_nexarm_base":
+    if cal.get("verified") is not True or cal.get("frame") not in ("camera_optical_to_nexarm_base", "camera_optical_to_nexarm_mount"):
         raise ValueError("Unverified or incompatible calibration frame")
-    t = np.asarray(cal.get("T_base_camera"), dtype=float)
+    wrist = cal.get("mount") == "wrist"
+    if wrist != (cal.get("frame") == "camera_optical_to_nexarm_mount") or (mount is not None and cal.get("mount") != mount):
+        raise ValueError("Camera mounting type changed or is inconsistent")
+    t = np.asarray(cal.get("T_mount_camera" if wrist else "T_base_camera"), dtype=float)
     if t.shape != (4, 4) or not np.isfinite(t).all() or not np.allclose(t[3], [0, 0, 0, 1]):
         raise ValueError("Invalid homogeneous transform")
     r = t[:3, :3]
@@ -61,13 +64,18 @@ def load_calibration(path, *, serial=None, resolution=None, max_error_mm=5):
         val = cal.get(key)
         if not isinstance(val, (int, float)) or not np.isfinite(val) or not 0 <= val <= max_error_mm:
             raise ValueError(f"Calibration {key} missing or above {max_error_mm} mm")
-    if cal.get("units") != "m" or cal.get("mount") != "fixed":
-        raise ValueError("This backend requires a fixed D405 and metric calibration")
+    if cal.get("units") != "m" or cal.get("mount") not in ("fixed", "wrist"):
+        raise ValueError("Calibration must declare metric units and fixed/wrist mounting")
     if serial is not None and cal.get("serial") != serial:
         raise ValueError("D405 serial changed; recalibrate")
     if resolution is not None and cal.get("resolution") != list(resolution):
         raise ValueError("Camera resolution changed; recalibrate")
-    if cal.get("fit_points", 0) < 6 or cal.get("validation_points", 0) < 3:
+    if wrist:
+        if cal.get("fit_poses",0) < 8 or cal.get("validation_poses",0) < 3 or cal.get("mount_link") not in ("link4","gripper_link"):
+            raise ValueError("Wrist calibration requires >=8 fit poses, >=3 validation poses and a verified mounting link")
+        if not 0 <= cal.get("validation_rotation_max_deg", float("inf")) <= 2:
+            raise ValueError("Hand-eye rotation validation failed")
+    elif cal.get("fit_points", 0) < 6 or cal.get("validation_points", 0) < 3:
         raise ValueError("Calibration needs >=6 fit and >=3 independent validation points")
     return cal, t
 
@@ -85,6 +93,10 @@ class Cameras:
         self.console, self.config = console, config
         self.cache = {}
         self.sequence = 0
+        self.geometry=None
+        if config.get("realsense_geometry"):
+            from .realsense_geometry import FactoryGeometry
+            self.geometry=FactoryGeometry(config["realsense_geometry"])
 
     def invalidate(self):
         self.cache.clear()
@@ -98,6 +110,11 @@ class Cameras:
             return frame
         for _ in range(4):
             depth, meta = None, None
+            before = None
+            if cam == "head" and self.config.get("camera_mount") == "wrist":
+                before = self.console.state()
+                self._stationary(before)
+                time.sleep(.12)
             if cam == "head":
                 d = self.console.get("/api/depth")
                 if d.status_code != 200:
@@ -116,6 +133,26 @@ class Cameras:
                     continue
                 if depth.shape != rgb.shape[:2]:
                     raise RuntimeError("RGB and depth dimensions do not match")
+                if self.geometry is not None:
+                    rgb,depth,meta=self.geometry.apply(rgb,depth,meta)
+                else:
+                    meta=dict(meta,rgb_depth_registered=False)
+                if before is not None:
+                    after = self.console.state()
+                    self._stationary(after)
+                    if np.max(np.abs(np.asarray(after["angles"][:5])-np.asarray(before["angles"][:5]))) > .25:
+                        raise RuntimeError("Wrist pose changed during RGB-D acquisition")
+                    # The wrist is stable at both encoder reads. The image must lie in
+                    # that time bracket (within one feedback interval), not coincide
+                    # with the later read after RGB/depth HTTP transfer and decoding.
+                    skew = max(0.0, float(before["revision"])-stamp, stamp-float(after["revision"]))
+                    if skew > .15:
+                        raise RuntimeError("Joint feedback is not aligned with the D405 frame")
+                    from .kinematic_pose import model_poses
+                    poses, signature = model_poses(after, self.config["console_source"])
+                    meta = dict(meta, T_base_mounts=poses, kinematics_sha256=signature,
+                                robot_feedback=after["feedback"], robot_sample_skew_s=skew,
+                                robot_pose_bracket_s=float(after["revision"])-float(before["revision"]))
             frame = Frame(rgb, stamp, depth, meta)
             self.cache[cam] = frame
             self.sequence += 1
@@ -127,11 +164,29 @@ class Cameras:
         if not 0 <= age <= self.config.get("max_frame_age_s", .5):
             raise RuntimeError(f"Stale camera frame ({age:.3f}s); run the agent on the robot host")
 
+    @staticmethod
+    def _stationary(state):
+        if not state.get("connected") or state.get("hz",0)<=0 or state.get("moving") or state.get("settling"):
+            raise RuntimeError("Wait until the wrist is stationary and encoder feedback is live")
+        angles = state.get("angles")
+        if not isinstance(angles,list) or len(angles)!=6 or not np.isfinite(angles).all():
+            raise RuntimeError("Actual wrist joint angles are unavailable")
+
     def calibration(self):
         f = self.capture("head")
-        return load_calibration(self.config.get("calibration"), serial=f.metadata.get("serial"),
-                                resolution=(f.rgb.shape[1], f.rgb.shape[0]),
-                                max_error_mm=self.config.get("max_calibration_error_mm", 5))
+        if not f.metadata.get("rgb_depth_registered"):
+            raise ValueError("RGB/native depth are not registered; export this D405's factory geometry first")
+        cal,t = load_calibration(self.config.get("calibration"), serial=f.metadata.get("serial"),
+                                 resolution=(f.rgb.shape[1], f.rgb.shape[0]),
+                                 max_error_mm=self.config.get("max_calibration_error_mm", 5),
+                                 mount=self.config.get("camera_mount"))
+        if cal["mount"] == "wrist":
+            if cal.get("kinematics_sha256") != f.metadata.get("kinematics_sha256"):
+                raise ValueError("Robot kinematic model changed or synchronized wrist pose is unavailable")
+            if cal.get("geometry_sha256") != f.metadata.get("geometry_sha256"):
+                raise ValueError("Camera rectification/alignment changed; redo hand-eye calibration")
+            t = np.asarray(f.metadata["T_base_mounts"][cal["mount_link"]]) @ t
+        return cal,t
 
     def view(self):
         from rua_harness.vision.cameras import Camera

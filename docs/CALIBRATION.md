@@ -6,9 +6,51 @@
 
 在原控制台确认串口反馈连续更新、`power_ok=true`、供电处于控制器允许范围、机械臂无卡滞。现场人员准备急停。`doctor` 只读取状态和画面，不启用控制。
 
-将 D405 固定为第三人称 RGB-D 视角，使抓取区域位于其有效深度范围内。不要使用腕部运动相机套用固定外参。检查 RGB 与深度对齐，使用原始 Z16，并检查目标表面是否反光、透明或深度缺失。
+确认 D405 的实际安装方式，使抓取区域位于其有效深度范围内。不要对腕部运动相机套用固定外参。本工位已确认 D405 在腕部，采用下述手眼流程。检查 RGB 与深度对齐，使用原始 Z16，并检查目标表面是否反光、透明或深度缺失。
 
-## 2. 测量相机到 NexArm 基座的变换
+## 2. 本工位：腕部 D405 手眼标定
+
+用户提供棋盘为 7×9 个方格、6×8 个内角点，实测单格 **25 mm**。原 PDF 页面约 889×1118 mm，其纸面标称格长约 108 mm；实际 A4 打印发生缩放，因此以现场尺量的 25 mm 为准。
+
+### 出厂彩色/深度几何
+
+原控制台输出的 `intrinsics` 属于原生深度图，不能直接用于 RGB。此台 D405 彩色与深度焦距、主点和畸变模型不同。先用已安装 SDK 读取工厂标定，生成 SDK 投影/反投影映射，不打开或占用新的采集流：
+
+```bash
+cd /home/ztl/NexArm-fastRUA
+/home/ztl/nexarm-console/.venv/bin/python scripts/export_realsense_geometry.py \
+  --serial 352122273439 --output configs/d405-factory.local.npz
+```
+
+在本地配置中设 `realsense_geometry` 为 `d405-factory.local.npz`，`camera_mount` 为 `wrist`，`console_source` 为 `/home/ztl/nexarm-console`。运行时使用校正 RGB 和重投影到同一光学坐标系的实测深度；深度缺失不填补。几何文件按序列号、分辨率和源内参绑定。
+
+### 多姿态采集
+
+棋盘固定，操作原控制台调整机械臂；采集程序不发送运动命令。每次停稳、整盘可见后保存。覆盖至少两个独立旋转方向，建议 16–20 个姿态；加入腕部 J5 的变化可帮助区分相机安装在 J5 之前还是之后。避免绕相机光轴转动超过 90°，防止无标记对称棋盘的角点原点翻转。
+
+```bash
+.venv/bin/nexarm-fastrua --config configs/nexarm.local.json handeye-capture \
+  --columns 6 --rows 8 --square-mm 25 --count 16 --seconds 1200 \
+  --output .runs/handeye-session-001
+```
+
+需要追加时，棋盘保持原位，使用相同目录加 `--resume --count 20`。若棋盘被移动，开始新的目录，不能合并为同一个静止棋盘会话。
+
+每个样本同时保存原始深度来源、校正 RGB、角点编号、棋盘到相机位姿、编码器反馈、候选安装连杆到基座变换，以及机器人模型和相机几何文件哈希。腕部反馈在图像采集前后都须稳定，时间戳须落在读取区间内或最多相差一个反馈间隔。
+
+### 求解与验证
+
+```bash
+.venv/bin/nexarm-fastrua handeye-solve \
+  --samples .runs/handeye-session-001/samples.json \
+  --output configs/d405-handeye.local.json
+```
+
+使用 [OpenCV 手眼标定接口](https://docs.opencv.org/4.x/d9/d0c/group__calib3d.html) 的 Park 方法求 `T_mount_camera`。至少 8 个拟合姿态和 3 个独立验证姿态；验证中棋盘所有角点在基座中的一致性最大误差须不超过 5 mm，旋转误差须不超过 2°。相机挂载连杆不明确时比较 `link4` 与 `gripper_link`，结果无法区分则拒绝，而非猜测安装位置。
+
+通过后在配置中填写该标定文件。每一帧使用 `T_base_mount(q) @ T_mount_camera`，不复用上一姿态的固定外参。改变相机安装、URDF、舵机零位、工位模型或几何文件后须重新标定。数值一致性仍不能代替现场工具点和目标位置验收。
+
+## 3. 独立固定相机的替代标定方式
 
 ### 使用棋盘格采集
 
@@ -50,7 +92,7 @@
 
 拟合使用刚体 SVD，不允许缩放或反射。训练点 RMS 与独立验证点最大误差均须不超过 5 mm；超过阈值会拒绝输出。通过此数值检查仍需现场检查坐标轴、桌高及实际点位。
 
-## 3. 工具点和工作区
+## 4. 工具点和工作区
 
 检查控制台显示的 TCP 与两指之间预定抓取点是否吻合。需要修正时，在原控制台工位配置中记录实际工具偏移，并重新验证运动规划。不要仅在模型提示词里补偿误差。
 
@@ -63,7 +105,7 @@
 - `minimum_tcp_clearance_m`：根据工具几何设定，不能为完成任务而随意降低。
 - `gripper_closed_deg` / `gripper_open_deg`：物理核验后的夹爪端点。
 
-## 4. 由易到难验收
+## 5. 由易到难验收
 
 1. `doctor`：三路相机、同步原始深度、模型、SAM3、供电、工具点和标定均通过。
 2. `run` 默认模式：让模型识别物体、测量目标并执行 `goto(..., dry_run=True)`，核对打印的基座坐标与现场测量。

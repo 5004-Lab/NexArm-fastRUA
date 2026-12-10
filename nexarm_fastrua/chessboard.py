@@ -44,16 +44,24 @@ def estimate_pose(corners, columns, rows, square_m, intrinsics):
             "pixels": pixels.tolist(), "validation_indices": np.flatnonzero(validation).tolist()}
 
 
-def capture_board(frame, output, *, columns, rows, square_mm):
+def capture_board(frame, output, *, columns, rows, square_mm, save_failure=True):
+    if not frame.metadata.get("rgb_depth_registered"):
+        raise ValueError("Chessboard pose requires rectified color intrinsics and registered native depth")
     output = Path(output)
+    gray = cv2.cvtColor(frame.rgb, cv2.COLOR_RGB2GRAY)
+    found, corners = cv2.findChessboardCornersSB(gray, (columns, rows), flags=cv2.CALIB_CB_EXHAUSTIVE | cv2.CALIB_CB_ACCURACY)
+    if not found and not save_failure:
+        raise ValueError("Full chessboard not found; keep all corners visible and unoccluded")
     output.mkdir(parents=True, exist_ok=False)
     Image.fromarray(frame.rgb).save(output/"rgb.jpg")
     np.save(output/"depth_m.npy", frame.depth)
     (output/"camera_metadata.json").write_text(json.dumps(frame.metadata, indent=2), encoding="utf-8")
-    gray = cv2.cvtColor(frame.rgb, cv2.COLOR_RGB2GRAY)
-    found, corners = cv2.findChessboardCornersSB(gray, (columns, rows), flags=cv2.CALIB_CB_EXHAUSTIVE | cv2.CALIB_CB_ACCURACY)
     if not found:
         raise ValueError("Full chessboard not found; check inner-corner counts, focus, lighting and full visibility")
+    # This odd-by-odd printed board is invariant under 180 degrees. Keep a consistent
+    # image orientation for the small-angle calibration sequence; still validate held-out poses.
+    if corners[0,0].sum() > corners[-1,0].sum():
+        corners = corners[::-1].copy()
     result = estimate_pose(corners, columns, rows, square_mm/1000, frame.metadata["intrinsics"])
     result.update(serial=frame.metadata["serial"], resolution=[frame.rgb.shape[1], frame.rgb.shape[0]],
                   square_mm=square_mm, inner_corners=[columns, rows], frame="board_to_camera_optical",

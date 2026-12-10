@@ -18,8 +18,9 @@ the present tool orientation. Do not pass pitch, yaw, roll, grip, contact or cus
 path options to goto. A desired grasp that needs a different orientation must stop
 and request an inspected low-level skill. home is unavailable in autonomous mode.
 
-RGB views can be inspected before calibration. Only the fixed D405 'head' view
-supports metric measurements after verified camera-to-base calibration. The wrist
+RGB views can be inspected before calibration. Only the D405 'head' view
+supports metric measurements after verified calibration. If it rides on the wrist,
+the host uses hand-eye calibration and synchronized actual joint poses. The wrist
 and external views are observation-only. Never invent a transform, depth, object
 position, TCP offset, force signal or success. If calibration or power is missing,
 describe the actual problem and finish(status='stuck', summary=...).

@@ -22,6 +22,9 @@ def load_config(path):
         calibration = Path(config["calibration"])
         if not calibration.is_absolute():
             config["calibration"] = str(path.parent/calibration)
+    if config.get("realsense_geometry"):
+        geometry=Path(config["realsense_geometry"])
+        if not geometry.is_absolute():config["realsense_geometry"]=str(path.parent/geometry)
     return config
 
 
@@ -87,6 +90,18 @@ def main():
     b.add_argument("--rows", type=int, required=True, help="inner corner rows")
     b.add_argument("--square-mm", type=float, required=True)
     b.add_argument("--output", required=True)
+    h = commands.add_parser("handeye-capture", help="read-only multi-pose wrist chessboard collection")
+    h.add_argument("--columns", type=int, default=6)
+    h.add_argument("--rows", type=int, default=8)
+    h.add_argument("--square-mm", type=float, default=25)
+    h.add_argument("--count", type=int, default=16)
+    h.add_argument("--seconds", type=int, default=600)
+    h.add_argument("--output", required=True)
+    h.add_argument("--resume", action="store_true", help="continue the same fixed-board session without overwriting samples")
+    s = commands.add_parser("handeye-solve", help="solve wrist-camera hand-eye transform with held-out validation")
+    s.add_argument("--samples", required=True)
+    s.add_argument("--mount-link", choices=["auto","link4","gripper_link"], default="auto")
+    s.add_argument("--output", required=True)
     a = p.parse_args()
     try:
         if a.command == "calibrate":
@@ -99,6 +114,16 @@ def main():
             output.write_text(json.dumps(data, indent=2), encoding="utf-8")
             print(str(output.resolve()))
             return 0
+        if a.command == "handeye-solve":
+            from .handeye import solve_handeye
+            data = solve_handeye(json.loads(Path(a.samples).read_text(encoding="utf-8")), a.mount_link)
+            output = Path(a.output)
+            if output.exists():
+                raise ValueError("Choose a new calibration output filename")
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            print(json.dumps(data, indent=2))
+            return 0
         config = load_config(a.config)
         if a.command == "doctor":
             return doctor(config, a.output)
@@ -109,6 +134,15 @@ def main():
                 frame = Cameras(console, config).capture("head", refresh=True)
                 result = capture_board(frame, a.output, columns=a.columns, rows=a.rows, square_mm=a.square_mm)
                 print(json.dumps({k:v for k,v in result.items() if k not in ("pixels", "board_points_m", "camera_depth_points_m")}, indent=2))
+                return 0
+            finally:
+                console.close()
+        if a.command == "handeye-capture":
+            from .handeye import collect
+            console = Console(config)
+            try:
+                collect(Cameras(console, config), a.output, columns=a.columns, rows=a.rows,
+                        square_mm=a.square_mm, count=a.count, seconds=a.seconds, resume=a.resume)
                 return 0
             finally:
                 console.close()
