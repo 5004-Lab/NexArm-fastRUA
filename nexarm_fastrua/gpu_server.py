@@ -23,10 +23,32 @@ from PIL import Image
 
 def parse_reply(text):
     calls = []
-    for raw in re.findall(r"<tool_call>\s*(.*?)\s*</tool_call>", text, re.S):
-        item = json.loads(raw)
+    blocks = re.findall(r"<tool_call>\s*(.*?)\s*</tool_call>", text, re.S)
+    if text.count("<tool_call>") != len(blocks):
+        raise ValueError("Incomplete generated tool call; no code was executed")
+    for raw in blocks:
+        if raw.lstrip().startswith("{"):
+            item = json.loads(raw)
+        else:
+            # Released Qwen3.5 Fast-RUA templates use function/parameter XML, not JSON.
+            match = re.fullmatch(r"<function=([A-Za-z_][A-Za-z_0-9]*)>\s*(.*?)\s*</function>", raw, re.S)
+            if match is None:
+                raise ValueError("Malformed generated function call")
+            arguments = {}
+            pattern = r"<parameter=([A-Za-z_][A-Za-z_0-9]*)>\n?(.*?)\n?</parameter>"
+            rest = re.sub(pattern, "", match[2], flags=re.S).strip()
+            if rest:
+                raise ValueError("Malformed generated function parameters")
+            for key, value in re.findall(pattern, match[2], re.S):
+                if key in arguments:
+                    raise ValueError("Duplicate generated function parameter")
+                arguments[key] = value
+            item = {"name": match[1], "arguments": arguments}
         if item.get("name") not in ("python", "finish") or not isinstance(item.get("arguments"), dict):
             raise ValueError("Unsupported generated tool call")
+        required = {"code"} if item["name"] == "python" else {"status", "summary"}
+        if set(item["arguments"]) != required or not all(isinstance(v, str) for v in item["arguments"].values()):
+            raise ValueError("Generated tool parameters do not match the schema")
         calls.append({"id": "call_"+uuid.uuid4().hex[:16], "type": "function", "function": {
             "name": item["name"], "arguments": json.dumps(item["arguments"], ensure_ascii=False)}})
     prose = re.sub(r"<tool_call>.*?</tool_call>", "", text, flags=re.S).strip()

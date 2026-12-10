@@ -172,3 +172,12 @@ def test_model_parser_preserves_code_and_does_not_execute_it():
 def test_gpu_server_refuses_remote_image_fetches():
     with pytest.raises(ValueError, match="inline"):
         hf_messages([{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "http://example.com/a.jpg"}}]}])
+
+
+def test_released_qwen35_xml_tool_format_and_multiline_python():
+    text = '<tool_call>\n<function=python>\n<parameter=code>\nx = 1\nif x < 2:\n    print(robot.state())\n</parameter>\n</function>\n</tool_call>'
+    msg = parse_reply(text)
+    code = json.loads(msg["tool_calls"][0]["function"]["arguments"])["code"]
+    assert code == 'x = 1\nif x < 2:\n    print(robot.state())'
+    with pytest.raises(ValueError, match="Incomplete"):
+        parse_reply(text[:-12])

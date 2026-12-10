@@ -60,7 +60,8 @@ def run_episode(config, instruction, output, *, execute=False, turns=10):
                 r = api.post(config["model_url"].rstrip("/")+"/v1/chat/completions", json={
                     "model": config["model"], "messages": conversation.wire(), "tools": TOOLS,
                     "max_tokens": 384, "temperature": 0.0, "chat_template_kwargs": {"enable_thinking": False}})
-                r.raise_for_status()
+                if r.is_error:
+                    raise RuntimeError(f"Model API {r.status_code}: {r.text[:2000]}")
                 response = r.json()
                 elapsed = time.perf_counter()-t0
                 msg = response["choices"][0]["message"]
