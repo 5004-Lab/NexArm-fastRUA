@@ -123,10 +123,13 @@ class PickPlace(Hover):
         actual=np.array(state['tcp'])/1000
         if close and np.linalg.norm(actual-self.grasp)>.03:raise RuntimeError('Reach the measured grasp pose before closing')
         if not close and (self.place is None or np.linalg.norm(actual-self.place)>.03):raise RuntimeError('Reach above the measured container before releasing')
-        self.ensure_control(state)
         r=self.robot
         goal=2350 if close else 1191
-        r.post('move-joints',{'angles':[None]*5+[r.vendor_model.angle(5,goal)],'completion_tolerance_ticks':12})
+        target=np.array(state['feedback'])[:,0]
+        target[5]=goal
+        angles=r.check_joint_command(state,target)
+        self.ensure_control(state)
+        r.post('move-joints',{'angles':[None]*5+[angles[5]],'completion_tolerance_ticks':12})
         reached=r.wait_motion(timeout=15,closing_from=state['feedback'][5][0] if close else None)
         self.closed=close;self.released=not close
         return {'opening':opening,'actual_pulse':reached['feedback'][5][0],
@@ -185,7 +188,8 @@ def main():
         try:
             emit(phase='park_started',note='按 NexArm 控制台的预设姿态复位。')
             state=robot.park()
-            emit(phase='park_complete',note='已收到真机回位反馈。',actual_xyz=(np.array(state['tcp'])/1000).tolist())
+            note='当前姿态已在复位容差内。' if state.get('already_parked') else '已收到真机回位反馈。'
+            emit(phase='park_complete',note=note,actual_xyz=(np.array(state['tcp'])/1000).tolist())
         except Exception as exc:
             emit(phase='failed',note=str(exc))
             raise

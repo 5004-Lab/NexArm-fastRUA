@@ -181,8 +181,7 @@ class Console:
             raise MotionRefused("Episode motion budget exhausted")
         self.motion_calls += 1
 
-    def wait_motion(self, timeout=40, *, closing_from=None, accept_stopped=None,
-                    completion_prefixes=("坐标运动完成", "关节运动完成")):
+    def wait_motion(self, timeout=40, *, closing_from=None, accept_stopped=None):
         deadline = time.monotonic() + timeout
         try:
             # The controller has a pending-command stage before moving becomes true.
@@ -205,7 +204,7 @@ class Console:
                 if self._heartbeat_error:
                     raise MotionRefused(f"控制心跳中断：{self._heartbeat_error}")
                 if not s.get("moving") and not s.get("settling") and not s.get("task"):
-                    if not str(s.get("result", "")).startswith(completion_prefixes):
+                    if not str(s.get("result", "")).startswith(("坐标运动完成", "关节运动完成")):
                         raise MotionRefused(f"Controller result: {s['result']}")
                     return s
                 time.sleep(.1)
@@ -217,25 +216,57 @@ class Console:
                 pass
             raise
 
-    def park(self):
-        """Execute the controller's configured, collision-checked reset."""
-        state = self.state()
-        if not state["connected"] or not state["power_ok"]:
-            raise MotionRefused("等机械臂反馈和供电恢复后再复位")
-        if state["operator_busy"] or state["moving"] or state.get("read_only"):
-            raise MotionRefused("机械臂控制器当前不可用于复位")
+    def check_joint_readiness(self, state):
+        if not state["connected"] or not state["power_ok"] or state.get("hz", 0) <= 0:
+            raise MotionRefused("机械臂反馈或供电未就绪")
+        if (state["operator_busy"] or state["moving"] or state.get("settling")
+                or state.get("read_only") or state.get("task") or state.get("board") is not None):
+            raise MotionRefused("请等待机械臂的当前动作结束")
         if self.overlay_signature and state.get("fastrua_control_model_signature") != self.overlay_signature:
             raise MotionRefused("控制器与已校准的机械臂模型不一致")
-        self._claim_control()
-        plan = self.post("park")
+        if self.owned and (not state.get("armed") or self._heartbeat_error):
+            raise MotionRefused(state.get("result") or self._heartbeat_error or "控制权已中断")
 
-        def reached_park(state):
-            if not str(state.get("result")).startswith("J3 跟踪偏差"):
-                return False
-            error=np.abs(np.array(state["feedback"])[:,0]-np.array(plan["positions"]))
-            return error[2]<=20 and np.all(error[[0,1,3,4,5]]<=12)
+    def check_joint_command(self, state, target):
+        """Validate the commanded interpolation of all six joints from live feedback."""
+        self.check_joint_readiness(state)
+        measured = np.asarray(state["feedback"])[:, 0]
+        try:
+            self.vendor_model.check_path(measured, target, self.vendor_model.joint_limits(measured))
+        except ValueError as exc:
+            raise MotionRefused(f"运动前路径规划未通过：{exc}") from exc
+        return [self.vendor_model.angle(i, int(pulse)) for i, pulse in enumerate(target)]
 
-        return self.wait_motion(timeout=55, completion_prefixes=("复位完成",), accept_stopped=reached_park)
+    def park(self):
+        """Plan the configured park pose before taking control of the arm."""
+        state = self.state()
+        self.check_joint_readiness(state)
+        model = self.vendor_model
+        if model is None:
+            raise MotionRefused("复位需要已加载的 NexArm 关节模型")
+        positions = np.asarray(state["feedback"])[:,0]
+        goal = np.asarray(model.SETUP["park_positions"])
+        tolerance = 12
+        if np.max(np.abs(goal - positions)) <= tolerance:
+            return dict(state, already_parked=True)
+        try:
+            plan = model.plan_park(positions.tolist(), model.joint_limits(positions))
+        except ValueError as exc:
+            raise MotionRefused(f"复位前无法规划路径：{exc}") from exc
+        for phase in plan["phases"]:
+            target = np.asarray(phase["positions"])
+            state = self.state()
+            positions = np.asarray(state["feedback"])[:,0]
+            if np.max(np.abs(target - positions)) <= tolerance:
+                continue
+            angles = self.check_joint_command(state, target)
+            self._claim_control()
+            self.post("move-joints", {"angles": angles, "completion_tolerance_ticks": tolerance})
+            state = self.wait_motion(timeout=max(8, 5 + np.max(np.abs(target - positions))/75))
+        final_error = int(np.max(np.abs(goal - np.asarray(state["feedback"])[:,0])))
+        if final_error > tolerance:
+            raise MotionRefused(f"机械臂已停稳，复位仍有 {final_error} 个编码器计数的偏差")
+        return state
 
     def move(self, xyz):
         failures = self.gates()

@@ -188,22 +188,20 @@ class Hover:
         emit(phase='path_checked',goal=self.goal.tolist(),segments=count)
 
     def ensure_control(self,state):
-        if not state["connected"] or not state["power_ok"] or state["operator_busy"]:
-            raise MotionRefused("机械臂反馈、供电或控制权不可用")
-        if state.get("fastrua_control_model_signature")!=self.robot.overlay_signature:
-            raise MotionRefused("机械臂控制模型与当前任务不匹配")
+        self.robot.check_joint_readiness(state)
         first=not self.robot.owned
         self.robot._claim_control()
         if first:
             emit(phase="control_claimed",note="已取得机械臂控制权，任务期间持续发送心跳。")
 
     @staticmethod
-    def reached_with_j3_residual(state,point,target):
-        if not str(state.get('result')).startswith('J3 跟踪偏差'):
+    def reached_with_joint_residual(state,point,target):
+        reason=str(state.get('result'))
+        if not reason.startswith(tuple(f'J{i} 跟踪偏差' for i in range(1,6))):
             return False
         actual=np.array(state['feedback'])[:,0]
         error=np.abs(target-actual)
-        return (error[2]<=20 and np.all(error[[0,1,3,4,5]]<=12)
+        return (np.max(error[:5])<=20 and np.count_nonzero(error[:5]>12)<=1 and error[5]<=12
                 and np.linalg.norm(np.array(state['tcp'])/1000-point)<=.015)
 
     @staticmethod
@@ -250,9 +248,9 @@ class Hover:
 
     def execute_segment(self,state,command,*,accept_stopped=None):
         robot=self.robot
+        angles=robot.check_joint_command(state,command)
         if not robot.owned or not state['armed']:
             self.ensure_control(state)
-        angles=[robot.vendor_model.angle(i,int(p)) for i,p in enumerate(command)]
         try:
             robot.post("move-joints",{"angles":angles,"completion_tolerance_ticks":12})
         except MotionRefused as exc:
@@ -267,14 +265,15 @@ class Hover:
     def move(self):
         r=self.robot
         state=r.state()
+        r.check_joint_readiness(state)
         origin=np.array(state["tcp"])/1000
         if np.linalg.norm(self.goal-origin)<=.015 and self.terminal_pitch is None:
             return {"reached":True,"actual_xyz":origin.tolist(),"error_mm":float(np.linalg.norm(self.goal-origin)*1000)}
         route=self.plan_motion(state,origin,self.goal,self.terminal_pitch)
         emit(phase='path_checked',goal=self.goal.tolist(),segments=len(route))
         for leg,(point,pulses) in enumerate(route,1):
-            if state["moving"]:
-                raise MotionRefused("机械臂仍在执行前一动作")
+            state=r.state()
+            r.check_joint_readiness(state)
             actual=np.array(state["tcp"])/1000
             current=np.array(state["feedback"])[:,0]
             command=None
@@ -290,9 +289,10 @@ class Hover:
                     self.check_joint_segment(current,command,actual,point)
             state=self.execute_segment(
                 state,command,
-                accept_stopped=lambda feedback:self.j3_near_waypoint(feedback,point,command),
+                accept_stopped=lambda feedback:(self.reached_with_joint_residual(feedback,point,command)
+                                                 or self.j3_near_waypoint(feedback,point,command)),
             )
-            if not state['armed'] and not self.reached_with_j3_residual(state,point,command):
+            if not state['armed'] and not self.reached_with_joint_residual(state,point,command):
                 command=self.plan_j3_relief(state,point,pulses)
                 if command is None:
                     raise MotionRefused(f"{state['result']}。保持 J3 的补偿轨迹不可达")
@@ -301,7 +301,7 @@ class Hover:
                 state=self.execute_segment(state,command)
             actual=np.array(state['tcp'])/1000
             emit(phase='physical_waypoint',leg=leg,actual_xyz=actual.tolist(),
-                 error_mm=float(np.linalg.norm(actual-point)*1000),small_j3_residual=not state['armed'])
+                 error_mm=float(np.linalg.norm(actual-point)*1000),settled_joint_residual=not state['armed'])
         actual=np.array(state["tcp"])/1000
         error_mm=float(np.linalg.norm(self.goal-actual)*1000)
         if error_mm>15:
