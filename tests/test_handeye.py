@@ -1,4 +1,5 @@
 import json
+import sys
 
 import cv2
 import numpy as np
@@ -7,6 +8,8 @@ import pytest
 from nexarm_fastrua.cameras import load_calibration
 from nexarm_fastrua.chessboard import object_points
 from nexarm_fastrua.handeye import solve_for_link, solve_handeye
+
+pytestmark=pytest.mark.skipif(sys.version_info<(3,10),reason="Calibration runtime requires the project's Python >=3.10")
 
 
 def pose(rotation, xyz):
@@ -63,3 +66,18 @@ def test_handeye_never_accepts_too_few_poses_or_changed_model():
     records[4]["kinematics_sha256"] = "different-model"
     with pytest.raises(ValueError,match="changed"):
         solve_for_link(records,"link4")
+
+
+def test_noisy_handeye_refines_only_extrinsics_and_preserves_metric_board_size():
+    records,_=samples()
+    rng=np.random.default_rng(31)
+    for record in records:
+        pose=np.asarray(record['T_camera_board'])
+        pose[:3,3]+=rng.normal(0,.0004,3)
+        pose[:3,:3]=cv2.Rodrigues(rng.normal(0,.002,3))[0]@pose[:3,:3]
+        record['T_camera_board']=pose.tolist()
+    result=solve_for_link(records,'link4')
+    assert result['training_only_se3_refinement'] is True
+    assert result['validation_max_mm']<5
+    assert result['square_mm']==25
+    assert result['fit_poses']==15 and result['validation_poses']==5

@@ -20,7 +20,9 @@ def load_model(source):
     return module, digest.hexdigest()
 
 
-def model_poses(state, source):
+def model_poses(state, source, native=None):
+    if native is not None:
+        return {"firmware_tcp":native.pose(state).tolist()},native.signature
     feedback = state.get("feedback")
     if not isinstance(feedback, list) or len(feedback) != 6:
         raise ValueError("Six actual encoder readings are required for wrist camera geometry")

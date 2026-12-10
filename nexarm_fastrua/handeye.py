@@ -36,6 +36,28 @@ def mean_pose(poses):
     return result
 
 
+def refine_training_poses(robot,camera,points,train,x,reference):
+    """Refine only hand-eye and fixed-board transforms; no robot/board-scale fitting."""
+    from scipy.optimize import least_squares
+    def pack(t):return np.r_[cv2.Rodrigues(t[:3,:3])[0][:,0],t[:3,3]]
+    def unpack(v):
+        t=np.eye(4);t[:3,:3]=cv2.Rodrigues(v[:3])[0];t[:3,3]=v[3:6];return t
+    def error(v):
+        eye,board=unpack(v[:6]),unpack(v[6:])
+        ideal=points@board[:3,:3].T+board[:3,3]
+        errors=[]
+        for i in train:
+            p=robot[i]@eye@camera[i]
+            errors.extend((1000*(points@p[:3,:3].T+p[:3,3]-ideal)).ravel())
+        return np.asarray(errors)
+    fit=least_squares(error,np.r_[pack(x),pack(reference)],loss="soft_l1",f_scale=3,max_nfev=200)
+    singular=np.linalg.svd(fit.jac,compute_uv=False)
+    condition=float(singular[0]/singular[-1])
+    if not fit.success or not np.isfinite(condition) or condition>1e5:
+        raise ValueError("Hand-eye training refinement is ill-conditioned; collect more diverse rotations")
+    return unpack(fit.x[:6]),unpack(fit.x[6:]),condition
+
+
 def solve_for_link(records, link, max_error_mm=5):
     if len(records) < 12:
         raise ValueError("Collect at least 12 distinct stationary poses; recommend 16-20")
@@ -59,6 +81,13 @@ def solve_for_link(records, link, max_error_mm=5):
     boards = [g@x@c for g,c in zip(robot,camera)]
     reference = mean_pose([boards[i] for i in train])
     points = np.asarray(records[0]["board_points_m"], float)
+    initial_ideal=points@reference[:3,:3].T+reference[:3,3]
+    initial=np.array([1000*np.linalg.norm(points@boards[i][:3,:3].T+boards[i][:3,3]-initial_ideal,axis=1) for i in train])
+    refined=False;condition=None
+    if np.sqrt(np.mean(initial**2))>.5:
+        x,reference,condition=refine_training_poses(robot,camera,points,train,x,reference)
+        boards=[g@x@c for g,c in zip(robot,camera)]
+        refined=True
     ideal = points@reference[:3,:3].T + reference[:3,3]
     errors = np.array([1000*np.linalg.norm(points@p[:3,:3].T+p[:3,3]-ideal,axis=1) for p in boards])
     fit_rms = float(np.sqrt(np.mean(errors[~heldout]**2)))
@@ -77,6 +106,7 @@ def solve_for_link(records, link, max_error_mm=5):
             "validation_poses":int(heldout.sum()), "square_mm":first["square_mm"],
             "inner_corners":first["inner_corners"], "rotation_excitation_rad":excitation.tolist(),
             "method":"OpenCV CALIB_HAND_EYE_PARK; independent held-out board point consistency",
+            "training_only_se3_refinement":refined,"refinement_jacobian_condition":condition,
             "scope":"Kinematics/PnP consistency; still requires independent physical TCP/target checks"}
 
 
@@ -84,7 +114,9 @@ def solve_handeye(records, link="auto", max_error_mm=5):
     if link != "auto":
         return solve_for_link(records, link, max_error_mm)
     candidates, errors = [], []
-    for candidate in ("link4", "gripper_link"):
+    available=set(records[0]["T_base_mounts"]) if records else set()
+    for candidate in ("link4", "gripper_link","firmware_tcp"):
+        if candidate not in available:continue
         try:
             candidates.append(solve_for_link(records, candidate, max_error_mm))
         except ValueError as exc:
@@ -116,9 +148,10 @@ def collect(cameras, output, *, columns, rows, square_mm, count=16, seconds=600,
             frame = cameras.capture("head", refresh=True)
             poses = frame.metadata["T_base_mounts"]
             if records:
-                position = transform(poses["gripper_link"])
-                if any(np.linalg.norm(position[:3,3]-transform(r["T_base_mounts"]["gripper_link"])[:3,3]) < .01
-                       and rotation_deg(position, transform(r["T_base_mounts"]["gripper_link"])) < 5 for r in records):
+                key="firmware_tcp" if "firmware_tcp" in poses else "gripper_link"
+                position = transform(poses[key])
+                if any(np.linalg.norm(position[:3,3]-transform(r["T_base_mounts"][key])[:3,3]) < .01
+                       and rotation_deg(position, transform(r["T_base_mounts"][key])) < 5 for r in records):
                     time.sleep(1)
                     continue
             record = capture_board(frame, output/f"sample-{len(records):03d}-attempt-{attempt:04d}",

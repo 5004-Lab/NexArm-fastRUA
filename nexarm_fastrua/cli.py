@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 
 from . import ROOT
-from .cameras import Cameras, load_calibration
+from .cameras import Cameras, load_calibration, observation_cameras
 from .console import Console
 
 
@@ -22,9 +22,10 @@ def load_config(path):
         calibration = Path(config["calibration"])
         if not calibration.is_absolute():
             config["calibration"] = str(path.parent/calibration)
-    if config.get("realsense_geometry"):
-        geometry=Path(config["realsense_geometry"])
-        if not geometry.is_absolute():config["realsense_geometry"]=str(path.parent/geometry)
+    for field in ("realsense_geometry","native_geometry"):
+        if config.get(field):
+            geometry=Path(config[field])
+            if not geometry.is_absolute():config[field]=str(path.parent/geometry)
     return config
 
 
@@ -34,6 +35,8 @@ def doctor(config, output):
     console = Console(config)
     cameras = Cameras(console, config)
     report = {"checks": {}, "motion_executed": False}
+    required=observation_cameras(config)
+    report['required_observation_cameras']=required
     try:
         state = console.state()
         report["robot"] = state
@@ -63,7 +66,8 @@ def doctor(config, output):
                     report["checks"][key] = {"ok": info.get("ok") is True, "details": info}
             except Exception as exc:
                 report["checks"][key] = {"ok": False, "error": str(exc)}
-        report["ready_for_live_motion"] = not report["motion_gates"] and all(c["ok"] for c in report["checks"].values())
+        report["ready_for_live_motion"] = not report["motion_gates"] and all(
+            report['checks'][key]['ok'] for key in required+['calibration','model','sam3'])
     finally:
         console.close()
         (output/"report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -100,7 +104,7 @@ def main():
     h.add_argument("--resume", action="store_true", help="continue the same fixed-board session without overwriting samples")
     s = commands.add_parser("handeye-solve", help="solve wrist-camera hand-eye transform with held-out validation")
     s.add_argument("--samples", required=True)
-    s.add_argument("--mount-link", choices=["auto","link4","gripper_link"], default="auto")
+    s.add_argument("--mount-link", choices=["auto","link4","gripper_link","firmware_tcp"], default="auto")
     s.add_argument("--output", required=True)
     a = p.parse_args()
     try:

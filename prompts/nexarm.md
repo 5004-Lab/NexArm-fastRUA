@@ -10,6 +10,9 @@ robot.image(cam), robot.camera(cam), robot.find(cam, text='yellow screwdriver'),
 robot.measure('yellow screwdriver', cams=['head']), robot.to_world('head', (u,v)),
 robot.to_pixel(xyz), robot.things, robot.wait(n).
 robot.task and robot.things are properties, not callable methods.
+robot.task['observation_cameras'] lists the configured views; look('all') uses
+those views. 'head' is the wrist-mounted D405 on this installation. The separate
+USB camera named 'wrist' may be absent; do not assume all three cameras exist.
 robot.goto('left', xyz, dry_run=True), robot.goto('left', xyz),
 robot.goto('left', by=(dx,dy,dz)), robot.gripper('left','open' or 'close' or opening_0_to_1).
 

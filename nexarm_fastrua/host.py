@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 import numpy as np
 
-from .cameras import name
+from .cameras import name, observation_cameras
 from .console import MotionRefused, vector
 from . import enable_upstream
 
@@ -69,16 +69,18 @@ class NexArmHost:
         return {"instruction": self.instruction, "robot": "NexArm", "arm": "left", "units": "m",
                 "calibration_file": self.config.get("calibration"), "workspace_m": self.config.get("workspace_m"),
                 "read_only": not self.console.allow_motion,
+                "observation_cameras": observation_cameras(self.config),
+                "metric_camera": "head (D405 mounted on the wrist)",
                 "limitations": ["5 arm joints plus gripper; arbitrary 6-DoF orientations unsupported",
                                 "No force or grasp-contact sensor; success requires visual/physical verification",
-                                "Only a fixed calibrated D405 provides metric geometry",
+                                "Only the calibrated D405 provides metric geometry; its pose follows the wrist",
                                 "Controller geometry covers configured static obstacles, not all scene objects"]}
 
     def image(self, cam="head"):
         return self.cameras.capture(cam).rgb
 
     def look(self, cams="head", *, grid=False, marks=None, masks=None, crop=None, zoom=None, tile=False, note=None):
-        names = list(("head", "wrist", "external")) if cams is None or cams == "all" else [cams] if isinstance(cams, str) else list(cams)
+        names = observation_cameras(self.config) if cams is None or cams == "all" else [cams] if isinstance(cams, str) else list(cams)
         if not names or len(names) > 3:
             raise ValueError("Choose one to three camera views")
         result = {}

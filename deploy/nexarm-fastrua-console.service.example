@@ -1,0 +1,15 @@
+[Unit]
+Description=NexArm Fast-RUA calibrated hardware console
+Conflicts=nexarm-console.service
+After=network-online.target nexarm-console.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ztl/NexArm-fastRUA
+ExecStart=/home/ztl/nexarm-console/.venv/bin/python /home/ztl/NexArm-fastRUA/scripts/run_calibrated_console.py --fastrua-config /home/ztl/NexArm-fastRUA/configs/nexarm-calibrated.local.json --port 18865 --device /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0 --camera-device /dev/v4l/by-id/usb-icSpring_icspring_camera-video-index0 --camera-format yuyv422 --external-camera-resolution 640x480 --external-camera-device /dev/v4l/by-id/usb-icSpring_icspring_camera_202404160005-video-index0 --depth-camera --camera-resolution 640x480 --external-camera-format mjpeg
+Restart=no
+TimeoutStopSec=15
+ExecStopPost=/usr/bin/systemctl --user --no-block start nexarm-console.service
+
+[Install]
+WantedBy=default.target

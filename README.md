@@ -2,7 +2,7 @@
 
 将 [Fast-RUA](https://github.com/roboterax/Fast-RUA) 的视觉语言模型、SAM3 感知和 Python 工具闭环接入 Hiwonder NexArm。GPU 服务器负责推理及生成代码的系统隔离执行，NexArm 主机使用现有 `nexarm-console` 采集 RGB-D 和执行已检查的运动。上游固定为 `652562b661f726fa02150ff681ce79fe9fd035ce`，保留原许可证和署名。
 
-**当前提供可部署的 4B BF16 推理基线、三路真实相机读取、上游隔离 Python 执行器、NexArm 位置控制与标定检查。是否已完成真实抓取，请查看 [部署验收记录](docs/DEPLOYMENT_STATUS.md)。** 模型输出、无运动联调、合成测试和真实成功率分别记录，模型自行报告完成不会被计为成功。
+**已部署 4B BF16 推理与 SAM3，完成 16 姿态手眼标定，独立验证最大误差 3.023 mm；工具点现场实测 380 mm，预测 384.469 mm。真实抓取尚未完成，当前运动范围待补齐。** 详细结果见 [部署验收记录](docs/DEPLOYMENT_STATUS.md)。
 
 ## 两机部署
 
@@ -11,6 +11,7 @@
 | GPU 推理机 | `/mnt/disk_2T/wangji/projects/NexArm-fastRUA` | `127.0.0.1:18880`，Fast-RUA 与 SAM3 |
 | NexArm 主机 | `/home/ztl/NexArm-fastRUA` | SSH 隧道 `127.0.0.1:18880` |
 | 已有控制台 | `/home/ztl/nexarm-console` | `127.0.0.1:8765` |
+| 校准控制器（按需启动） | 同一驱动，内存中应用实测换算 | `127.0.0.1:18865` |
 
 密码、控制密钥和私钥不保存在仓库。GPU 服务仅监听本机，经 SSH 隧道访问。隧道专用公钥仅允许转发 GPU 的 `127.0.0.1:18880`。启动 GPU 服务不会自动启用机械臂控制或执行任务。
 
@@ -27,14 +28,17 @@ cd /home/ztl/NexArm-fastRUA
 
 检查结果和每轮观察、模型响应、隔离工具调用、延迟及错误保存在 `.runs/`。`doctor` 在条件未满足时退出码为 2，并保存具体原因。
 
+当前 `nexarm.local.json` 读取恢复后的原控制台，只用于观察；`nexarm-calibrated.local.json` 指向带实测关节换算的独立控制器。实际配置使用 `observation_cameras: ["head", "external"]`，`head` 为腕部 D405。可读取第三路 USB 相机，但它当前未连接，不作为两路配置的必需条件。
+
 完成物理标定、工具点核验及工作区配置后，有人在现场看护时执行：
 
 ```bash
-.venv/bin/nexarm-fastrua --config configs/nexarm.local.json run --execute \
+systemctl --user start nexarm-fastrua-console.service
+.venv/bin/nexarm-fastrua --config configs/nexarm-calibrated.local.json run --execute \
   --task '将桌面上指定的小物体抓起并放到指定区域；遇到不确定或拒绝立即停止。'
 ```
 
-`--execute` 会真实驱动机械臂。执行前读取实测供电、关节反馈、控制权和标定状态。程序结束或异常退出请求停止；原控制台的心跳租约和运动保护继续生效。原控制台页面的停止按钮可用于停止。该软件停止不能替代现场硬件急停。
+`--execute` 会真实驱动机械臂。执行前读取实测供电、关节反馈、控制权和标定状态。程序结束或异常退出请求停止；原驱动的心跳租约和运动保护继续生效。校准控制器占用硬件期间，原 `8765` 页面不提供控制；停止 `nexarm-fastrua-console.service` 会恢复原控制台。现场使用硬件急停。
 
 ## 支持范围与性能边界
 
@@ -84,7 +88,7 @@ python -m pytest -q
 
 ## 开发与更新
 
-项目代码位于 `nexarm_fastrua/`，官方代码作为 `upstream/Fast-RUA` 子模块保存。只读检查不修改已运行的控制台，不需要改动其串口协议。更新上游需明确更新子模块提交并重新验收。
+项目代码位于 `nexarm_fastrua/`，官方代码作为 `upstream/Fast-RUA` 子模块保存。原生模型使用只读几何参数与无运动 FK 回复核验，保留原控制台文件。位置规划保持当前俯仰和腕部滚转，保留滚转及夹爪的原始编码器目标，避免角度量化造成额外动作。更新上游需明确更新子模块提交并重新验收。
 
 ```bash
 git pull --ff-only

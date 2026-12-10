@@ -39,6 +39,21 @@ class Console:
         self._heartbeat_error = None
         self._thread = None
         self.motion_calls = 0
+        self.native=None
+        self.vendor_model=None
+        self.native_missing=False
+        self.overlay_signature=None
+        if config.get("kinematics_backend")=="firmware":
+            if not config.get("native_geometry"):
+                self.native_missing=True
+            else:
+                from .native_kinematics import NativeGeometry
+                from .kinematic_pose import load_model
+                self.native=NativeGeometry(config["native_geometry"])
+                self.vendor_model,_=load_model(config["console_source"])
+                if config.get("calibrated_console_overlay"):
+                    from .console_overlay import apply_calibration
+                    _,self.overlay_signature=apply_calibration(self.vendor_model,self.native,config.get("table_z_m"))
 
     def get(self, path):
         r = self.http.get(path, headers={"X-Operator": self.operator})
@@ -46,7 +61,13 @@ class Console:
         return r
 
     def state(self):
-        return self.get("/api/state").json()
+        state=self.get("/api/state").json()
+        if self.native is not None:
+            state["console_model_tcp_mm"]=state.get("tcp")
+            state["tcp"]=(self.native.pose(state)[:3,3]*1000).tolist()
+            state["native_angles_deg"]=self.native.angles(state).tolist()
+            state["kinematics_frame"]="nexarm_firmware_base"
+        return state
 
     def post(self, action, data=None):
         if self.key is None:
@@ -64,6 +85,12 @@ class Console:
     def gates(self, state=None):
         s = state if state is not None else self.state()
         failures = []
+        if self.native_missing:
+            failures.append("Verified firmware geometry profile is missing; bootstrap observation only")
+        if self.overlay_signature is not None and s.get("fastrua_control_model_signature")!=self.overlay_signature:
+            failures.append("The calibrated hardware controller is not the active serial owner")
+        if self.native is not None and not self.native.observed_posture(s):
+            failures.append("Current posture is outside the observed calibration joint envelope; collect the intended operating poses")
         for key in ("connected", "power_ok"):
             if not s.get(key):
                 failures.append(f"{key}=false (voltage={s.get('voltage')})")
@@ -102,6 +129,10 @@ class Console:
 
     def preview(self, xyz):
         target = self.target(xyz)
+        if self.native_missing:
+            raise MotionRefused("Firmware geometry is not verified; Cartesian previews are unavailable")
+        if self.native is not None:
+            return self.native.plan(self.state(),target,self.vendor_model,self.config)
         # Upstream planner uses mm; the agent and all calibration files use metres.
         return self.post("preview-target", {"xyz": (1000 * target).tolist()})
 
@@ -166,10 +197,13 @@ class Console:
         current = vector(self.state()["tcp"]) / 1000
         if np.linalg.norm(target - current) > float(self.config.get("max_step_m", .04)):
             raise MotionRefused("Move exceeds max_step_m; use short observed steps")
-        self.preview(target)
+        plan=self.preview(target)
         self.arm()
         self._budget()
-        self.post("move-target", {"xyz": (target * 1000).tolist()})
+        if self.native is not None:
+            self.post("move-joints",{"angles":plan["angles_for_console_deg"]})
+        else:
+            self.post("move-target", {"xyz": (target * 1000).tolist()})
         result = self.wait_motion()
         measured = vector(result["tcp"]) / 1000
         if np.linalg.norm(measured - target) > .003:

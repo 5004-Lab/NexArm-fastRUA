@@ -21,6 +21,16 @@ def name(cam):
     return cam
 
 
+def observation_cameras(config):
+    cams=config.get('observation_cameras',list(ROUTES))
+    if not isinstance(cams,list) or not cams or len(cams)>3:
+        raise ValueError('observation_cameras must contain one to three camera names')
+    result=[name(c) for c in cams]
+    if len(set(result))!=len(result) or 'head' not in result:
+        raise ValueError('Choose distinct observation cameras including the D405 head view')
+    return result
+
+
 def decode_depth(payload):
     if len(payload) < 4:
         raise ValueError("Truncated depth header")
@@ -71,7 +81,7 @@ def load_calibration(path, *, serial=None, resolution=None, max_error_mm=5, moun
     if resolution is not None and cal.get("resolution") != list(resolution):
         raise ValueError("Camera resolution changed; recalibrate")
     if wrist:
-        if cal.get("fit_poses",0) < 8 or cal.get("validation_poses",0) < 3 or cal.get("mount_link") not in ("link4","gripper_link"):
+        if cal.get("fit_poses",0) < 8 or cal.get("validation_poses",0) < 3 or cal.get("mount_link") not in ("link4","gripper_link","firmware_tcp"):
             raise ValueError("Wrist calibration requires >=8 fit poses, >=3 validation poses and a verified mounting link")
         if not 0 <= cal.get("validation_rotation_max_deg", float("inf")) <= 2:
             raise ValueError("Hand-eye rotation validation failed")
@@ -149,7 +159,7 @@ class Cameras:
                     if skew > .15:
                         raise RuntimeError("Joint feedback is not aligned with the D405 frame")
                     from .kinematic_pose import model_poses
-                    poses, signature = model_poses(after, self.config["console_source"])
+                    poses, signature = model_poses(after, self.config["console_source"],getattr(self.console,"native",None))
                     meta = dict(meta, T_base_mounts=poses, kinematics_sha256=signature,
                                 robot_feedback=after["feedback"], robot_sample_skew_s=skew,
                                 robot_pose_bracket_s=float(after["revision"])-float(before["revision"]))
@@ -202,5 +212,5 @@ class Cameras:
     def views(self, cams):
         cams = ["head"] if cams is None or cams == "auto" else [cams] if isinstance(cams, str) else cams
         if any(name(c) != "head" for c in cams):
-            raise ValueError("Only the fixed D405 head view has calibrated depth; RGB views are observational")
+            raise ValueError("Only the calibrated D405 head view has depth; other RGB views are observational")
         return {"head": self.view()}

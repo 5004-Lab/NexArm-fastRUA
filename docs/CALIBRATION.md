@@ -40,13 +40,29 @@ cd /home/ztl/NexArm-fastRUA
 
 ### 求解与验证
 
+本机原控制台的近似舵机换算与原生固件反馈不一致，不能直接把其 URDF 位姿用于生产标定。已提供 `read_firmware_geometry.py`（仅允许指令 6/64/66）、`build_native_geometry_profile.py` 和 `convert_handeye_native.py`。先保存实际几何参数与每个已采集姿态的无运动 FK 回复，再构建原生模型并派生样本，原始样本不覆盖：
+
+```bash
+.venv/bin/python scripts/build_native_geometry_profile.py \
+  --samples .runs/handeye-session-001/samples.json \
+  --parameters-audit .runs/handeye-session-001/firmware-readonly-audit.json \
+  --fk-audit .runs/handeye-session-001/firmware-fk-16-validation.json \
+  --output configs/native-geometry.local.json
+.venv/bin/python scripts/convert_handeye_native.py \
+  --samples .runs/handeye-session-001/samples.json \
+  --native-geometry configs/native-geometry.local.json \
+  --output .runs/handeye-session-001/samples-native.json
+```
+
+在配置中选择 `kinematics_backend: "firmware"` 与该 `native_geometry` 文件。已有导出文件的机器使用新的输出名，保留原记录。原生参数依本机固件读取，不套用其他机器人数据。
+
 ```bash
 .venv/bin/nexarm-fastrua handeye-solve \
-  --samples .runs/handeye-session-001/samples.json \
+  --samples .runs/handeye-session-001/samples-native.json --mount-link firmware_tcp \
   --output configs/d405-handeye.local.json
 ```
 
-使用 [OpenCV 手眼标定接口](https://docs.opencv.org/4.x/d9/d0c/group__calib3d.html) 的 Park 方法求 `T_mount_camera`。至少 8 个拟合姿态和 3 个独立验证姿态；验证中棋盘所有角点在基座中的一致性最大误差须不超过 5 mm，旋转误差须不超过 2°。相机挂载连杆不明确时比较 `link4` 与 `gripper_link`，结果无法区分则拒绝，而非猜测安装位置。
+使用 [OpenCV 手眼标定接口](https://docs.opencv.org/4.x/d9/d0c/group__calib3d.html) 的 Park 方法求 `T_mount_camera`；需要时仅在训练姿态上优化手眼和棋盘位姿。至少 12 个总姿态、8 个拟合姿态和 3 个独立验证姿态；验证中棋盘角点一致性最大误差须不超过 5 mm，旋转误差须不超过 2°。本机实测安装连杆为滚转之后的 `firmware_tcp`。
 
 通过后在配置中填写该标定文件。每一帧使用 `T_base_mount(q) @ T_mount_camera`，不复用上一姿态的固定外参。改变相机安装、URDF、舵机零位、工位模型或几何文件后须重新标定。数值一致性仍不能代替现场工具点和目标位置验收。
 
@@ -94,7 +110,9 @@ cd /home/ztl/NexArm-fastRUA
 
 ## 4. 工具点和工作区
 
-检查控制台显示的 TCP 与两指之间预定抓取点是否吻合。需要修正时，在原控制台工位配置中记录实际工具偏移，并重新验证运动规划。不要仅在模型提示词里补偿误差。
+运行 `scripts/check_tcp_projection.py --config ... --output ...`，检查红十字是否与两指之间实际夹持中心吻合，并实测其到棋盘平面的高度。本次操作者确认红点正确，高度 **380 mm**；预测 **384.469 mm**。最新实测值替代之前的 320 mm，原始报告与更正记录都保留。
+
+原生模型签名绑定参数文件与实现文件，修改实现后须从保留的真实反馈重新派生位姿和标定文件。采用校准控制器时设置 `calibrated_console_overlay: true`，并把 `console_url` 指向 `18865`；给原控制台的观察配置使用 `8765`，保留签名核验，因此不能在原控制台上直接执行。校准控制器服务不会自动使能机械臂。
 
 在 `configs/nexarm.local.json` 填写：
 
@@ -107,7 +125,7 @@ cd /home/ztl/NexArm-fastRUA
 
 ## 5. 由易到难验收
 
-1. `doctor`：三路相机、同步原始深度、模型、SAM3、供电、工具点和标定均通过。
+1. `doctor`：配置指定的相机、同步原始深度、模型、SAM3、供电、工具点和标定均通过。第三路 USB 相机未连接时可使用 D405 与外部相机两路配置，报告仍保留第三路的实际状态。
 2. `run` 默认模式：让模型识别物体、测量目标并执行 `goto(..., dry_run=True)`，核对打印的基座坐标与现场测量。
 3. 人工指定空中安全点，分小步验证方向、跟踪误差和停止功能；不直接从自动抓取开始。
 4. 核验适用于当前物体的夹爪朝向及开合量，再做单次抓取、提升与放置。当前接口保持朝向，需要调整朝向时先回到人工技能标定。
