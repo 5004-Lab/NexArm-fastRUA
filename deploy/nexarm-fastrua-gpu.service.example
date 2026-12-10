@@ -1,0 +1,16 @@
+[Unit]
+Description=NexArm Fast-RUA and SAM3 GPU server
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/mnt/disk_2T/wangji/projects/NexArm-fastRUA
+Environment=MODEL_PATH=/mnt/disk_2T/wangji/models/Fast-RUA-4B-SFT
+Environment=SAM3_PATH=/mnt/disk_2T/wangji/models/sam3
+ExecStart=/bin/bash /mnt/disk_2T/wangji/projects/NexArm-fastRUA/scripts/start_gpu.sh
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,11 @@
+NexArm-fastRUA
+
+This project integrates Fast-RUA by the RobotEra Team as a pinned Git submodule.
+Fast-RUA: https://github.com/roboterax/Fast-RUA
+Paper: https://arxiv.org/abs/2612.06021
+Upstream revision: 652562b661f726fa02150ff681ce79fe9fd035ce
+
+The NexArm backend, deployment scripts, tests and documentation are additions.
+Upstream code is not presented as an original implementation by this project.
+See upstream/Fast-RUA/LICENSE and upstream/Fast-RUA/NOTICE for original notices.
+Model weights and their licences are distributed separately by their publishers.

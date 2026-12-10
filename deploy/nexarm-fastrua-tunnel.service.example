@@ -1,0 +1,11 @@
+[Unit]
+Description=Forward NexArm model and SAM3 API over SSH
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/ssh -N -T -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=%h/.ssh/nexarm_fastrua_known_hosts -i %h/.ssh/nexarm_fastrua_ed25519 -L 127.0.0.1:18880:127.0.0.1:18880 wangji@10.206.58.217
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

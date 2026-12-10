@@ -1,0 +1,20 @@
+{
+  "console_url": "http://127.0.0.1:8765",
+  "model_url": "http://127.0.0.1:18880",
+  "sam3_url": "http://127.0.0.1:18880",
+  "model": "Fast-RUA-4B-SFT",
+  "calibration": null,
+  "tcp_verified": false,
+  "workspace_m": null,
+  "max_step_m": 0.04,
+  "max_frame_age_s": 0.5,
+  "max_snapshot_age_s": 60.0,
+  "max_observation_age_s": 5.0,
+  "max_rgb_depth_skew_s": 0.045,
+  "max_calibration_error_mm": 5.0,
+  "gripper_closed_deg": 0.0,
+  "gripper_open_deg": 28.6478897565,
+  "table_z_m": null,
+  "minimum_tcp_clearance_m": 0.01,
+  "max_motion_calls": 30
+}

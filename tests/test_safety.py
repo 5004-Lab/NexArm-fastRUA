@@ -1,0 +1,174 @@
+from io import BytesIO
+import json
+import struct
+import time
+
+import httpx
+import numpy as np
+import pytest
+
+from nexarm_fastrua.cameras import decode_depth, load_calibration
+from nexarm_fastrua.calibration import calibrate
+from nexarm_fastrua.console import Console, MotionRefused
+from nexarm_fastrua.gpu_server import hf_messages, parse_reply
+
+
+def config():
+    return {"console_url": "http://127.0.0.1:8765", "tcp_verified": True,
+            "workspace_m": [[-.2, -.2, .02], [.3, .3, .4]], "table_z_m": 0,
+            "gripper_closed_deg": 0, "gripper_open_deg": 28.6}
+
+
+def fake_console(cfg=None, power=True, allow=False):
+    seen = []
+    state = {"connected": True, "power_ok": power, "voltage": 12 if power else 4.2,
+             "hz": 10, "tcp": [100, 0, 100], "operator_busy": False, "read_only": False}
+
+    def handler(request):
+        seen.append((request.method, request.url.path, json.loads(request.content) if request.content else None))
+        if request.url.path == "/api/state":
+            return httpx.Response(200, json=state)
+        if request.url.path == "/api/session":
+            return httpx.Response(200, json={"key": "test-key"})
+        return httpx.Response(200, json={"positions": [1]*6})
+
+    http = httpx.Client(base_url="http://127.0.0.1:8765", transport=httpx.MockTransport(handler))
+    return Console(cfg or config(), allow_motion=allow, client=http), seen
+
+
+def test_preview_converts_metres_to_mm_and_never_arms():
+    console, seen = fake_console()
+    console.preview([.123, -.045, .1])
+    posts = [x for x in seen if x[0] == "POST"]
+    assert posts == [("POST", "/api/preview-target", {"xyz": [123, -45, 100]})]
+    console.close()
+
+
+def test_shadow_gripper_never_posts_motion():
+    console, seen = fake_console()
+    with pytest.raises(MotionRefused, match="Read-only"):
+        console.gripper("close")
+    assert not any(x[0] == "POST" for x in seen)
+    console.close()
+
+
+def test_bad_power_blocks_even_explicit_execute():
+    console, seen = fake_console(power=False, allow=True)
+    with pytest.raises(MotionRefused, match="power_ok=false"):
+        console.arm()
+    assert not any(x[0] == "POST" for x in seen)
+    console.close()
+
+
+def test_workspace_and_table_constraints():
+    console, _ = fake_console()
+    with pytest.raises(MotionRefused, match="workspace"):
+        console.preview([.4, 0, .1])
+    with pytest.raises(MotionRefused):
+        console.preview([.1, 0, .001])
+    for point in ([float("nan"), 0, .1], [float("inf"), 0, .1], [1, 2]):
+        with pytest.raises(ValueError):
+            console.preview(point)
+    console.close()
+
+
+def test_missing_tcp_workspace_and_table_refused():
+    cfg = config()
+    cfg.update(tcp_verified=False, workspace_m=None, table_z_m=None)
+    console, _ = fake_console(cfg=cfg, allow=True)
+    assert len(console.gates()) == 3
+    with pytest.raises(MotionRefused):
+        console.arm()
+    console.close()
+
+
+def test_live_move_step_cap_before_arming():
+    console, seen = fake_console(allow=True)
+    with pytest.raises(MotionRefused, match="max_step_m"):
+        console.move([.2, 0, .1])
+    assert not any(x[0] == "POST" for x in seen)
+    console.close()
+
+
+def test_nonfinite_safety_configuration_cannot_disable_step_or_table_gates():
+    cfg = config()
+    cfg.update(table_z_m=float("nan"), max_step_m=float("nan"))
+    console, seen = fake_console(cfg=cfg, allow=True)
+    with pytest.raises(MotionRefused):
+        console.move([.2, 0, .1])
+    assert not any(x[0] == "POST" for x in seen)
+    console.close()
+
+
+def test_bad_gripper_values_are_never_clamped():
+    console, seen = fake_console(allow=True)
+    for value in ("anything", -1, 2, float("nan")):
+        with pytest.raises(ValueError):
+            console.gripper(value)
+    assert not any(x[0] == "POST" for x in seen)
+    console.close()
+
+
+def test_raw_depth_plane_and_zero_invalid_not_preview():
+    meta = {"version": 2, "width": 2, "height": 1, "depth_scale_m": .0001}
+    header = json.dumps(meta).encode()
+    packet = struct.pack("<I", len(header)) + header + np.array([1000, 0, 5000, 5000], dtype="<u2").tobytes()
+    depth, _ = decode_depth(packet)
+    assert depth[0, 0] == pytest.approx(.1)
+    assert np.isnan(depth[0, 1])
+    with pytest.raises(ValueError, match="size mismatch"):
+        decode_depth(packet[:-1])
+
+
+def calibration_points():
+    rng = np.random.default_rng(5)
+    a = rng.uniform(-.1, .1, (9, 3))
+    a[:, 2] += .3
+    t = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]])
+    b = a@t.T + [.05, .02, -.2]
+    return {"serial": "test-d405", "resolution": [640, 480], "mount": "fixed",
+            "fit": {"camera_m": a[:6].tolist(), "base_m": b[:6].tolist()},
+            "validation": {"camera_m": a[6:].tolist(), "base_m": b[6:].tolist()}}
+
+
+def test_calibration_with_independent_validation_and_serial_binding(tmp_path):
+    cal = calibrate(calibration_points())
+    assert cal["validation_max_mm"] < 1e-6
+    path = tmp_path/"cal.json"
+    path.write_text(json.dumps(cal))
+    load_calibration(path, serial="test-d405", resolution=(640, 480))
+    with pytest.raises(ValueError, match="serial"):
+        load_calibration(path, serial="different-camera")
+    with pytest.raises(ValueError, match="resolution"):
+        load_calibration(path, resolution=(1280, 720))
+
+
+def test_calibration_rejects_false_validation_and_nonrigid(tmp_path):
+    points = calibration_points()
+    points["validation"]["base_m"][0][0] += .02
+    with pytest.raises(ValueError, match="rejected"):
+        calibrate(points)
+    points = calibration_points()
+    points["validation"]["camera_m"][0] = points["fit"]["camera_m"][0]
+    with pytest.raises(ValueError, match="independent"):
+        calibrate(points)
+    cal = calibrate(calibration_points())
+    cal["T_base_camera"][0][0] = 3
+    path = tmp_path/"bad.json"
+    path.write_text(json.dumps(cal))
+    with pytest.raises(ValueError, match="rigid"):
+        load_calibration(path)
+
+
+def test_model_parser_preserves_code_and_does_not_execute_it():
+    text = '<think></think>Observe.<tool_call>{"name":"python","arguments":{"code":"print(robot.state())"}}</tool_call>'
+    message = parse_reply(text)
+    assert message["content"] == "Observe."
+    assert json.loads(message["tool_calls"][0]["function"]["arguments"])["code"] == "print(robot.state())"
+    with pytest.raises(ValueError, match="Unsupported"):
+        parse_reply('<tool_call>{"name":"shell","arguments":{"cmd":"rm"}}</tool_call>')
+
+
+def test_gpu_server_refuses_remote_image_fetches():
+    with pytest.raises(ValueError, match="inline"):
+        hf_messages([{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "http://example.com/a.jpg"}}]}])
