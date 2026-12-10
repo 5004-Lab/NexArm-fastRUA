@@ -206,6 +206,64 @@ class Hover:
         return (error[2]<=20 and np.all(error[[0,1,3,4,5]]<=12)
                 and np.linalg.norm(np.array(state['tcp'])/1000-point)<=.015)
 
+    @staticmethod
+    def j3_near_waypoint(state,point,target):
+        """Limit replanning to a tracking stop near the commanded endpoint."""
+        if not str(state.get('result')).startswith('J3 跟踪偏差'):
+            return False
+        error=np.abs(target-np.array(state['feedback'])[:,0])
+        return (np.max(error[:4])<=36 and np.max(error[4:])<=12
+                and np.linalg.norm(np.array(state['tcp'])/1000-point)<=.030)
+
+    def plan_j3_relief(self,state,point,planned):
+        """Keep J3 at the settled encoder value and reach the same TCP with J2/J4."""
+        robot=self.robot
+        native=robot.native
+        measured=np.array(state['feedback'])[:,0]
+        actual=np.array(state['tcp'])/1000
+        angles=native.angles(state)
+        pitch=float(((planned*native.slope+native.intercept)/10)[1:4].sum())
+        candidates=[]
+        for offset in np.arange(-5,5.1,.5):
+            reference=angles.copy()
+            reference[3]=pitch+offset-reference[1]-reference[2]
+            try:
+                solutions=inverse(point,reference,native.parameters)
+            except ValueError:
+                continue
+            for solution in solutions:
+                target=native.pulses(solution)
+                if abs(target[2]-measured[2])>10:
+                    continue
+                target[2]=measured[2]
+                target[4:]=measured[4:]
+                native_angles=(target*native.slope+native.intercept)/10
+                error=float(np.linalg.norm(forward(native_angles,native.parameters)[:3,3]-point))
+                if error>.005 or abs(native_angles[1:4].sum()-pitch)>5:
+                    continue
+                try:
+                    self.check_joint_segment(measured,target,actual,point)
+                except ValueError:
+                    continue
+                candidates.append((error,float(np.linalg.norm(target-measured)),target))
+        return min(candidates,key=lambda candidate:candidate[:2])[2] if candidates else None
+
+    def execute_segment(self,state,command,*,accept_stopped=None):
+        robot=self.robot
+        if not robot.owned or not state['armed']:
+            self.ensure_control(state)
+        angles=[robot.vendor_model.angle(i,int(p)) for i,p in enumerate(command)]
+        try:
+            robot.post("move-joints",{"angles":angles,"completion_tolerance_ticks":12})
+        except MotionRefused as exc:
+            latest=robot.state()
+            if not latest["armed"] and latest.get("result"):
+                raise MotionRefused(latest["result"]) from exc
+            raise
+        current=np.array(state['feedback'])[:,0]
+        timeout=max(8,5+np.max(np.abs(command-current))/75)
+        return robot.wait_motion(timeout=timeout,accept_stopped=accept_stopped)
+
     def move(self):
         r=self.robot
         state=r.state()
@@ -219,28 +277,28 @@ class Hover:
                 raise MotionRefused("机械臂仍在执行前一动作")
             actual=np.array(state["tcp"])/1000
             current=np.array(state["feedback"])[:,0]
-            command=pulses.copy()
-            command[2]-=int(np.clip(pulses[2]-current[2],-6,6))
-            try:
-                self.check_joint_segment(current,command,actual,point)
-            except ValueError:
-                command=pulses
-                self.check_joint_segment(current,command,actual,point)
-            if not r.owned or not state['armed']:
-                self.ensure_control(state)
-            angles=[r.vendor_model.angle(i,int(p)) for i,p in enumerate(command)]
-            try:
-                r.post("move-joints",{"angles":angles,"completion_tolerance_ticks":12})
-            except MotionRefused as exc:
-                latest=r.state()
-                if not latest["armed"] and latest.get("result"):
-                    raise MotionRefused(latest["result"]) from exc
-                raise
-            timeout=max(8,5+np.max(np.abs(command-current))/75)
-            state=r.wait_motion(
-                timeout=timeout,
-                accept_stopped=lambda feedback:self.reached_with_j3_residual(feedback,point,command),
+            command=None
+            if 12<abs(pulses[2]-current[2])<=36 and np.linalg.norm(actual-point)<=.030:
+                command=self.plan_j3_relief(state,point,pulses)
+            if command is None:
+                command=pulses.copy()
+                command[2]-=int(np.clip(pulses[2]-current[2],-6,6))
+                try:
+                    self.check_joint_segment(current,command,actual,point)
+                except ValueError:
+                    command=pulses
+                    self.check_joint_segment(current,command,actual,point)
+            state=self.execute_segment(
+                state,command,
+                accept_stopped=lambda feedback:self.j3_near_waypoint(feedback,point,command),
             )
+            if not state['armed'] and not self.reached_with_j3_residual(state,point,command):
+                command=self.plan_j3_relief(state,point,pulses)
+                if command is None:
+                    raise MotionRefused(f"{state['result']}。保持 J3 的补偿轨迹不可达")
+                emit(phase='j3_replan',note='按停稳后的实测姿态重算路径，保持 J3，补偿肩关节和腕关节。',
+                     actual_xyz=(np.array(state['tcp'])/1000).tolist(),goal=point.tolist())
+                state=self.execute_segment(state,command)
             actual=np.array(state['tcp'])/1000
             emit(phase='physical_waypoint',leg=leg,actual_xyz=actual.tolist(),
                  error_mm=float(np.linalg.norm(actual-point)*1000),small_j3_residual=not state['armed'])
