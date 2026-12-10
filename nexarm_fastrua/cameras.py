@@ -118,12 +118,20 @@ class Cameras:
             if time.monotonic() - frame.stamp > self.config.get("max_snapshot_age_s", 60):
                 raise RuntimeError("Cached observation expired; call robot.look before measuring")
             return frame
-        for _ in range(4):
+        wrist_mounted = cam == "head" and self.config.get("camera_mount") == "wrist"
+        settle_deadline = time.monotonic() + 3.0 if wrist_mounted else None
+        retry_reason = "RGB 与深度帧时间未对齐"
+        for _ in range(12 if wrist_mounted else 4):
+            if settle_deadline is not None and time.monotonic() >= settle_deadline:
+                break
             depth, meta = None, None
             before = None
-            if cam == "head" and self.config.get("camera_mount") == "wrist":
+            if wrist_mounted:
                 before = self.console.state()
-                self._stationary(before)
+                if not self._pose_ready(before):
+                    retry_reason = "腕部仍在运动或停稳中"
+                    time.sleep(.1)
+                    continue
                 time.sleep(.12)
             if cam == "head":
                 d = self.console.get("/api/depth")
@@ -140,6 +148,7 @@ class Cameras:
             if cam == "head":
                 self._fresh(ds)
                 if abs(ds - stamp) > self.config.get("max_rgb_depth_skew_s", .045):
+                    retry_reason = "RGB 与深度帧时间未对齐"
                     continue
                 if depth.shape != rgb.shape[:2]:
                     raise RuntimeError("RGB and depth dimensions do not match")
@@ -149,15 +158,18 @@ class Cameras:
                     meta=dict(meta,rgb_depth_registered=False)
                 if before is not None:
                     after = self.console.state()
-                    self._stationary(after)
-                    if np.max(np.abs(np.asarray(after["angles"][:5])-np.asarray(before["angles"][:5]))) > .25:
-                        raise RuntimeError("Wrist pose changed during RGB-D acquisition")
+                    if (not self._pose_ready(after)
+                            or np.max(np.abs(np.asarray(after["angles"][:5])-np.asarray(before["angles"][:5]))) > .25):
+                        retry_reason = "采集期间腕部仍有位移"
+                        continue
                     # The wrist is stable at both encoder reads. The image must lie in
                     # that time bracket (within one feedback interval), not coincide
                     # with the later read after RGB/depth HTTP transfer and decoding.
-                    skew = max(0.0, float(before["revision"])-stamp, stamp-float(after["revision"]))
+                    skew = max(0.0, float(before["revision"])-min(stamp, ds),
+                               max(stamp, ds)-float(after["revision"]))
                     if skew > .15:
-                        raise RuntimeError("Joint feedback is not aligned with the D405 frame")
+                        retry_reason = "关节反馈与 RGB-D 帧时间未对齐"
+                        continue
                     from .kinematic_pose import model_poses
                     poses, signature = model_poses(after, self.config["console_source"],getattr(self.console,"native",None))
                     meta = dict(meta, T_base_mounts=poses, kinematics_sha256=signature,
@@ -167,7 +179,7 @@ class Cameras:
             self.cache[cam] = frame
             self.sequence += 1
             return frame
-        raise RuntimeError("Could not acquire synchronized D405 RGB and raw depth")
+        raise RuntimeError(f"D405 多次重采后仍无法取得同步的 RGB-D 帧：{retry_reason}")
 
     def _fresh(self, stamp):
         age = time.monotonic() - stamp
@@ -175,12 +187,13 @@ class Cameras:
             raise RuntimeError(f"Stale camera frame ({age:.3f}s); run the agent on the robot host")
 
     @staticmethod
-    def _stationary(state):
-        if not state.get("connected") or state.get("hz",0)<=0 or state.get("moving") or state.get("settling"):
-            raise RuntimeError("Wait until the wrist is stationary and encoder feedback is live")
+    def _pose_ready(state):
+        if not state.get("connected") or state.get("hz",0)<=0:
+            raise RuntimeError("无法采集腕部 RGB-D：六轴编码器反馈中断")
         angles = state.get("angles")
         if not isinstance(angles,list) or len(angles)!=6 or not np.isfinite(angles).all():
             raise RuntimeError("Actual wrist joint angles are unavailable")
+        return not (state.get("moving") or state.get("settling"))
 
     def calibration(self):
         f = self.capture("head")
