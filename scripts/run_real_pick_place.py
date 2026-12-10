@@ -15,6 +15,18 @@ from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
 from nexarm_fastrua.real_trace import picture as trace_picture
 
 
+def requested_park(task):
+    if not task:
+        return False
+    task=re.sub(r'\s+', '', task.casefold()).rstrip('。！!．.')
+    return re.fullmatch(
+        r'(?:请)?(?:(?:把|将|让)?(?:机械臂|机器人|真机|nexarm))?'
+        r'(?:复位|回位|归位|回零|回原位|回到(?:原位|初始位置|复位位置))'
+        r'|(?:reset|park|home)(?:the(?:robot|arm)|nexarm)?|returnhome',
+        task,
+    ) is not None
+
+
 def requested_block(task):
     """Recognize the supported pick/place targets for motion tool access."""
     if task is None:
@@ -167,9 +179,22 @@ def main():
     if args.verify_only:args.continue_release=True
     if args.continue_release:args.continue_place=True
     if args.continue_place:args.continue_held=True
+    config=load_config(args.config)
+    if not (args.continue_held or args.resume_grasp) and requested_park(args.task):
+        robot=Console(config)
+        try:
+            emit(phase='park_started',note='按 NexArm 控制台的预设姿态复位。')
+            state=robot.park()
+            emit(phase='park_complete',note='已收到真机回位反馈。',actual_xyz=(np.array(state['tcp'])/1000).tolist())
+        except Exception as exc:
+            emit(phase='failed',note=str(exc))
+            raise
+        finally:
+            robot.close()
+        return
     block=requested_block(args.task)
     observe_only=bool(args.task and block is None)
-    config=load_config(args.config);robot=Console(config);cameras=Cameras(robot,config);kernel=None
+    robot=Console(config);cameras=Cameras(robot,config);kernel=None
     try:
         if args.resume_grasp or args.continue_held or observe_only:
             frame=cameras.capture('head',refresh=True);objects=[]

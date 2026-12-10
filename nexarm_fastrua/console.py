@@ -181,7 +181,8 @@ class Console:
             raise MotionRefused("Episode motion budget exhausted")
         self.motion_calls += 1
 
-    def wait_motion(self, timeout=40, *, closing_from=None, accept_stopped=None):
+    def wait_motion(self, timeout=40, *, closing_from=None, accept_stopped=None,
+                    completion_prefixes=("坐标运动完成", "关节运动完成")):
         deadline = time.monotonic() + timeout
         try:
             # The controller has a pending-command stage before moving becomes true.
@@ -204,7 +205,7 @@ class Console:
                 if self._heartbeat_error:
                     raise MotionRefused(f"控制心跳中断：{self._heartbeat_error}")
                 if not s.get("moving") and not s.get("settling") and not s.get("task"):
-                    if not str(s.get("result", "")).startswith(("坐标运动完成", "关节运动完成")):
+                    if not str(s.get("result", "")).startswith(completion_prefixes):
                         raise MotionRefused(f"Controller result: {s['result']}")
                     return s
                 time.sleep(.1)
@@ -215,6 +216,26 @@ class Console:
             except Exception:
                 pass
             raise
+
+    def park(self):
+        """Execute the controller's configured, collision-checked reset."""
+        state = self.state()
+        if not state["connected"] or not state["power_ok"]:
+            raise MotionRefused("等机械臂反馈和供电恢复后再复位")
+        if state["operator_busy"] or state["moving"] or state.get("read_only"):
+            raise MotionRefused("机械臂控制器当前不可用于复位")
+        if self.overlay_signature and state.get("fastrua_control_model_signature") != self.overlay_signature:
+            raise MotionRefused("控制器与已校准的机械臂模型不一致")
+        self._claim_control()
+        plan = self.post("park")
+
+        def reached_park(state):
+            if not str(state.get("result")).startswith("J3 跟踪偏差"):
+                return False
+            error=np.abs(np.array(state["feedback"])[:,0]-np.array(plan["positions"]))
+            return error[2]<=20 and np.all(error[[0,1,3,4,5]]<=12)
+
+        return self.wait_motion(timeout=55, completion_prefixes=("复位完成",), accept_stopped=reached_park)
 
     def move(self, xyz):
         failures = self.gates()
