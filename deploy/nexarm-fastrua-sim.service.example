@@ -1,0 +1,17 @@
+[Unit]
+Description=Fast-RUA LIBERO simulation API
+After=network-online.target nexarm-fastrua-gpu.service
+
+[Service]
+Type=simple
+WorkingDirectory=/mnt/disk_2T/wangji/projects/NexArm-fastRUA
+ExecStart=/mnt/disk_2T/wangji/projects/NexArm-fastRUA/.venv/bin/python -m uvicorn nexarm_fastrua.sim_server:app --host 127.0.0.1 --port 18881
+Environment=PYTHONUNBUFFERED=1
+Environment=__EGL_VENDOR_LIBRARY_FILENAMES=/mnt/disk_2T/wangji/projects/NexArm-fastRUA/deploy/nvidia-egl.json
+Environment=MUJOCO_EGL_DEVICE_ID=0
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

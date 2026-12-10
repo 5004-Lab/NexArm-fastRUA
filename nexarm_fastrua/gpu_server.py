@@ -1,4 +1,4 @@
-"""Single-GPU Transformers baseline and upstream-compatible SAM3 text API.
+"""Single-GPU Transformers baseline and SAM3 text / point / box APIs.
 
 This is a deployment baseline, not a claim of DFlash2 or sub-second inference.
 The CUDA lock serializes VLM and SAM3 workloads on the shared 24 GB device.
@@ -11,6 +11,7 @@ from collections import OrderedDict
 import copy
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import re
 import threading
@@ -77,13 +78,15 @@ def hf_messages(messages):
 class Engine:
     def __init__(self, model_path, sam3_path):
         import torch
-        from transformers import AutoModelForImageTextToText, AutoProcessor, Sam3Model, Sam3Processor
+        from transformers import (AutoModelForImageTextToText, AutoProcessor, Sam3Model, Sam3Processor,
+                                  Sam3TrackerModel, Sam3TrackerProcessor)
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA is required for GPU serving")
         self.torch = torch
         self.lock = threading.Lock()
         self.images = OrderedDict()
         self.images_lock = threading.Lock()
+        self.max_context_tokens=int(os.environ.get('MAX_CONTEXT_TOKENS','24576'))
         self.model_name = Path(model_path).name
         print("Loading Fast-RUA", model_path, flush=True)
         self.processor = AutoProcessor.from_pretrained(model_path, local_files_only=True)
@@ -94,6 +97,9 @@ class Engine:
         self.sam_processor = Sam3Processor.from_pretrained(sam3_path, local_files_only=True)
         self.sam = Sam3Model.from_pretrained(sam3_path, dtype=torch.bfloat16,
                                            local_files_only=True).to("cuda").eval()
+        self.tracker_processor = Sam3TrackerProcessor.from_pretrained(sam3_path, local_files_only=True)
+        self.tracker = Sam3TrackerModel.from_pretrained(sam3_path, dtype=torch.bfloat16,
+                                                       local_files_only=True).to("cuda").eval()
         print("GPU models ready", flush=True)
 
     def chat(self, body):
@@ -106,11 +112,21 @@ class Engine:
             raise ValueError("max_tokens must be 1..1024")
         started = time.perf_counter()
         with self.lock, self.torch.inference_mode():
-            inputs = self.processor.apply_chat_template(
-                hf_messages(body["messages"]), tools=body.get("tools"), tokenize=True,
-                add_generation_prompt=True, return_dict=True, return_tensors="pt", enable_thinking=False)
-            if inputs["input_ids"].shape[1] > 12000:
-                raise ValueError("Context exceeds this 24 GB deployment's 12000-token budget")
+            messages=hf_messages(body['messages'])
+            omitted=0
+            while True:
+                inputs = self.processor.apply_chat_template(
+                    messages, tools=body.get("tools"), tokenize=True,
+                    add_generation_prompt=True, return_dict=True, return_tensors="pt", enable_thinking=False)
+                if inputs['input_ids'].shape[1]+max_tokens<=self.max_context_tokens:break
+                turns=[i for i,m in enumerate(messages) if m.get('role')=='assistant']
+                if len(turns)<=2:
+                    raise ValueError(f"Initial task and recent turns require {inputs['input_ids'].shape[1]} tokens; configured context limit is {self.max_context_tokens}")
+                # Keep the original task and complete recent tool-call/response groups.
+                # Python state and the full UI/disk records are unaffected by this input window.
+                del messages[turns[0]:turns[1]]
+                omitted+=1
+            if omitted:print(f'Context window: omitted {omitted} old turns; input {inputs["input_ids"].shape[1]} tokens',flush=True)
             inputs = inputs.to("cuda")
             if "pixel_values" in inputs:
                 inputs["pixel_values"] = inputs["pixel_values"].to(self.torch.bfloat16)
@@ -126,6 +142,7 @@ class Engine:
                         "usage": {"prompt_tokens": count, "completion_tokens": new.shape[1],
                                   "total_tokens": generated.shape[1]},
                         "timing": {"total_seconds": time.perf_counter()-started}, "raw_text": raw}
+            response['context']={'limit_tokens':self.max_context_tokens,'omitted_old_turns':omitted}
             return response
 
     def upload(self, body):
@@ -148,9 +165,10 @@ class Engine:
         return {"image_id": key, "h": h, "w": w}
 
     def segment(self, body):
-        # The Transformers text API is used here. Geometric prompts are explicitly unavailable.
-        if not isinstance(body.get("text"), str) or not body["text"].strip() or any(k in body for k in ("points", "box")):
-            raise ValueError("This SAM3 backend supports text prompts; point/box prompting requires the upstream SAM3 service")
+        text = body.get('text')
+        geometric = 'points' in body or 'box' in body
+        if geometric and text is not None or not geometric and (not isinstance(text,str) or not text.strip()):
+            raise ValueError('Give either text, or points and/or a box')
         with self.images_lock:
             rgb = self.images.get(body["image_id"])
         if rgb is None:
@@ -160,15 +178,36 @@ class Engine:
         if not 1 <= limit <= 64 or not 0 <= threshold <= 1:
             raise ValueError("Invalid mask limit or score threshold")
         t0 = time.perf_counter()
-        with self.lock, self.torch.inference_mode():
-            inputs = self.sam_processor(images=Image.fromarray(rgb), text=body["text"], return_tensors="pt").to("cuda")
-            inputs["pixel_values"] = inputs["pixel_values"].to(self.torch.bfloat16)
-            outputs = self.sam(**inputs)
-            found = self.sam_processor.post_process_instance_segmentation(
-                outputs, threshold=threshold, target_sizes=[rgb.shape[:2]])[0]
+        with self.lock, self.torch.inference_mode(), self.torch.autocast('cuda',dtype=self.torch.bfloat16):
+            if geometric:
+                prompts = {}
+                if 'points' in body:
+                    points=np.asarray(body['points'],float)
+                    labels=np.asarray(body.get('labels',[1]*len(points)),int)
+                    if points.ndim!=2 or points.shape[1]!=2 or not len(points) or not np.isfinite(points).all() or labels.shape!=(len(points),) or not np.isin(labels,[0,1]).all():
+                        raise ValueError('Point prompts require finite xy pairs and matching 0/1 labels')
+                    prompts.update(input_points=[[points.tolist()]],input_labels=[[labels.tolist()]])
+                if 'box' in body:
+                    box=np.asarray(body['box'],float)
+                    if box.shape!=(4,) or not np.isfinite(box).all() or np.any(box[2:]<=box[:2]):
+                        raise ValueError('Box prompts require x0,y0,x1,y1 bounds')
+                    prompts['input_boxes']=[[box.tolist()]]
+                inputs=self.tracker_processor(images=Image.fromarray(rgb),return_tensors='pt',**prompts).to('cuda')
+                inputs['pixel_values']=inputs['pixel_values'].to(self.torch.bfloat16)
+                outputs=self.tracker(**inputs,multimask_output=body.get('multimask',True))
+                predicted=self.tracker_processor.post_process_masks(outputs.pred_masks.float(),inputs['original_sizes'])[0][0]
+                scores=outputs.iou_scores[0,0].float()
+                found={'masks':predicted,'scores':scores}
+            else:
+                inputs = self.sam_processor(images=Image.fromarray(rgb), text=text, return_tensors="pt").to("cuda")
+                inputs["pixel_values"] = inputs["pixel_values"].to(self.torch.bfloat16)
+                outputs = self.sam(**inputs)
+                found = self.sam_processor.post_process_instance_segmentation(
+                    outputs, threshold=threshold, target_sizes=[rgb.shape[:2]])[0]
             order = found["scores"].argsort(descending=True)[:limit]
             masks = []
             for i in order:
+                if float(found['scores'][i])<threshold:continue
                 mask = found["masks"][i].detach().cpu().numpy().astype(bool)
                 if not mask.any():
                     continue
@@ -177,7 +216,7 @@ class Engine:
                 Image.fromarray(mask.astype(np.uint8)*255).save(buf, format="PNG")
                 masks.append({"score": float(found["scores"][i]), "box": [int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())],
                               "area": int(mask.sum()), "png_b64": base64.b64encode(buf.getvalue()).decode()})
-            return {"masks": masks, "kind": "text", "h": rgb.shape[0], "w": rgb.shape[1],
+            return {"masks": masks, "kind": "geometric" if geometric else "text", "h": rgb.shape[0], "w": rgb.shape[1],
                     "ms": round(1000*(time.perf_counter()-t0), 1), "wait_ms": 0}
 
 
@@ -195,7 +234,8 @@ def create_app(engine):
     @app.get("/health")
     def health():
         return {"ok": True, "model": engine.model_name, "backend": "transformers-bf16",
-                "sam3": "text-only", "cuda_allocated_bytes": engine.torch.cuda.memory_allocated()}
+                "sam3": "text-points-boxes", "max_context_tokens":engine.max_context_tokens,
+                "cuda_allocated_bytes": engine.torch.cuda.memory_allocated()}
 
     @app.get("/v1/models")
     def models():

@@ -97,7 +97,7 @@ def main():
     h = commands.add_parser("handeye-capture", help="read-only multi-pose wrist chessboard collection")
     h.add_argument("--columns", type=int, default=6)
     h.add_argument("--rows", type=int, default=8)
-    h.add_argument("--square-mm", type=float, default=25)
+    h.add_argument("--square-mm", type=float, default=24)
     h.add_argument("--count", type=int, default=16)
     h.add_argument("--seconds", type=int, default=600)
     h.add_argument("--output", required=True)

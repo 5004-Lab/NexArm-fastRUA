@@ -19,6 +19,9 @@ nexarm-fastrua = "nexarm_fastrua.cli:main"
 [tool.setuptools.packages.find]
 include = ["nexarm_fastrua*"]
 
+[tool.setuptools.package-data]
+nexarm_fastrua = ["web/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 norecursedirs = ["upstream", ".venv", ".git"]
