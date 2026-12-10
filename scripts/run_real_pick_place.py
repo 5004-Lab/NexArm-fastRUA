@@ -11,7 +11,7 @@ import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
-                            RemoteKernel,load_config,locate,emit)
+                            RemoteKernel,ScenePoseError,load_config,locate,forward,emit)
 from nexarm_fastrua.real_trace import picture as trace_picture
 
 
@@ -45,6 +45,36 @@ def requested_block(task):
     return blocks[0] if len(blocks)==1 else None
 
 
+def locate_for_pick(robot,cameras,config,block,*,automatic):
+    try:
+        return locate(robot,cameras,config,block=block)
+    except ScenePoseError as exc:
+        observation=config.get('observation_pose_pulses')
+        if not automatic or observation is None:
+            raise
+        reason=str(exc)
+    state=robot.state()
+    measured=np.array(state['feedback'])[:,0]
+    if (not isinstance(observation,list) or len(observation)!=5
+            or any(type(pulse) is not int for pulse in observation)):
+        raise ValueError('观测姿态需要五个实测关节编码器值')
+    target=np.array([*observation,measured[5]])
+    if np.max(np.abs(target-measured))<=12:
+        raise ScenePoseError(f'{reason}。已在标定观测姿态，需核对腕部相机外参。')
+    host=Hover(robot,cameras,None,[],None,True)
+    host.check_joint_segment(measured,target)
+    angles=(target*robot.native.slope+robot.native.intercept)/10
+    view_xyz=forward(angles,robot.native.parameters)[:3,3]
+    emit(phase='observation_reposition',note=f'{reason}。回到标定观测姿态后重新测量。')
+    host.execute_segment(
+        state,target,
+        accept_stopped=lambda feedback:host.reached_with_joint_residual(feedback,view_xyz,target),
+    )
+    cameras.invalidate()
+    emit(phase='perception',note=f'SAM3 · {block} · 到达观测姿态后重新测量')
+    return locate(robot,cameras,config,block=block)
+
+
 class PickPlace(Hover):
     def __init__(self,robot,cameras,objects,grasp,lift,conversation):
         super().__init__(robot,cameras,grasp,objects,conversation,True)
@@ -72,8 +102,9 @@ class PickPlace(Hover):
             try:
                 state,_=self.preview_path(state,origin,goal,pitch)
             except (RuntimeError,ValueError) as exc:
+                point=' / '.join(f'{v*1000:.0f}' for v in goal)
                 raise RuntimeError(
-                    f'{stage}路径不可达。请将积木挪近机械臂底座，保持竖立且在腕部相机画面内。'
+                    f'{stage}规划失败，目标 TCP {point} mm：{exc}'
                 ) from exc
             origin=goal
 
@@ -204,7 +235,7 @@ def main():
             frame=cameras.capture('head',refresh=True);objects=[]
         else:
             emit(phase='perception',note=f'SAM3 · {block} · D405')
-            frame,objects,_=locate(robot,cameras,config,block=block)
+            frame,objects,_=locate_for_pick(robot,cameras,config,block,automatic=args.automatic)
         s=robot.state();current=np.array(s['tcp'])/1000
         # Onsite confirmation fixes the aligned XY. The tall block leaves ample
         # table clearance while the fingers engage its upper part.

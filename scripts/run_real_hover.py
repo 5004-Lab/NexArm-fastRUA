@@ -29,6 +29,10 @@ from rua_harness.runtime.episode import TOOLS
 from rua_harness.vision.sam3_client import Sam3Client
 
 
+class ScenePoseError(RuntimeError):
+    """The detected tabletop object cannot be localized in the calibrated workspace."""
+
+
 def locate(console,cameras,config,*,block='green block'):
     frame=cameras.capture('head',refresh=True)
     calibration=json.loads(Path(config['calibration']).read_text())
@@ -73,6 +77,12 @@ def locate(console,cameras,config,*,block='green block'):
         if seen:
             raise RuntimeError(f'外部相机识别到{target}，但腕部 D405 看不到它。请把腕部画面对准积木和容器。')
         raise RuntimeError(f'两路相机均未识别到{target}。请确认目标在桌面上且清晰可见。')
+    table_z=config['table_z_m']
+    on_table=[item for item in objects if table_z-.020<=item['top_z']<=table_z+.200]
+    if not on_table:
+        height=max(item['top_z'] for item in objects)-table_z
+        raise ScenePoseError(f'D405 定位与桌面高度不一致（目标高出桌面约 {height*1000:.0f} mm）')
+    objects=on_table
     selected=max(objects,key=lambda o:o['top_z'])
     goal=np.array(selected['center']);goal[2]=selected['top_z']+.10
     return frame,objects,goal
@@ -120,22 +130,26 @@ class Hover:
             return target
         raise RuntimeError('No collision-checked native IK path for the approved hover')
 
-    def check_joint_segment(self, start, target, origin, goal):
+    def check_joint_segment(self, start, target, origin=None, goal=None):
         """Check the smooth joint interpolation the installed controller executes."""
         robot=self.robot
         robot.vendor_model.check_path(start,target,robot.vendor_model.joint_limits(start))
         delta=target-start
         intervals=max(2,int(np.ceil(np.max(np.abs(delta))/8)))
-        direction=goal-origin
-        distance_squared=max(float(direction@direction),1e-12)
+        if origin is not None:
+            direction=goal-origin
+            distance_squared=max(float(direction@direction),1e-12)
         floor=robot.config['table_z_m']+robot.config.get('minimum_tcp_clearance_m',.01)
         for fraction in np.linspace(0,1,intervals+1):
             pulses=start+delta*fraction
             angles=(pulses*robot.native.slope+robot.native.intercept)/10
             tcp=forward(angles,robot.native.parameters)[:3,3]
-            progress=np.clip((tcp-origin)@direction/distance_squared,0,1)
-            if tcp[2]<floor or np.linalg.norm(tcp-origin-progress*direction)>.008:
-                raise ValueError('关节插补会离开安全的直线轨迹')
+            if tcp[2]<floor:
+                raise ValueError('关节插补会低于桌面净空')
+            if origin is not None:
+                progress=np.clip((tcp-origin)@direction/distance_squared,0,1)
+                if np.linalg.norm(tcp-origin-progress*direction)>.008:
+                    raise ValueError('关节插补会离开安全的直线轨迹')
 
     def plan_motion(self,state,origin,goal,terminal_pitch):
         robot=self.robot

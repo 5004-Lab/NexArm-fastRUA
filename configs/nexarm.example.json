@@ -10,6 +10,7 @@
   "kinematics_backend": "firmware",
   "native_geometry": null,
   "calibration": null,
+  "observation_pose_pulses": null,
   "tcp_verified": false,
   "workspace_m": null,
   "max_step_m": 0.04,
