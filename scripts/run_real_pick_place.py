@@ -53,26 +53,46 @@ def locate_for_pick(robot,cameras,config,block,*,automatic):
         if not automatic or observation is None:
             raise
         reason=str(exc)
-    state=robot.state()
-    measured=np.array(state['feedback'])[:,0]
     if (not isinstance(observation,list) or len(observation)!=5
             or any(type(pulse) is not int for pulse in observation)):
         raise ValueError('观测姿态需要五个实测关节编码器值')
-    target=np.array([*observation,measured[5]])
-    if np.max(np.abs(target-measured))<=12:
-        raise ScenePoseError(f'{reason}。已在标定观测姿态，需核对腕部相机外参。')
     host=Hover(robot,cameras,None,[],None,True)
-    host.check_joint_segment(measured,target)
-    angles=(target*robot.native.slope+robot.native.intercept)/10
-    view_xyz=forward(angles,robot.native.parameters)[:3,3]
-    emit(phase='observation_reposition',note=f'{reason}。回到标定观测姿态后重新测量。')
-    host.execute_segment(
-        state,target,
-        accept_stopped=lambda feedback:host.reached_with_joint_residual(feedback,view_xyz,target),
-    )
-    cameras.invalidate()
-    emit(phase='perception',note=f'SAM3 · {block} · 到达观测姿态后重新测量')
-    return locate(robot,cameras,config,block=block)
+    native=robot.native
+    reference=np.asarray(observation)*native.slope[:5]+native.intercept[:5]
+    view_pitch=float(np.sum(reference[1:4])/10)
+    planned_views=0
+    # Tilt the wrist around the calibrated viewing angle. Holding J3 avoids
+    # repeating the loaded shoulder/elbow move that stalled at the park pose.
+    for offset in (-6,-20,8):
+        state=robot.state()
+        measured=np.array(state['feedback'])[:,0]
+        angles=native.angles(state).copy()
+        angles[3]=view_pitch+offset-angles[1]-angles[2]
+        target=measured.copy()
+        target[3]=native.pulses(angles)[3]
+        if abs(target[3]-measured[3])<=12:
+            continue
+        try:
+            host.check_joint_segment(measured,target)
+        except ValueError:
+            continue
+        planned_views+=1
+        emit(phase='observation_reposition',note=f'{reason}。调整腕部视角后重新测量。',
+             view=planned_views,pitch_deg=view_pitch+offset)
+        view_xyz=forward((target*native.slope+native.intercept)/10,native.parameters)[:3,3]
+        host.execute_segment(
+            state,target,
+            accept_stopped=lambda feedback:host.reached_with_joint_residual(feedback,view_xyz,target),
+        )
+        cameras.invalidate()
+        emit(phase='perception',note=f'SAM3 · {block} · 第 {planned_views} 个自动视角')
+        try:
+            return locate(robot,cameras,config,block=block)
+        except ScenePoseError as exc:
+            reason=str(exc)
+    if not planned_views:
+        raise ScenePoseError(f'{reason}。当前姿态未找到可执行的腕部观测路径。')
+    raise ScenePoseError(f'已尝试 {planned_views} 个自动视角，仍未取得有效三维位置：{reason}。')
 
 
 class PickPlace(Hover):

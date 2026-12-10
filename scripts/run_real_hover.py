@@ -69,13 +69,13 @@ def locate(console,cameras,config,*,block='green block'):
         if masks and not outside_masks:
             raise RuntimeError(f'D405 只在容器内识别到{target}，请将要抓取的积木竖立在容器外。')
         if outside_masks:
-            raise RuntimeError(f'D405 识别到{target}，但目标没有足够的有效深度。请调整腕部视角，使积木完整可见。')
+            raise ScenePoseError(f'D405 识别到{target}，但目标没有足够的有效深度')
         external=cameras.capture('external',refresh=True)
         with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
             seen=sam.segment(external.rgb,text=block,min_score=.6)
         trace_picture(external.rgb,f'SAM3 · {block} · 外部相机',masks=seen,camera='external')
         if seen:
-            raise RuntimeError(f'外部相机识别到{target}，但腕部 D405 看不到它。请把腕部画面对准积木和容器。')
+            raise ScenePoseError(f'外部相机识别到{target}，腕部 D405 当前未看到目标')
         raise RuntimeError(f'两路相机均未识别到{target}。请确认目标在桌面上且清晰可见。')
     table_z=config['table_z_m']
     on_table=[item for item in objects if table_z-.020<=item['top_z']<=table_z+.200]
