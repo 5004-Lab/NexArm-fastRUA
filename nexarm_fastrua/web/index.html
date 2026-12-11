@@ -1,21 +1,53 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fast-RUA 实时仿真 · NexArm</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/fastrua/style.css"></head>
-<body>
-<nav class="fastrua-nav"><a href="/fastrua/real/">◉ Fast-RUA 真机</a><a href="/fastrua/" class="selected">▧ Fast-RUA 仿真</a><a href="/">返回控制台</a></nav>
-<header><a class="brand" href="/#control">NexArm <span>实验台 / Fast-RUA</span></a><div class="header-right"><span class="environment">LIBERO · Panda · MuJoCo</span><a href="/#control">返回真机控制台 ↗</a></div></header>
-<main>
-<div class="heading"><div><span class="eyebrow">SIMULATION WORKSPACE</span><h1>实时仿真工作台</h1></div><span class="model">Fast-RUA-4B-SFT <i>+ SAM3</i></span></div>
-<section class="controls"><label>任务套件<select id="suite"><option value="libero_spatial">空间关系 · Spatial</option><option value="libero_object">物体操作 · Object</option><option value="libero_goal">目标条件 · Goal</option><option value="libero_10">长程任务 · Long horizon</option></select></label><label>任务编号<select id="task"></select></label><label>种子<input id="seed" type="number" min="0" max="9999" value="0"></label><label>模型轮次<select id="turns"><option value="8">8 轮</option><option value="20" selected>20 轮</option><option value="40">40 轮</option></select></label><div class="actions"><button id="preview" disabled>加载场景</button><button id="run" class="primary" disabled>▶ 运行 Fast-RUA</button><button id="stop" class="stop" disabled>■ 停止</button></div></section>
-<div class="statusbar"><div><span id="status-dot" class="dot"></span><span id="status" role="status">正在连接仿真服务…</span></div><div class="stats"><span id="turn-count">轮次 —</span><span id="step-count">物理步 —</span><span id="elapsed">00:00</span></div></div>
-<div id="error" class="error" role="alert" hidden></div>
-<section class="workspace">
-<div class="visual"><div class="section-title"><div class="viewer-tabs"><button id="live-tab" class="selected">实时画面</button><button id="replay-tab" disabled>完整回放</button></div><span id="live-label">等待场景</span></div>
-<div id="live-views" class="live-views"><figure><div class="view-title"><b>主视角</b><span>Agent view</span></div><div class="camera"><img id="agentview" alt="模拟器主视角" hidden><div class="placeholder">场景加载后显示实时主视角</div></div></figure><figure><div class="view-title"><b>腕部视角</b><span>Wrist view</span></div><div class="camera"><img id="wrist" alt="模拟器腕部视角" hidden><div class="placeholder">场景加载后显示实时腕部视角</div></div></figure></div>
-<div class="code-hud"><div class="hud-title"><b id="hud-turn">TURN —</b><span id="hud-status">等待模型</span></div><div id="hud-summary">显示模型已生成的操作代码与执行状态。</div><pre id="hud-code"># 场景启动后实时显示 Python 操作</pre></div>
-<div id="replay-view" class="replay-view" hidden><video id="video" controls playsinline preload="metadata"></video></div>
-<div class="task-card"><div class="task-label">当前任务 <span id="job-label"></span></div><p id="instruction">选择任务并加载场景，或直接运行模型。</p></div>
-<div class="viewer-footer"><span id="frame-info">画面来自模拟器实际渲染</span><a id="download" hidden download="Fast-RUA-process.mp4">下载完整录像 ↓</a></div></div>
-<aside><div class="section-title"><h2>执行过程</h2><span id="outcome">尚未运行</span></div><div id="phase-rail" class="phase-rail"><span data-phase="initializing">① 初始化</span><span data-phase="thinking">② 决策</span><span data-phase="perception">③ 感知</span><span data-phase="motion">④ 执行</span><span data-phase="completed">⑤ 结果</span></div><div id="timeline" class="timeline"><div class="timeline-empty">每次模型决策、测量、规划和运动都会按时间显示在这里。</div></div><details class="raw"><summary>原始日志与错误详情</summary><pre id="log">等待仿真启动。</pre></details><details class="snapshots"><summary>模型所见的过程截图</summary><div id="gallery"></div></details></aside>
-</section>
-<footer><span>仿真控制 Panda，不驱动 NexArm 真机。</span><span id="record-label">实时画面 · 模型代码 · 模拟器任务判定</span></footer>
-</main><script src="/fastrua/app.js" defer></script></body></html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Fast-RUA 仿真 · NexArm</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/fastrua/shell.css">
+  <link rel="stylesheet" href="/fastrua/style.css">
+  <script src="/fastrua/app.js" defer></script>
+</head>
+<body class="simulation-page">
+  <header class="app-bar">
+    <!-- workbench-brand -->
+    <div class="status-items"><span>LIBERO · Panda · MuJoCo</span><span class="model-name">Fast-RUA-4B-SFT + SAM3</span></div>
+  </header>
+  <!-- workbench-nav -->
+  <main class="run-page">
+    <section class="run-toolbar" aria-labelledby="page-title">
+      <div class="section-title"><h1 id="page-title">仿真任务</h1></div>
+      <div class="controls">
+        <label>任务套件<select id="suite"><option value="libero_spatial">空间关系 · Spatial</option><option value="libero_object">物体操作 · Object</option><option value="libero_goal">目标条件 · Goal</option><option value="libero_10">长程任务 · Long horizon</option></select></label>
+        <label>任务编号<select id="task"></select></label>
+        <label>种子<input id="seed" type="number" min="0" max="9999" value="0"></label>
+        <label>模型轮次<select id="turns"><option value="8">8 轮</option><option value="20" selected>20 轮</option><option value="40">40 轮</option></select></label>
+        <div class="actions"><button id="preview" disabled>加载场景</button><button id="run" class="primary" disabled>运行 Fast-RUA</button><button id="stop" class="stop" disabled>停止仿真</button></div>
+      </div>
+      <div class="statusbar"><div><span id="status-dot" class="dot"></span><span id="status" role="status">正在连接仿真服务…</span></div><div class="stats"><span id="turn-count">轮次 —</span><span id="step-count">物理步 —</span><span id="elapsed">00:00</span></div></div>
+    </section>
+    <div id="error" class="error" role="alert" hidden></div>
+    <section class="workspace">
+      <section class="visual" aria-label="仿真画面">
+        <div class="section-title"><div class="viewer-tabs"><button id="live-tab" class="selected" aria-pressed="true">实时画面</button><button id="replay-tab" aria-pressed="false" disabled>完整回放</button></div><span id="live-label">等待场景</span></div>
+        <div id="live-views" class="live-views">
+          <figure><figcaption class="view-title">主视角</figcaption><div class="camera"><img id="agentview" alt="模拟器主视角" hidden><div class="placeholder">等待场景</div></div></figure>
+          <figure><figcaption class="view-title">腕部视角</figcaption><div class="camera"><img id="wrist" alt="模拟器腕部视角" hidden><div class="placeholder">等待画面</div></div></figure>
+        </div>
+        <div class="code-hud" hidden><div class="hud-title"><b id="hud-turn">TURN —</b><span id="hud-status">等待模型</span></div><div id="hud-summary"></div><pre id="hud-code"># 等待模型生成第一步操作</pre></div>
+        <div id="replay-view" class="replay-view" hidden><video id="video" controls playsinline preload="metadata"></video></div>
+        <div class="task-card"><div class="task-label"><b>当前任务</b><span id="job-label"></span></div><p id="instruction">选择任务后加载场景或运行模型。</p></div>
+        <div class="viewer-footer"><span id="frame-info"></span><a id="download" hidden download="Fast-RUA-process.mp4">下载完整录像 ↓</a></div>
+      </section>
+      <aside class="execution" aria-label="仿真执行记录">
+        <div class="section-title"><h2>执行过程</h2><span id="outcome">尚未运行</span></div>
+        <div id="phase-rail" class="phase-rail"><span data-phase="initializing">初始化</span><span data-phase="thinking">决策</span><span data-phase="perception">感知</span><span data-phase="motion">执行</span><span data-phase="completed">结果</span></div>
+        <div id="timeline" class="timeline"><div class="timeline-empty">等待运行</div></div>
+        <details class="raw"><summary>原始日志与错误详情</summary><pre id="log">等待仿真启动。</pre></details>
+        <details class="snapshots"><summary>过程截图</summary><div id="gallery"></div></details>
+      </aside>
+    </section>
+  </main>
+</body>
+</html>

@@ -112,28 +112,10 @@ $('#stop').onclick=async()=>{
  try{error('');await api('real/stop',{});}catch(e){error(e.message);}
 };
 $('#wall-mode').onclick=()=>{
- document.body.classList.toggle('wall-mode');
- $('#wall-mode').textContent=document.body.classList.contains('wall-mode')?'⛶ 返回工作台':'⛶ 大屏模式';
+ const enabled=document.body.classList.toggle('wall-mode');
+ $('#wall-mode').textContent=enabled?'返回工作台':'大屏模式';
+ $('#wall-mode').setAttribute('aria-pressed',String(enabled));
 };
-const workspace=$('.workspace');
-const cameraChrome=[...document.querySelectorAll('.visual > :not(.real-camera-stage)')];
-const desktop=matchMedia('(min-width: 960px)');
-function fitCameraWall(){
- if(!desktop.matches){
-   workspace.style.removeProperty('--camera-width');
-   return;
- }
- const width=workspace.clientWidth;
- const chromeHeight=cameraChrome.reduce((height,element)=>height+element.offsetHeight,0);
- const timelineWidth=Math.max(350,Math.round(width*.30));
- const cameraWidth=Math.floor(Math.min(width-timelineWidth,(workspace.clientHeight-chromeHeight)*4/3));
- if(cameraWidth>0)workspace.style.setProperty('--camera-width',cameraWidth+'px');
-}
-const wallResize=new ResizeObserver(fitCameraWall);
-wallResize.observe(workspace);
-for(const element of cameraChrome)wallResize.observe(element);
-desktop.addEventListener('change',fitCameraWall);
-fitCameraWall();
 
 (async()=>{
  try {

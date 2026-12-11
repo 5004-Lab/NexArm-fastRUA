@@ -87,7 +87,7 @@ function selectSample(identifier) {
     $('preview').removeAttribute('src');
   }
   $('preview-empty').hidden = Boolean(sample?.image);
-  $('preview-empty').textContent = sample?.error || '采集后可查看棋盘角点和编号';
+  $('preview-empty').textContent = sample?.error || '等待采集';
   $('preview-label').textContent = sample ? `${sample.id.replace('sample-', '#')} · ${sample.image?.endsWith('corners.jpg') ? '棋盘角点' : '采集画面'}` : '采集画面';
   $('sample-detail').hidden = !sample?.feedback;
   $('sample-details').textContent = sample?.feedback ? JSON.stringify({ TCP_mm: sample.tcp_mm, 六轴反馈: sample.feedback }, null, 2) : '';
@@ -182,6 +182,8 @@ function render() {
   }
   $('capture').disabled = Boolean(!id || busy || (mode !== 'rgbd' && !ready) || robot.moving || robot.operator_busy);
   $('solve').disabled = Boolean(!id || busy || valid < required);
+  $('capture').textContent = pending === 'capture' || data.busy === 'capture' ? '正在采集…' : '采集样本';
+  $('solve').textContent = pending === 'solve' || data.busy === 'solve' ? '正在计算…' : '计算并验证';
   $('stop').disabled = pending !== 'jog' && data.busy !== 'jog';
   $('create').disabled = Boolean(busy);
   $('session').disabled = Boolean(busy);

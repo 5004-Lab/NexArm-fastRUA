@@ -1,0 +1,89 @@
+/* Native console panels keep their existing controls and canvas mounts. */
+#app { grid-template-rows: auto auto minmax(0, 1fr); }
+#app > .workspace { padding: var(--gutter); }
+#page-control {
+  --stage-height: clamp(470px, calc(var(--control-available-height, 690px) - 36px), 820px);
+  display: grid;
+  grid-template-columns: minmax(315px, 23%) minmax(0, 1fr);
+  grid-template-areas: "commands visuals" "trends trends" "history history";
+  grid-template-rows: auto auto auto;
+  align-items: start;
+  gap: var(--gutter);
+  min-height: 0;
+}
+#page-control > .command-column, #page-control > .visuals, #page-control > .analysis-layout,
+.history-panel, #telemetry-history, #page-actions .advanced, #page-capture .episode-workbench {
+  border: 1px solid var(--line);
+  background: var(--paper);
+  min-width: 0;
+}
+.history-panel { grid-area: history; }
+.history-panel summary { min-height: 35px; padding: 6px 11px; color: var(--blue-dark); font-weight: 650; cursor: pointer; }
+.history-panel .history-toolbar { border-block: 1px solid var(--line) 0; }
+.history-panel .history-toolbar > strong { display: none; }
+.history-toolbar { background: var(--panel-head); }
+.history-toolbar select { max-width: min(100%, 300px); }
+#page-control > .command-column { height: auto; overflow: visible; }
+.command-column .coordinate-panel { height: auto; overflow: visible; }
+.command-column .coordinate-content, .command-column .manual-form { padding: 10px; }
+.command-column .manual-form td { padding-block: 6px; }
+.command-column .manual-form table { flex: initial; width: 100%; }
+.command-column .manual-form table input { width: min(100%, 70px); }
+.command-column .panel-header { min-height: 42px; }
+#page-control > .visuals {
+  grid-template-columns: minmax(240px, 1fr) minmax(350px, .96fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+}
+#page-control .visuals > .view-panel { grid-area: 1 / 1; height: 100%; grid-template-rows: auto minmax(0, 1fr) auto; }
+#page-control .sensor-dock { grid-area: 1 / 2; height: 100%; }
+#page-control .visuals .view-panel .panel-header { height: auto; min-height: 40px; }
+.visuals .view-panel .view-footer { background: var(--panel-head); }
+#page-control > .analysis-layout { grid-template-columns: minmax(0, 1.65fr) minmax(250px, 1fr); height: auto; }
+#page-control .analysis-layout > .panel { height: var(--trends-height); grid-column: auto; }
+#page-control .analysis-layout .range-body { overflow: auto; }
+#page-telemetry, #page-actions, #page-capture { gap: var(--gutter); }
+#page-telemetry .page-heading, #page-actions .page-heading { padding: 6px 0; border: 0; }
+#page-telemetry :is(.telemetry-grid, .geometry-grid, .operation-events) { border: 1px solid var(--line); background: var(--paper); }
+#page-actions .advanced-layout { padding: 12px; }
+#page-actions .left-pane, #page-actions .right-pane { min-width: 0; }
+#page-capture .episode-preview { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+
+@media (max-width: 1220px) {
+  #page-control {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "commands" "visuals" "trends" "history";
+    --stage-height: clamp(390px, 58vw, 650px);
+  }
+  .command-column .coordinate-panel { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); }
+  .command-column .coordinate-panel > .panel-header { grid-column: 1 / -1; }
+  .command-column .coordinate-content { align-content: start; }
+  .command-column .manual-form { border-top: 0; border-left: 1px solid var(--line); }
+  #page-control > .visuals { grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); }
+}
+
+@media (max-width: 780px) {
+  #page-control .visuals { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; height: auto; }
+  #page-control .visuals > .view-panel { grid-area: 1 / 1; height: clamp(280px, 62vw, 430px); border-right: 0; }
+  #page-control .sensor-dock { grid-area: 2 / 1; height: clamp(370px, 95vw, 650px); border-top: 1px solid var(--line); }
+  #page-control > .analysis-layout { grid-template-columns: minmax(0, 1fr); }
+  #page-control .analysis-layout > .panel + .panel { border-top: 1px solid var(--line); }
+  #page-capture .episode-preview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .geometry-grid { grid-template-columns: minmax(0, 1fr); }
+  .app-bar .metric { display: inline; }
+  .app-bar .status-items { margin-left: 0; }
+}
+
+@media (max-width: 560px) {
+  .command-column .coordinate-panel { grid-template-columns: minmax(0, 1fr); }
+  .command-column .manual-form { border-top: 1px solid var(--line); border-left: 0; }
+  .command-column .manual-form th { font-size: 11px; }
+  .command-column .manual-form td { font-size: 12px; }
+  .command-column .manual-form input { font-size: 13px; min-width: 38px; }
+  #page-control .sensor-dock { grid-template: auto auto auto auto auto / minmax(0, 1fr); grid-template-areas: "rgb" "depth" "wrist" "external" "tools"; height: auto; }
+  #page-control .sensor-dock :is(.camera-panel, .depth-panel) { grid-template-rows: auto auto auto; border: 0; border-bottom: 1px solid var(--line); }
+  #page-control .sensor-dock :is(.camera-image, .depth-image) { height: auto; aspect-ratio: 4/3; }
+  #page-control .depth-controls .depth-scale { flex-wrap: wrap; }
+  #page-actions .advanced-layout { padding: 8px; }
+  #page-capture .episode-record-fields { grid-template-columns: minmax(0,1fr); }
+}

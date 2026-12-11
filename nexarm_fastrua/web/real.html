@@ -1,17 +1,55 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fast-RUA 真机 · NexArm</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/fastrua/style.css"><link rel="stylesheet" href="/fastrua/real.css"></head>
-<body class="real-page wall-mode"><nav class="side-nav"><a class="side-brand" href="/">N<span>EXARM</span></a><span class="nav-group">FAST-RUA</span><a href="/fastrua/real/" class="selected">◉ 真机执行</a><a href="/fastrua/">▧ 仿真工作台</a><a href="/#control">⌁ 机械臂控制</a><div class="side-bottom"><b>4B-SFT + SAM3</b><span>实时控制</span></div></nav>
-<div class="real-shell"><header><a class="brand" href="/fastrua/real/">Fast-RUA <span>真机工作台</span></a><div class="header-right"><span class="environment">NexArm · D405 · RTX 5090</span><span id="connection">连接中</span></div></header>
-<main><div class="heading"><div><span class="eyebrow"></span><h1>真机运行</h1></div><span class="model">Fast-RUA-4B-SFT <i>+ SAM3</i></span></div>
-<form id="task-form" class="controls"><label class="task-input" for="task"><span>输入任务</span><textarea id="task" name="task" rows="2" maxlength="800" required placeholder="输入要执行的任务…">抓起桌面上竖立的绿色积木，放入绿色容器</textarea><small>支持积木抓放、观察和「机械臂复位」。</small></label><label>运行记录<select id="history"><option value="">当前任务</option></select></label><div class="task-actions"><div class="actions"><button id="run" type="submit" class="primary" disabled>▶ 执行任务</button><button id="stop" type="button" class="stop" disabled>■ 停止任务</button></div><span id="run-status" role="status">正在读取机械臂状态…</span></div></form>
-<div class="statusbar"><div><span id="status-dot" class="dot"></span><span id="status">正在连接真实机械臂…</span></div><div class="stats"><span id="turn-count">轮次 —</span><span id="pose">TCP —</span><span id="elapsed">00:00</span></div></div><div id="error" class="error" hidden></div>
-<section class="workspace"><div class="visual"><div class="section-title"><div class="wall-heading"><b>真机画面</b></div><button id="wall-mode" type="button" class="wall-button">⛶ 返回工作台</button></div>
-<div class="real-camera-stage"><div class="camera-wall">
-<article class="wall-view"><div class="wall-caption"><b>外部实时相机</b><span id="external-status">实时</span></div><img id="main-camera" alt="NexArm 外部实时相机"><div class="code-hud" hidden><div class="hud-title"><b id="hud-turn">TURN —</b><span id="hud-status">等待任务</span></div><div id="hud-summary">模型生成的 Python 直接进入真机工具执行。</div><pre id="hud-code"># 等待 Fast-RUA 生成操作代码</pre></div></article>
-<article class="wall-view"><div class="wall-caption"><b>D405 深度图</b><span id="d405-status">腕部安装 · RGB-D</span></div><img id="pip-camera" alt="D405 实时画面"></article>
-<article class="wall-view"><div class="wall-caption"><b>腕部 RGB 相机</b><span id="wrist-status">连接中</span></div><img id="wrist-camera" alt="腕部实时 RGB 画面" hidden><div id="wrist-empty" class="camera-empty">正在读取相机连接状态…</div></article>
-<article class="wall-view analysis-tile"><div class="wall-caption"><b>SAM3 · 智能体画面</b><span id="analysis-caption">模型实际输入 / 分割结果</span></div><img id="analysis-image" alt="真实 SAM3 分割与智能体输入" hidden><div id="analysis-empty" class="camera-empty">首次识别后显示真实分割与智能体输入</div></article>
-</div></div>
-<div class="task-card"><div class="task-label">运行状态 <span id="job-label">尚未启动</span></div><p id="instruction">运行后连续完成观察、识别、动作和结果核对。右侧显示每次真实调用。</p></div><div class="viewer-footer"><span id="frame-info">画面来自真实相机；历史图片均标注来源</span><a id="download" hidden>下载事件记录 ↓</a></div></div>
-<aside><div class="section-title"><h2>执行过程</h2><div class="real-panel-actions"><span id="outcome">尚未运行</span><a class="wall-button calibration-link" href="/fastrua/real/calibration/">标定工作台 ↗</a></div></div><div class="phase-rail"><span data-phase="initializing">初始化</span><span data-phase="thinking">决策</span><span data-phase="perception">感知</span><span data-phase="motion">执行</span><span data-phase="completed">结果</span></div><div id="timeline" class="timeline"><div class="timeline-empty">真实的模型决策、SAM3 结果、工具调用和运动反馈会连续显示在这里。</div></div><details class="raw"><summary>原始日志与错误详情</summary><pre id="log">等待任务。</pre></details></aside></section>
-<section class="evidence-strip"><div class="evidence-heading"><b>模型所见与 SAM3 中间结果</b><span id="picture-count">0 张</span></div><div id="gallery"></div></section><footer><span>真实 NexArm · 模型调用直接执行 · 工作区需保持清空</span><span>全过程事件、模型代码、SAM3 与观测图片均保存</span></footer></main></div><script src="/fastrua/real.js" defer></script></body></html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Fast-RUA 真机 · NexArm</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/fastrua/shell.css">
+  <link rel="stylesheet" href="/fastrua/style.css">
+  <link rel="stylesheet" href="/fastrua/real.css">
+  <script src="/fastrua/real.js" defer></script>
+</head>
+<body class="real-page">
+  <header class="app-bar">
+    <!-- workbench-brand -->
+    <div class="status-items"><span id="connection">正在读取机械臂状态…</span><span class="model-name">Fast-RUA-4B-SFT + SAM3</span></div>
+  </header>
+  <!-- workbench-nav -->
+  <main class="run-page">
+    <section class="run-toolbar" aria-labelledby="page-title">
+      <div class="section-title"><h1 id="page-title">真机任务</h1></div>
+      <form id="task-form" class="controls">
+        <label class="task-input" for="task"><span>输入任务</span><textarea id="task" name="task" rows="2" maxlength="800" required placeholder="支持积木抓放、观察和机械臂复位">抓起桌面上竖立的绿色积木，放入绿色容器</textarea></label>
+        <label>运行记录<select id="history"><option value="">当前任务</option></select></label>
+        <div class="task-actions"><div class="actions"><button id="run" type="submit" class="primary" disabled>执行任务</button><button id="stop" type="button" class="stop" disabled>停止任务</button></div><span id="run-status" role="status"></span></div>
+      </form>
+      <div class="statusbar"><div><span id="status-dot" class="dot"></span><span id="status">正在连接真实机械臂…</span></div><div class="stats"><span id="turn-count">轮次 —</span><span id="pose">TCP —</span><span id="elapsed">00:00</span></div></div>
+    </section>
+    <div id="error" class="error" role="alert" hidden></div>
+    <section class="workspace">
+      <section class="visual" aria-label="真机画面">
+        <div class="section-title"><h2>真机画面</h2><button id="wall-mode" type="button" aria-pressed="false" class="wall-button">大屏模式</button></div>
+        <div class="real-camera-stage">
+          <div class="camera-wall">
+            <figure class="wall-view"><figcaption class="wall-caption"><b>外部相机</b><span id="external-status">连接中</span></figcaption><div class="wall-frame"><img id="main-camera" alt="NexArm 外部实时相机"></div></figure>
+            <figure class="wall-view"><figcaption class="wall-caption"><b>D405 深度图</b><span id="d405-status">连接中</span></figcaption><div class="wall-frame"><img id="pip-camera" alt="D405 实时深度图"></div></figure>
+            <figure class="wall-view"><figcaption class="wall-caption"><b>腕部 RGB</b><span id="wrist-status">连接中</span></figcaption><div class="wall-frame"><img id="wrist-camera" alt="腕部实时 RGB 画面" hidden><div id="wrist-empty" class="placeholder">正在读取相机状态…</div></div></figure>
+            <figure class="wall-view analysis-tile"><figcaption class="wall-caption"><b>SAM3 · 智能体画面</b><span id="analysis-caption"></span></figcaption><div class="wall-frame"><img id="analysis-image" alt="真实 SAM3 分割与智能体输入" hidden><div id="analysis-empty" class="placeholder">等待模型观察或分割结果</div></div></figure>
+          </div>
+        </div>
+        <div class="code-hud" hidden><div class="hud-title"><b id="hud-turn">TURN —</b><span id="hud-status">等待模型</span></div><div id="hud-summary"></div><pre id="hud-code"></pre></div>
+        <div class="task-card"><div class="task-label"><b>当前任务</b><span id="job-label">尚未启动</span></div><p id="instruction"></p></div>
+        <div class="viewer-footer"><span id="frame-info"></span><a id="download" hidden>下载事件记录 ↓</a></div>
+      </section>
+      <aside class="execution" aria-label="真机执行记录">
+        <div class="section-title"><h2>执行过程</h2><span id="outcome">尚未运行</span></div>
+        <div class="phase-rail"><span data-phase="initializing">初始化</span><span data-phase="thinking">决策</span><span data-phase="perception">感知</span><span data-phase="motion">执行</span><span data-phase="completed">结果</span></div>
+        <div id="timeline" class="timeline"><div class="timeline-empty">等待运行</div></div>
+        <details class="raw"><summary>原始日志与错误详情</summary><pre id="log">等待任务。</pre></details>
+        <details class="snapshots"><summary>模型观测与 SAM3 记录 <span id="picture-count">0 张</span></summary><div id="gallery"></div></details>
+      </aside>
+    </section>
+  </main>
+</body>
+</html>

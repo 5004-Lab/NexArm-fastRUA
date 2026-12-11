@@ -14,6 +14,7 @@ from zipfile import ZipFile
 from . import calibration_dashboard as calibration
 from .console_history import HistoryIndex
 from .real_jobs import RealJobs,media_path
+from .workbench_shell import render_shell
 
 WEB=Path(__file__).parent/'web'
 CAL_URL='/fastrua/api/real/calibration/'
@@ -142,10 +143,13 @@ def application(base,host,port,sim_port=18881,*,history_database=None):
                 return self.reply(404,{'error':'Unknown real-robot endpoint'})
             if path.startswith('/fastrua/api/sim/'):
                 return self.simulation_relay(self.path[len('/fastrua'):])
-            filename={'/fastrua/':'index.html','/fastrua/app.js':'app.js','/fastrua/style.css':'style.css','/fastrua/real/':'real.html','/fastrua/real.js':'real.js','/fastrua/real.css':'real.css',
+            filename={'/fastrua/':'index.html','/fastrua/app.js':'app.js','/fastrua/style.css':'style.css','/fastrua/shell.css':'shell.css','/fastrua/real/':'real.html','/fastrua/real.js':'real.js','/fastrua/real.css':'real.css',
                       CAL_PAGE:'calibration.html',CAL_PAGE+'calibration.js':'calibration.js',CAL_PAGE+'calibration.css':'calibration.css'}.get(path)
             if not filename:return self.reply(404,{'error':'资源不存在'})
-            data=(WEB/filename).read_bytes();self.send_response(200)
+            file=WEB/filename
+            page={'index.html':'simulation','real.html':'real','calibration.html':'calibration'}.get(filename)
+            data=render_shell(file.read_text(encoding='utf-8'),page).encode() if page else file.read_bytes()
+            self.send_response(200)
             self.send_header('Content-Type',{'html':'text/html; charset=utf-8','js':'text/javascript; charset=utf-8','css':'text/css; charset=utf-8'}[filename.rsplit('.',1)[-1]])
             self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-cache');self.end_headers()
             if self.command!='HEAD':self.wfile.write(data)

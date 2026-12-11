@@ -58,7 +58,7 @@ function timeline(s){
   if(s.state!=='running')list.push(event(s.success===true?'任务成功':s.mode==='preview'?'场景预览结束':failure(s)?'执行被中断':s.state==='completed'?'本轮未完成任务':phases[s.state]||s.state,s.mode==='preview'?'可直接运行 Fast-RUA。':ending(s),s.result?.seconds||(s.finished_at?s.finished_at-s.started_at:0),null,!!failure(s)));
   const panel=$('#timeline'),near=panel.scrollTop+panel.clientHeight>=panel.scrollHeight-80;panel.replaceChildren(...list);if(near)panel.scrollTop=panel.scrollHeight;
 }
-function switchView(replay){$('#live-views').hidden=replay;$('#replay-view').hidden=!replay;$('#live-tab').classList.toggle('selected',!replay);$('#replay-tab').classList.toggle('selected',replay);if(!replay)$('#video').pause();}
+function switchView(replay){$('#live-views').hidden=replay;$('#replay-view').hidden=!replay;$('.code-hud').hidden=replay||!state.events?.some(e=>e.kind==='cell_start'||e.kind==='reply');$('#live-tab').classList.toggle('selected',!replay);$('#replay-tab').classList.toggle('selected',replay);$('#live-tab').setAttribute('aria-pressed',String(!replay));$('#replay-tab').setAttribute('aria-pressed',String(replay));if(!replay)$('#video').pause();}
 function render(s){
   state=s;const busy=s.state==='running';
   const lastCode=(s.events||[]).filter(e=>e.kind==='cell_start').at(-1);
@@ -68,6 +68,7 @@ function render(s){
   $('#hud-summary').textContent=s.phase==='thinking'?`等待下一轮代码${lastReply?` · 上轮推理 ${lastReply.seconds}s`:''}`:lastReply?.text||'模型生成的 Python · 工具与动作实时执行';
   $('#hud-code').textContent=lastCode?.code||'# 等待模型生成第一步操作';
   if(s.id!==jobId){jobId=s.id;eventsKey='';mediaKey='';videoJob='';for(const cam of ['agentview','wrist']){$(`#${cam}`).removeAttribute('src');$(`#${cam}`).hidden=true;$(`#${cam}`).dataset.job='';$(`#${cam}`).nextElementSibling.hidden=false;}$('#video').removeAttribute('src');$('#instruction').textContent='正在加载任务信息…';switchView(false);}
+  $('.code-hud').hidden=!$('#replay-view').hidden||!lastCode&&!lastReply;
   $('#preview').disabled=$('#run').disabled=busy||!s.simulator_installed;$('#stop').disabled=!busy;
   $('#status').textContent=!s.simulator_installed?'LIBERO 环境尚未就绪':`${phases[s.phase]||phases[s.state]||s.state}${s.task?` · ${s.task} · seed ${s.seed}`:''}`;
   $('#status-dot').className=`dot ${busy?'running':s.state==='failed'?'failed':''}`;
@@ -88,7 +89,6 @@ function render(s){
   const signatureMedia=(s.images||[]).map(p=>p.path).join('|');if(signatureMedia!==mediaKey){mediaKey=signatureMedia;$('#gallery').replaceChildren(...(s.images||[]).map(p=>{const a=document.createElement('a'),im=document.createElement('img');a.href=media(p.path);a.target='_blank';im.src=media(p.path);im.loading='lazy';im.alt=p.path.split('/').pop();a.append(im);return a;}));}
   $('#replay-tab').disabled=!s.video_ready;$('#download').hidden=!s.video_ready;
   if(s.video_ready&&videoJob!==s.id){const url=media(`${s.id}/live/process.mp4`);$('#video').src=url;$('#download').href=url;videoJob=s.id;}
-  $('#record-label').textContent='实时画面 · 模型代码 · 模拟器任务判定';
 }
 async function refresh(){try{const s=await request('sim/status');render(s);error(failure(s));}catch(e){error(e.message);$('#status').textContent='仿真服务未连接';}finally{setTimeout(refresh,500);}}
 async function start(mode){error('');$('#run').disabled=$('#preview').disabled=true;try{await request('sim/start',{mode,task:`${$('#suite').value}_t${$('#task').value}`,seed:Number($('#seed').value),turns:Number($('#turns').value)});}catch(e){error(e.message);}}
