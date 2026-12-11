@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import lru_cache
 from io import BytesIO
 import json
 from pathlib import Path
@@ -30,6 +31,23 @@ def observation_cameras(config):
     if len(set(result))!=len(result) or 'head' not in result:
         raise ValueError('Choose distinct observation cameras including the D405 head view')
     return result
+
+
+@lru_cache(maxsize=4)
+def _preview_colors(scale):
+    # Same 50–750 mm colour scale for the live wall and recorded depth.
+    value=1-np.clip((np.arange(65536,dtype=np.float32)*scale-.05)/.70,0,1)
+    rgb=np.stack([np.clip(1.5-np.abs(4*value-c),0,1) for c in (3,2,1)],axis=-1)
+    rgb[0]=0
+    return (rgb*255).astype(np.uint8)
+
+
+def depth_preview(payload):
+    length=int.from_bytes(payload[:4],'little')
+    meta=json.loads(payload[4:4+length])
+    w,h=meta['width'],meta['height']
+    raw=np.frombuffer(payload,dtype='<u2',count=w*h,offset=4+length).reshape(h,w)
+    return _preview_colors(float(meta['depth_scale_m']))[raw]
 
 
 def decode_depth(payload):

@@ -102,11 +102,38 @@ function renderOutput(s){
  setHudView(result?'output':'code');
 }
 
+const videoView=$('#video-view'),videoLink=$('#video-download'),videoState=$('#video-state');
+function renderVideo(s){
+ const state=s.video?.state||(s.id?'missing':'idle'),views=s.video?.views||[];
+ const ready=!!s.id&&['ready','partial'].includes(state)&&views.length>0;
+ const label={
+   idle:'任务自动录像',missing:'本次无录像',recording:'录制中',finalizing:'正在生成视频',
+   error:'录像不可用',partial:'部分时段已录制',ready:views.length===5?'5 fps': '部分视角无画面'
+ }[state]||'录像不可用';
+ if(videoState.textContent!==label)videoState.textContent=label;
+ videoState.dataset.state=state;
+ videoState.title='随任务自动录制。深度图为伪彩视频，SAM3 画面随模型观测更新。';
+ videoView.disabled=!ready;
+ for(const option of videoView.options)option.disabled=ready&&!views.includes(option.value);
+ if(ready&&!views.includes(videoView.value))videoView.value=views[0];
+ videoLink.setAttribute('aria-disabled',String(!ready));
+ if(ready){
+   videoLink.href='/fastrua/api/real/video?'+new URLSearchParams({id:s.id,view:videoView.value});
+   videoLink.download='Fast-RUA-'+s.id+'-'+videoView.value+'.mp4';
+   videoLink.title='下载所选运行记录的'+videoView.selectedOptions[0].textContent+'视频';
+ }else{
+   videoLink.removeAttribute('href');
+   videoLink.title=label;
+ }
+}
+videoView.onchange=()=>renderVideo(controlState||{});
+
 function render(s){const wrist=s.cameras?.wrist?.status,head=s.cameras?.realsense_rgb?.status;$('#external-status').textContent=s.cameras?.external?.status==='live'?'实时':'未连接';$('#d405-status').textContent=head==='live'?'实时深度':'未连接';const wristSource=wrist==='live'?'wrist':'head';const wristReady=wrist==='live'||head==='live';if(wristReady&&$('#wrist-camera').dataset.source!==wristSource){$('#wrist-camera').src='/fastrua/api/real/camera?view='+wristSource;$('#wrist-camera').dataset.source=wristSource;}$('#wrist-status').textContent=wrist==='live'?'USB RGB':head==='live'?'D405 RGB':'未连接';$('#wrist-empty').hidden=wristReady;$('#wrist-camera').hidden=!wristReady;$('#wrist-empty').textContent='腕部相机未连接';const busy=s.state==='running',r=s.robot||{};$('#connection').textContent=r.connected?`已连接 · ${Number(r.voltage||0).toFixed(2)} V`:'机械臂未连接';$('#connection').style.color=r.connected?'#277348':'#b76744';$('#pose').textContent='TCP '+(r.connected&&r.tcp?r.tcp.map(x=>Number(x).toFixed(0)).join(' / '):'—')+' mm';$('#turn-count').textContent='轮次 '+(s.turn||0);$('#elapsed').textContent=s.started_at?clock(Math.max(0,(s.finished_at||Date.now()/1000)-s.started_at)):'00:00';$('#status-dot').className='dot'+(busy?' running':s.state==='failed'?' failed':'');$('#status').textContent=busy?(phaseNames[s.phase]||s.phase):phaseNames[s.state]||s.state;$('#job-label').textContent=s.id?`${s.id}${s.imported?' · 实机联调快照':''}`:'尚未启动';$('#instruction').textContent=s.task||'抓起桌面上竖立的绿色积木，放入绿色容器';$('#outcome').textContent=s.visual_result||s.verdict?.verdict?.status|| (busy?'执行中':s.state==='failed'?'执行中断':s.state==='completed'?'已结束':'尚未运行');$('#outcome').className=s.state==='failed'?'failure':s.verdict?.verdict?.status==='success'?'success':'';
  const tool=r.tool_pose;
  $('#tool-pose').textContent=tool?.rpy_deg?`R / P / Y ${tool.rpy_deg.map(v=>v.toFixed(1)).join(' / ')}°`:'R / P / Y —';
  $('#tool-offset').textContent=tool?`工具点 ${tool.tool_frame}  ${tool.offset_mm.join(' / ')} mm`:'工具点 —';
  renderOutput(s);
+ renderVideo(s);
  const decisions=(s.events||[]).filter(e=>e.phase==='model_decision'),last=decisions.at(-1);$('.code-hud').hidden=!last;$('#hud-turn').textContent=`TURN ${String(last?.turn||0).padStart(2,'0')}`;$('#hud-status').textContent=busy?(phaseNames[s.phase]||s.phase):phaseNames[s.state]||s.state;$('#hud-summary').textContent=last?`Fast-RUA-4B-SFT · 推理 ${Number(last.timing?.total_seconds||0).toFixed(2)}s`:'Fast-RUA 生成代码后直接执行真机工具';let code=[];for(const c of last?.message?.tool_calls||[]){try{code.push(JSON.parse(c.function.arguments).code||'');}catch{code.push(c.function.arguments);}}$('#hud-code').textContent=code.join('\n\n')||last?.message?.content||'# 等待模型生成操作代码';
  const active=!s.id?'':!busy?'completed':['model_request','model_decision'].includes(s.phase)?'thinking':['sam3','perception','container_measured','observation'].includes(s.phase)?'perception':['physical_waypoint','control_claimed','park_started','observation_reposition','carry_planned','j3_replan','joint_replan','tool_start','tool_end','path_checked'].includes(s.phase)?'motion':'initializing';for(const p of document.querySelectorAll('[data-phase]'))p.classList.toggle('active',p.dataset.phase===active);
  $('.task-card').hidden=!s.id;
@@ -116,7 +143,9 @@ function render(s){const wrist=s.cameras?.wrist?.status,head=s.cameras?.realsens
 }
 async function refresh(){
  try {
-   const s=await api('real/status'+(selected?'?id='+selected:''));
+   const run=selected;
+   const s=await api('real/status'+(run?'?id='+run:''));
+   if(run!==selected||submitting)return;
    controlState=s;
    statusError='';
    render(s);
@@ -133,7 +162,7 @@ async function history(){
  $('#history').value=value;
  return d.runs;
 }
-$('#history').onchange=()=>{selected=$('#history').value;eventKey='';pictureKey='';};
+$('#history').onchange=()=>{selected=$('#history').value;eventKey='';pictureKey='';renderVideo({});};
 $('#hud-show-code').onclick=()=>setHudView('code');
 $('#hud-show-output').onclick=()=>setHudView('output');
 $('#task-form').onsubmit=async e=>{
@@ -147,6 +176,7 @@ $('#task-form').onsubmit=async e=>{
  try {
    await api('real/start',{task});
    controlState={job_active:true,start_blocker:'已有真机任务正在执行'};
+   renderVideo(controlState);
    selected='';
    $('#history').value='';
    await history();

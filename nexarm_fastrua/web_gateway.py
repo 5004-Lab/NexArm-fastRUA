@@ -15,7 +15,8 @@ from . import calibration_dashboard as calibration
 from .console_history import HistoryIndex
 from .motion_receipts import Geometry, MOTION_ACTIONS, Receipts
 from .manual_motion import ManualMotion
-from .real_jobs import RealJobs,media_path
+from .real_jobs import RealJobs,media_path,video_path
+from .cameras import depth_preview
 from .workbench_shell import render_shell
 
 WEB=Path(__file__).parent/'web'
@@ -127,14 +128,9 @@ def application(base,host,port,sim_port=18881,*,history_database=None,console_so
                         source.request('GET',route);response=source.getresponse();data=response.read()
                         kind=response.getheader('Content-Type','')
                         if view=='depth' and response.status==200:
-                            import numpy as np
                             from PIL import Image
                             if response.getheader('Content-Encoding')=='gzip':data=gzip.decompress(data)
-                            length=int.from_bytes(data[:4],'little');meta=json.loads(data[4:4+length]);w,h=meta['width'],meta['height']
-                            raw=np.frombuffer(data,dtype='<u2',count=w*h,offset=4+length).reshape(h,w)
-                            value=1-np.clip((raw.astype(np.float32)*meta['depth_scale_m']-.05)/.70,0,1)
-                            color=np.stack([np.clip(1.5-np.abs(4*value-3),0,1),np.clip(1.5-np.abs(4*value-2),0,1),np.clip(1.5-np.abs(4*value-1),0,1)],axis=-1)
-                            color=(color*255).astype(np.uint8);color[raw==0]=0
+                            color=depth_preview(data)
                             stream=BytesIO();Image.fromarray(color).save(stream,format='JPEG',quality=85);data=stream.getvalue();kind='image/jpeg'
                         if response.status==200 and kind.startswith('image/'):
                             missing=0
@@ -191,6 +187,20 @@ def application(base,host,port,sim_port=18881,*,history_database=None,console_so
                     if path.endswith('/status'):return self.reply(200,real.status(query.get('id',[None])[0]))
                     if path.endswith('/runs'):return self.reply(200,{'runs':real.list()})
                     if path.endswith('/camera'):return self.real_camera(query.get('view',['external'])[0])
+                    if path.endswith('/video'):
+                        identifier=query.get('id',[''])[0]
+                        view=query.get('view',['all'])[0]
+                        file=video_path(identifier,view)
+                        with file.open('rb') as stream:
+                            self.send_response(200)
+                            self.send_header('Content-Type','video/mp4')
+                            self.send_header('Content-Disposition',f'attachment; filename="Fast-RUA-{identifier}-{view}.mp4"')
+                            self.send_header('Content-Length',str(file.stat().st_size))
+                            self.send_header('Cache-Control','private, no-store')
+                            self.end_headers()
+                            try:copyfileobj(stream,self.wfile,256*1024)
+                            except (ConnectionError,TimeoutError):pass
+                        return
                     if path.endswith('/media'):
                         file=media_path(query.get('path',[''])[0]);data=file.read_bytes();self.send_response(200)
                         self.send_header('Content-Type','image/jpeg' if file.suffix=='.jpg' else 'image/png' if file.suffix=='.png' else 'text/plain; charset=utf-8')

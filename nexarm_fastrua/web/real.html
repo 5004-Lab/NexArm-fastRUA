@@ -29,7 +29,21 @@
     <div id="error" class="error" role="alert" hidden></div>
     <section class="workspace">
       <section class="visual" aria-label="真机画面">
-        <div class="section-title"><h2>真机画面</h2><button id="wall-mode" type="button" aria-pressed="false" class="wall-button">大屏模式</button></div>
+        <div class="section-title camera-title">
+          <h2>真机画面</h2>
+          <div class="recording-tools" role="group" aria-label="任务视频导出">
+            <span id="video-state" role="status">任务自动录像</span>
+            <select id="video-view" aria-label="导出视频视角" disabled>
+              <option value="all">四视角合成</option>
+              <option value="external">外部相机</option>
+              <option value="depth">D405 深度图</option>
+              <option value="wrist">腕部 RGB</option>
+              <option value="agent">SAM3 · 智能体</option>
+            </select>
+            <a id="video-download" aria-disabled="true" download>导出 MP4 ↓</a>
+          </div>
+          <button id="wall-mode" type="button" aria-pressed="false" class="wall-button">大屏模式</button>
+        </div>
         <div class="real-camera-stage">
           <div class="camera-wall">
             <figure class="wall-view"><figcaption class="wall-caption"><b>外部相机</b><span id="external-status">连接中</span></figcaption><div class="wall-frame"><img id="main-camera" alt="NexArm 外部实时相机"></div></figure>

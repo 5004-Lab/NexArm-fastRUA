@@ -12,15 +12,46 @@ import time
 from . import ROOT
 
 DATA=ROOT/'.runs/real'
+VIDEO_VIEWS=('all','external','depth','wrist','agent')
+
+
+def video_path(identifier,view):
+    if not identifier.isascii() or not identifier.isdigit() or view not in VIDEO_VIEWS:
+        raise ValueError('无效的录像请求')
+    path=(DATA/identifier/'video'/f'{view}.mp4').resolve()
+    if not path.is_relative_to(DATA.resolve()) or not path.is_file():
+        raise ValueError('本次运行未生成该视角的录像')
+    return path
+
+
+def start_video(folder,env,started):
+    # The recorder only reads camera snapshots and the event journal. Closing
+    # its input (even when the gateway exits) ends recording, independently
+    # of the robot process group and its stop signal.
+    try:
+        with (folder/'video.log').open('wb') as log:
+            return subprocess.Popen([str(ROOT/'.venv/bin/python'),'-u',
+                                     str(ROOT/'scripts/record_real_video.py'),str(folder),str(started)],
+                                    cwd=ROOT,env=env,stdin=subprocess.PIPE,stdout=log,
+                                    stderr=subprocess.STDOUT,start_new_session=True)
+    except OSError:
+        return None
+
+
+def save_job(folder,job):
+    temporary=folder/'job.tmp'
+    temporary.write_text(json.dumps(job,ensure_ascii=False,indent=2))
+    temporary.replace(folder/'job.json')
 
 
 class RealJobs:
     def __init__(self, geometry=None):
         self.geometry=geometry
         self.lock=threading.Lock();self.process=None;self.job=None
+        self.recorder=None
         self.calibration_action=None
         self.manual=None
-        saved=sorted(DATA.glob('*/job.json'),key=lambda p:p.stat().st_mtime)
+        saved=sorted((p for p in DATA.glob('*/job.json') if p.parent.name.isdigit()),key=lambda p:int(p.parent.name))
         if saved:
             self.job=json.loads(saved[-1].read_text())
             if self.job['state']=='running':self.job['state']='interrupted'
@@ -59,7 +90,7 @@ class RealJobs:
         for file in DATA.glob('*/job.json'):
             try:jobs.append(json.loads(file.read_text()))
             except (ValueError,OSError):continue
-        return sorted(jobs,key=lambda j:j.get('started_at',0),reverse=True)[:50]
+        return sorted(jobs,key=lambda j:j.get('started_at',0),reverse=True)
 
     def status(self,identifier=None):
         with self.lock:
@@ -82,6 +113,9 @@ class RealJobs:
         finally:connection.close()
         if result.get('id'):
             folder=DATA/result['id'];events=[]
+            if result.get('video',{}).get('state')=='recording':
+                if not self.recorder or self.recorder.poll() is not None:
+                    result['video']={'state':'error'}
             if (folder/'events.jsonl').is_file():
                 for line in (folder/'events.jsonl').read_text(errors='replace').splitlines():
                     try:events.append(json.loads(line))
@@ -110,20 +144,34 @@ class RealJobs:
             blocker=self.start_blocker({} if active else self.robot(),active)
             if blocker:raise ValueError(blocker)
             identifier=str(time.time_ns());folder=DATA/identifier;folder.mkdir(parents=True)
-            self.job={'id':identifier,'state':'running','task':task,'started_at':time.time(),'recording':True,'mode':'real'}
-            (folder/'job.json').write_text(json.dumps(self.job,ensure_ascii=False,indent=2))
+            started=time.monotonic()
+            self.job={'id':identifier,'state':'running','task':task,'started_at':time.time(),'recording':True,'mode':'real',
+                      'video':{'state':'recording'}}
+            save_job(folder,self.job)
             env=os.environ.copy();env.update(NEXARM_REAL_RUN_DIR=str(folder),NEXARM_MOTION_RECEIPTS='fastrua',
+                                             NEXARM_REAL_STARTED_AT=str(self.job['started_at']),
                                              PYTHONUNBUFFERED='1',OPENBLAS_NUM_THREADS='1')
             command=[str(ROOT/'.venv/bin/python'),'-u',str(ROOT/'scripts/run_real_pick_place.py'),str(ROOT/'configs/nexarm.local.json'),'--automatic',f'--task={task}']
             output=(folder/'console.log').open('w')
             self.process=subprocess.Popen(command,cwd=ROOT,env=env,stdout=output,stderr=subprocess.STDOUT,start_new_session=True)
             process=self.process;job=self.job
+            recorder=self.recorder=start_video(folder,env,started)
+            if not recorder:job['video']={'state':'error'}
             def finish():
                 code=process.wait();output.close()
+                if recorder:
+                    recorder.stdin.close()
                 with self.lock:
                     if job['state']=='running':job['state']='completed' if code==0 else 'failed'
                     job.update(returncode=code,finished_at=time.time())
-                    (folder/'job.json').write_text(json.dumps(job,ensure_ascii=False,indent=2))
+                    if recorder:job['video']={'state':'finalizing'}
+                    save_job(folder,job)
+                if recorder:
+                    rc=recorder.wait()
+                    views=[key for key in VIDEO_VIEWS if (folder/'video'/f'{key}.mp4').is_file()]
+                    with self.lock:
+                        job['video']={'state':('ready' if rc==0 else 'partial') if views else 'error','views':views}
+                        save_job(folder,job)
             threading.Thread(target=finish,daemon=True).start()
             return dict(job)
 

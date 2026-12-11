@@ -5,6 +5,20 @@
 .real-page #run-status { font-size: 12px; color: var(--muted); }
 .real-page .workspace { --viewer-width: min(60%, max(455px, calc((100dvh - 250px) * 4 / 3))); }
 .wall-button[aria-pressed="true"] { border-color: #738fa6; background: #e8f1f8; color: var(--blue-dark); }
+.camera-title { flex-wrap: wrap; }
+.recording-tools { margin-left: auto; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 7px; font-size: 13px; }
+#video-state { font-size: 12px; color: var(--muted); }
+#video-state[data-state="recording"] { color: #a02c24; font-weight: 600; }
+#video-state[data-state="recording"]::before { content: "●"; margin-right: 4px; }
+#video-view, #video-download { min-height: 30px; padding: 4px 7px; }
+#video-download { display: inline-flex; align-items: center; border: 1px solid #aab8c5; border-radius: 2px; background: var(--paper); font-weight: 650; text-decoration: none; }
+#video-download[href]:hover { background: var(--soft); border-color: #7896ad; }
+#video-download[aria-disabled="true"] { opacity: .55; cursor: default; }
+@container (max-width: 550px) {
+  .recording-tools { order: 3; flex-basis: 100%; justify-content: flex-end; }
+  #video-state { margin-right: auto; }
+}
+.real-page .visual { container-type: inline-size; }
 .camera-wall { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: #435467; }
 .wall-view { min-width: 0; margin: 0; background: var(--well); }
 .wall-caption { display: flex; justify-content: space-between; align-items: center; gap: 4px 8px; min-height: 27px; padding: 3px 7px; background: #203447; color: #e7eef5; font-size: 13px; }
