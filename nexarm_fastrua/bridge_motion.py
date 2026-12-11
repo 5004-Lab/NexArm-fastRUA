@@ -8,7 +8,9 @@ import struct
 ENCODER_JITTER_COUNTS = 2
 STATIONARY_SECONDS = .35
 CORRECTION_SPEED = 75
-MAX_CORRECTIONS = 2
+TRIM_SPEED = 125
+MAX_TRIM_COUNTS = 24
+MAX_TRIMS = 2
 
 
 def install_bridge_motion(server):
@@ -16,7 +18,9 @@ def install_bridge_motion(server):
     class CalibratedController(server.Controller):
         def set_motion_leg(self, motion, start, target):
             super().set_motion_leg(motion, start, target)
-            motion.update(still_sample=None, final_after=None, corrections=0, correction_errors=None,
+            self.fastrua_hold = None
+            motion.update(still_sample=None, final_after=None, corrections=0, trims=0,
+                          drive_target=list(target), initial=list(start),
                           active_axes=[i for i, (a, b) in enumerate(zip(start, target)) if a != b])
             self.report_arrival(motion, start, "tracking")
 
@@ -24,6 +28,7 @@ def install_bridge_motion(server):
             self.fastrua_arrival = {
                 "status": status, "settled": settled, "arrived": status == "arrived",
                 "actual": list(actual), "target": list(motion["target"]),
+                "drive_target": motion["drive_target"],
                 "residual": [a - b for a, b in zip(actual, motion["target"])],
                 "active_axes": [i + 1 for i in motion["active_axes"]],
                 "tolerance_ticks": motion["tolerance_ticks"],
@@ -33,6 +38,13 @@ def install_bridge_motion(server):
 
         def stop(self, now, lock, text):
             motion = self.motion
+            hold = getattr(self, "fastrua_hold", None)
+            if hold is not None:
+                self.fastrua_hold = None
+                if self.feedback_ok(now):
+                    self.moving.update(i + 1 for i in hold["active_axes"])
+                    if not motion:
+                        self.report_arrival(hold, self.positions(), "interrupted")
             if motion and self.feedback is not None:
                 prior = getattr(self, "fastrua_arrival", {})
                 if prior.get("status") != "not_reached":
@@ -40,26 +52,39 @@ def install_bridge_motion(server):
             super().stop(now, lock, text)
 
         def correct_residual(self, link, motion, actual, now, *, settled):
-            residual = [abs(a - b) for a, b in zip(actual, motion["target"])]
-            missed = [i for i in motion["active_axes"] if residual[i] > motion["tolerance_ticks"]]
-            last = motion["correction_errors"]
-            progressed = last is None or any(last[i] - residual[i] > ENCODER_JITTER_COUNTS for i in missed)
+            goal = motion["target"]
+            residual = [wanted - measured for wanted, measured in zip(goal, actual)]
+            missed = [i for i in motion["active_axes"] if abs(residual[i]) > motion["tolerance_ticks"]]
             # A loaded closing jaw is handled by the contact-aware caller.
             # Reissuing its closed target would squeeze the workpiece again.
-            jaw_closing = motion["active_axes"] == [5] and motion["target"][5] > motion["origin"][5]
-            if jaw_closing or not progressed or motion["corrections"] >= MAX_CORRECTIONS:
-                description = "、".join(f"J{i + 1} 实测 {actual[i]} / 目标 {motion['target'][i]}" for i in missed)
+            jaw_closing = 5 in motion["active_axes"] and goal[5] > motion["initial"][5]
+            drive = list(goal) if not motion["corrections"] else motion["drive_target"].copy()
+            if motion["corrections"] and motion["trims"] < MAX_TRIMS:
+                for i in missed:
+                    # The trim corrects a measured deadband after actual
+                    # travel. Never push harder against a motionless axis.
+                    if abs(actual[i] - motion["initial"][i]) <= ENCODER_JITTER_COUNTS:
+                        continue
+                    if abs(residual[i]) > 2 * MAX_TRIM_COUNTS:
+                        continue
+                    bias = drive[i] - goal[i] + residual[i]
+                    drive[i] = goal[i] + max(-MAX_TRIM_COUNTS, min(MAX_TRIM_COUNTS, bias))
+            if jaw_closing or (motion["corrections"] and drive == motion["drive_target"]):
+                description = "、".join(f"J{i + 1} 实测 {actual[i]} / 目标 {goal[i]}" for i in missed)
                 self.report_arrival(motion, actual, "not_reached", settled=settled)
                 state = "停稳未到位" if settled else "未到位"
                 self.stop(now, True, f"{motion['label']}{state}（{description}）")
                 return
             try:
-                server.kinematics.check_path(actual, motion["target"], motion["bounds"])
+                server.kinematics.check_path(actual, drive, motion["bounds"])
+                if drive != list(goal):
+                    server.kinematics.check_path(drive, goal, motion["bounds"])
             except ValueError as exc:
                 self.stop(now, True, f"到位修正路径未通过：{exc}")
                 return
             motion.update(origin=actual, cursor=0., command=None, final_after=None, still_sample=None,
-                          correction_errors=residual, corrections=motion["corrections"] + 1)
+                          drive_target=drive, corrections=motion["corrections"] + 1,
+                          trims=motion["trims"] + bool(motion["corrections"]))
             self.report_arrival(motion, actual, "correcting", settled=settled)
             self.log("text", f"按实测位置调整剩余轨迹，第 {motion['corrections']} 次到位修正")
 
@@ -73,17 +98,18 @@ def install_bridge_motion(server):
                 return
 
             goal, start = motion["target"], motion["origin"]
-            if motion["command"] is None and actual == list(goal):
+            if not motion["corrections"] and motion["command"] is None and actual == list(goal):
                 self.finish_leg(link, now, actual)
                 return
             if not self.prepare_bridge(link, now):
                 return
 
             motion["sampled_feedback"] = self.last_feedback
-            deltas = [b - a for a, b in zip(start, goal)]
+            drive = motion["drive_target"]
+            deltas = [b - a for a, b in zip(start, drive)]
             span = max(map(abs, deltas))
             preferred_speed = motion["preferred_speed"] or (125 if motion["xyz"] else 165)
-            speed = CORRECTION_SPEED if motion["corrections"] else max(75, min(210, round(preferred_speed)))
+            speed = TRIM_SPEED if motion["trims"] else CORRECTION_SPEED if motion["corrections"] else max(75, min(210, round(preferred_speed)))
             if motion["phase_started"] is None:
                 motion["phase_started"] = now
                 motion["phase_deadline"] = now + max(4.5, 3 + 2.8 * span / speed)
@@ -152,7 +178,7 @@ def install_bridge_motion(server):
             self.transmit(link, server.bridge_move(command))
             motion.update(command=command, cursor=cursor, sent_at=now, still_sample=None)
             self.report_arrival(motion, actual, "correcting" if motion["corrections"] else "tracking")
-            if command == list(goal):
+            if command == drive:
                 remaining = max(abs(a - b) for a, b in zip(actual, command))
                 motion["final_after"] = now + max(.25, remaining / speed)
             self.in_flight_until = now + .25
@@ -205,10 +231,28 @@ def install_bridge_motion(server):
             self.in_flight_until = now
             self.moving.clear()
             self.report_arrival(motion, actual, "arrived", settled=True)
+            if motion["drive_target"] != list(goal):
+                self.fastrua_hold = {**motion, "hold_drift_at": None}
             details = f"实测编码器 {actual}，目标 {goal}"
             if motion["xyz"] is not None:
                 distance = math.dist(server.kinematics.tcp(actual), motion["xyz"])
                 details = f"末端距目标 {distance:.1f} mm，{details}"
             self.message(f"{motion['label']}已停稳且到位，{details}")
+
+        def tick(self, link, now):
+            super().tick(link, now)
+            hold = getattr(self, "fastrua_hold", None)
+            if hold is None or self.motion or self.policy_stream or self.task:
+                return
+            if not self.feedback_ok(now):
+                return
+            actual = self.positions()
+            drift = any(abs(actual[i] - hold["target"][i]) > hold["tolerance_ticks"] for i in hold["active_axes"])
+            if not drift:
+                hold["hold_drift_at"] = None
+            elif hold["hold_drift_at"] is None:
+                hold["hold_drift_at"] = self.last_feedback
+            elif self.last_feedback - hold["hold_drift_at"] >= STATIONARY_SECONDS:
+                self.stop(now, True, "关节保持偏离到位范围，已停止")
 
     server.Controller = CalibratedController
