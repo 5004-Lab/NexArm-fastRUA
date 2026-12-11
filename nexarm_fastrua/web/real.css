@@ -3,27 +3,23 @@
 .real-page #history { min-width: 138px; max-width: min(100%, 230px); }
 .real-page .task-actions { display: grid; align-content: end; gap: 3px; }
 .real-page #run-status { font-size: 12px; color: var(--muted); }
+.real-page .workspace { --viewer-width: min(60%, max(455px, calc((100dvh - 250px) * 4 / 3))); }
 .wall-button[aria-pressed="true"] { border-color: #738fa6; background: #e8f1f8; color: var(--blue-dark); }
-.camera-wall { display: grid; grid-template: repeat(2, minmax(0, 1fr)) / repeat(2, minmax(0, 1fr)); gap: 1px; height: var(--stage-size); background: #435467; }
-.wall-view { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; margin: 0; background: var(--well); }
-.wall-caption { display: flex; justify-content: space-between; align-items: center; gap: 4px 8px; min-height: 29px; padding: 4px 7px; background: #203447; color: #e7eef5; font-size: 13px; }
+.camera-wall { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: #435467; }
+.wall-view { min-width: 0; margin: 0; background: var(--well); }
+.wall-caption { display: flex; justify-content: space-between; align-items: center; gap: 4px 8px; min-height: 27px; padding: 3px 7px; background: #203447; color: #e7eef5; font-size: 13px; }
 .wall-caption span { font-size: 12px; color: #baccd9; overflow-wrap: anywhere; text-align: right; }
-.wall-frame { position: relative; min-height: 0; }
+.wall-frame { position: relative; aspect-ratio: 4 / 3; }
 .wall-frame img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .analysis-tile.focused .wall-caption { background: #205579; }
-.real-page .code-hud { top: 80px; }
-@media (min-width: 781px) {
-  .real-page.wall-mode .workspace { grid-template-columns: minmax(0, 1fr) clamp(285px, 24%, 540px); }
-  .real-page.wall-mode .run-page { --stage-size: clamp(470px, calc(100dvh - 255px), 1150px); }
+.real-page.wall-mode .workspace { --viewer-width: min(66%, max(540px, calc((100dvh - 190px) * 4 / 3))); }
+@media (max-width: 920px) {
+  .real-page.wall-mode .run-page { padding-inline: 2px; }
 }
-@media (max-width: 780px) {
-  .real-page .camera-wall { height: auto; grid-auto-rows: auto; grid-template-rows: auto; }
-  .real-page .wall-frame { aspect-ratio: 4 / 3; }
-}
-@media (max-width: 560px) {
+@media (max-width: 540px) {
   .real-page .task-input { flex-basis: 100%; }
   .real-page .task-actions { flex: 1 1 100%; }
   .real-page .wall-caption { flex-wrap: wrap; font-size: 12px; }
   .real-page .wall-caption span { text-align: start; }
-  .real-page.wall-mode .camera-wall { grid-template-columns: minmax(0, 1fr); }
+  .camera-wall { grid-template-columns: minmax(0, 1fr); }
 }
