@@ -22,7 +22,7 @@ from nexarm_fastrua.console import (Console, MotionRefused, SettledShortfall, Tr
                                    joint_motion_timeout, motion_failure_matches)
 from nexarm_fastrua.cameras import Cameras
 from nexarm_fastrua.grasp_geometry import block_grasp, container_opening
-from nexarm_fastrua.native_kinematics import inverse,forward
+from nexarm_fastrua.native_kinematics import inverse,forward,forward_positions
 from nexarm_fastrua.remote_kernel import RemoteKernel
 from nexarm_fastrua.real_trace import emit,picture as trace_picture
 
@@ -252,27 +252,29 @@ class Hover:
         """Enforce collisions and table clearance. Return bend for route ranking."""
         robot=self.robot
         robot.vendor_model.check_path(start,target,robot.vendor_model.joint_limits(start))
-        bend=0.
-        if origin is not None:
-            direction=goal-origin
-            distance_squared=max(float(direction@direction),1e-12)
-        floor=robot.config['table_z_m']+robot.config.get('minimum_tcp_clearance_m',.01)
-        for tcp in self.segment_tcp(start,target):
-            if tcp[2]<floor:
-                raise ValueError('关节插补会低于桌面净空')
-            if origin is not None:
-                progress=np.clip((tcp-origin)@direction/distance_squared,0,1)
-                bend=max(bend,float(np.linalg.norm(tcp-origin-progress*direction)))
-        return bend
+        return self.segment_bend(start,target,origin,goal)
 
-    def segment_tcp(self,start,target):
+    def segment_bend(self,start,target,origin,goal):
+        points=self.segment_positions(start,target)
+        floor=self.robot.config['table_z_m']+self.robot.config.get('minimum_tcp_clearance_m',.01)
+        if np.any(points[:,2]<floor):
+            raise ValueError('关节插补会低于桌面净空')
+        if origin is None:
+            return 0.
+        direction=goal-origin
+        delta=points-origin
+        progress=np.clip((delta@direction)/max(float(direction@direction),1e-12),0,1)
+        return float(np.linalg.norm(delta-progress[:,None]*direction,axis=1).max())
+
+    def segment_positions(self,start,target):
         native=self.robot.native
         delta=target-start
         intervals=max(2,int(np.ceil(np.max(np.abs(delta))/8)))
-        for fraction in np.linspace(0,1,intervals+1):
-            pulses=start+delta*fraction
-            angles=(pulses*native.slope+native.intercept)/10
-            yield forward(angles,native.parameters)[:3,3]
+        pulses=start+delta*np.linspace(0,1,intervals+1)[:,None]
+        return forward_positions((pulses*native.slope+native.intercept)/10,native.parameters)
+
+    def segment_tcp(self,start,target):
+        return iter(self.segment_positions(start,target))
 
     def plan_motion(self,state,origin,goal,terminal_pitch):
         robot=self.robot
@@ -282,7 +284,8 @@ class Hover:
         direct=None
         try:
             target=self.pulse_goal(state,goal,end_pitch)
-            bend=self.check_joint_segment(start,target,origin,goal)
+            # pulse_goal already ran the vendor collision check for this chord.
+            bend=self.segment_bend(start,target,origin,goal)
             direct=[(goal,target)]
             if bend<=.008:
                 return direct
@@ -312,15 +315,14 @@ class Hover:
         best={0:(0.,[])}
         for end in range(1,count+1):
             point,target=samples[end]
+            candidates=[]
             for begin in range(end):
                 if begin not in best:
                     continue
                 cost,route=best[begin]
-                if end in best and cost+1>=best[end][0]:
-                    continue
                 origin,start=samples[begin]
                 try:
-                    bend=self.check_joint_segment(start,target,origin,point)
+                    bend=self.segment_bend(start,target,origin,point)
                 except ValueError:
                     continue
                 previous=samples[0][1] if len(route)<2 else route[-2][1]
@@ -329,8 +331,16 @@ class Hover:
                     a,b=(start-previous)[:5],(target-start)[:5]
                     reverse=float(np.minimum(abs(a),abs(b))[a*b<0].sum())
                 score=cost+1+(bend/.008)**2+reverse/16
-                if end not in best or score<best[end][0]:
-                    best[end]=(score,route+[(point,target)])
+                candidates.append((score,begin))
+            # Score first. Only the lowest-cost collision-free predecessor
+            # can win. Every link in every retained route is checked.
+            for score,begin in sorted(candidates):
+                try:
+                    self.check_joint_segment(samples[begin][1],target)
+                except ValueError:
+                    continue
+                best[end]=(score,best[begin][1]+[(point,target)])
+                break
         if count not in best:
             raise MotionRefused('无法在当前姿态规划可执行的移动轨迹')
         return best[count][1]

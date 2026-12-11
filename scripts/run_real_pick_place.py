@@ -421,6 +421,7 @@ class PickPlace(Hover):
         self.motion_stage=None
         self.refine_at_hover=False
         self.hover_preview=None
+        self.place_preview=None
         # Lift the same grasp point vertically. The part's lowest point
         # initially rests at the table, so the rise is clearance plus
         # the permitted Cartesian tracking error.
@@ -441,10 +442,8 @@ class PickPlace(Hover):
         self.resume_place_goal=None
         self.release_only=False
         self.observe_only=False
-        self.release_before=None
         self.release_deferred=False
         self.last_grip=None
-        self.release_time=None
         self.block='green block'
         self.destination='green container'
         self.memory=None
@@ -494,7 +493,6 @@ class PickPlace(Hover):
         samples=[(origin,start)]
         count=max(2,int(np.ceil(np.linalg.norm(goal-origin)/.025)))
         for point in np.linspace(origin,goal,count+1)[1:]:
-            previous,source=samples[-1]
             wrist_pitch=float(self.robot.native.angles(state)[1:4].sum())
             pitches=sorted(self.fixed_elbow_pitches(state,point),key=lambda pitch:abs(pitch-wrist_pitch))
             for pitch in pitches:
@@ -502,7 +500,6 @@ class PickPlace(Hover):
                     target=self.pulse_goal(state,point,pitch)
                     if target[2]!=elbow:
                         continue
-                    self.check_joint_segment(source,target,previous,point)
                 except (MotionRefused,ValueError):
                     continue
                 samples.append((point,target))
@@ -680,7 +677,7 @@ class PickPlace(Hover):
                 lift=self.carry_path(at_clear,self.lift)
                 if self.cached_container is not None and self.container_rim_z is not None:
                     raised=self.planned_state(at_clear,lift)
-                    self.reachable_release(raised,self.cached_container,self.grasp)
+                    self.reachable_release(raised,self.cached_container,self.grasp,preview=True)
             except (ValueError,RuntimeError) as exc:
                 failures.append(f'{pitch:.1f}° · {exc}')
                 continue
@@ -769,17 +766,36 @@ class PickPlace(Hover):
                 return self.motion_result(state,float(np.linalg.norm(self.goal-actual)*1000))
         return None
 
+    def recheck_preview(self,state,route,validate_segment=None):
+        """Join a one-use plan from live feedback, holding the live roll and jaws."""
+        current=np.asarray(state['feedback'])[:,0]
+        checked=[]
+        for point,planned in route:
+            target=planned.copy()
+            target[4:]=current[4:]
+            try:
+                self.check_joint_segment(current,target)
+                if validate_segment:
+                    validate_segment(current,target)
+            except ValueError:
+                return None
+            checked.append((point,target))
+            current=target
+        return checked
+
     def movement_plan(self,state,origin):
         if not self.closed and self.motion_stage=='hover':
-            measured=np.asarray(state['feedback'])[:,0]
             preview=self.hover_preview
             self.hover_preview=None
-            if preview is not None and np.array_equal(measured,preview[0]):
-                _,route,pitch=preview
-            else:
+            route=None
+            if preview is not None and self.action_count==1:
+                candidate,pitch=preview
+                route=self.recheck_preview(state,candidate)
+            reused=bool(route)
+            if not reused:
                 route,pitch=self.approach_plan(state,origin)
             emit(phase='path_checked',note='接近路径已选择，发出指令前按当前反馈复查。',
-                 goal=self.hover.tolist(),pitch_deg=pitch,segments=len(route))
+                 goal=self.hover.tolist(),pitch_deg=pitch,segments=len(route),preview_reused=reused)
             return route,None
         if self.motion_stage=='grasp' and not self.closed:
             route,_=self.grasp_and_separate(state)
@@ -789,10 +805,17 @@ class PickPlace(Hover):
         if self.motion_stage in ('clear','lift','place') and self.closed:
             pitches=self.PICK_PITCHES if self.motion_stage=='clear' else None
             validate_segment=self.rim_validator(self.gripped_at)
-            route=self.carry_path(state,self.goal,pitches,validate_segment=validate_segment)
+            preview=self.place_preview
+            self.place_preview=None
+            route=None
+            if self.motion_stage=='place' and preview and np.array_equal(self.goal,preview[-1][0]):
+                route=self.recheck_preview(state,preview,validate_segment)
+            reused=bool(route)
+            if not reused:
+                route=self.carry_path(state,self.goal,pitches,validate_segment=validate_segment)
             elbow=[int(target[2]) for _,target in route]
             emit(phase='carry_planned',note='按实测姿态选择通过路径检查的搬运路线。',
-                 goal=self.goal.tolist(),j3_pulses=elbow,segments=len(route))
+                 goal=self.goal.tolist(),j3_pulses=elbow,segments=len(route),preview_reused=reused)
             return route,validate_segment
         return super().movement_plan(state,origin)
 
@@ -803,8 +826,9 @@ class PickPlace(Hover):
             state=self.robot.state()
             self.robot.check_joint_readiness(state)
             self.lift[2]=max(self.lift[2],self.container_rim_z+.14)
+        emit(phase='planning_route',note='预先检查接近、下探、离桌、抬升和放置路线。')
         route,pitch=self.approach_plan(state,np.asarray(state['tcp'])/1000)
-        self.hover_preview=(np.asarray(state['feedback'])[:,0],route,pitch)
+        self.hover_preview=(route,pitch)
         emit(phase='path_checked',note='已预检悬停、下探、离桌、抬升和容器上方放置。',
              goal=self.hover.tolist(),grasp_xyz=self.grasp.tolist(),pitch_deg=pitch,segments=len(route))
 
@@ -902,7 +926,8 @@ class PickPlace(Hover):
             self.record_container_reference(current,'容器开口复核')
         return match
 
-    def reachable_release(self,state,center,grasp=None):
+    def reachable_release(self,state,center,grasp=None,*,preview=False):
+        self.place_preview=None
         grasp=self.gripped_at if grasp is None else grasp
         if grasp is None:
             grasp=self.grasp
@@ -930,10 +955,15 @@ class PickPlace(Hover):
                     route=self.carry_path(state,target,validate_segment=validate_segment)
                 except (RuntimeError,ValueError):
                     continue
+                # Before grasping we need a feasible exit, not the final
+                # optimum for a payload pose that has not yet been measured.
+                if preview:
+                    return target
                 elbow_travel=abs(int(route[-1][1][2])-state['feedback'][2][0])
-                feasible.append((elbow_travel,self.route_cost(state,route),target))
+                feasible.append((elbow_travel,self.route_cost(state,route),target,route))
             if feasible:
-                return min(feasible,key=lambda item:item[:2])[2]
+                _,_,target,self.place_preview=min(feasible,key=lambda item:item[:2])
+                return target
         raise MotionRefused('容器开口内未找到满足净空和关节行程的放置位置')
 
     def release_status(self,state):
@@ -1033,6 +1063,7 @@ class PickPlace(Hover):
             if not self.closed or self.gripped_at is None:
                 raise ScenePoseError('当前视角未确认容器开口')
             evidence=self.observe_container_with_load()
+        emit(phase='planning_route',note='根据实测容器开口选择搬运路线。')
         self.place=self.reachable_release(self.robot.state(),self.cached_container)
         emit(phase='container_measured',place_xyz=self.place.tolist(),opening_xy=self.container_opening,
              rim_z=self.container_rim_z,destination=self.destination,**evidence)
@@ -1100,7 +1131,7 @@ class PickPlace(Hover):
         reached=self.robot.move_jaw(state,goal,closing=closing,accept_settled=True)
         actual=reached['feedback'][5][0]
         elapsed=round(time.monotonic()-started,2)
-        note='接触停稳，保持开度，等待视觉确认夹持。' if reached.get('jaw_contact') else '夹爪已停稳，待相机确认物体状态。'
+        note='接触停稳，保持开度。' if reached.get('jaw_contact') else '夹爪开合动作已停稳。'
         emit(phase='gripper_receipt',note=note,goal_pulse=goal,actual_pulse=actual,
              residual_counts=actual-goal,elapsed_s=elapsed)
         return reached
@@ -1154,15 +1185,10 @@ class PickPlace(Hover):
             self.robot.check_joint_readiness(state)
             if not (self.place_settled or self.place_completed or self.release_only):
                 return self.defer_release(state,'placement_required')
-            before=self.cameras.capture('external',refresh=True).rgb.copy()
-            trace_picture(before,'松爪前 · 外部相机',camera='external')
-            state=self.robot.state()
-            self.robot.check_joint_readiness(state)
             if not self.release_only:
                 status=self.release_status(state)
                 if not status['release_ready']:
                     return self.defer_release(state,status['reason'])
-            self.release_before=before
             self.release_deferred=False
         goal=self.CLOSE_PULSE if close else self.OPEN_PULSE
         self.action_count+=1
@@ -1173,91 +1199,12 @@ class PickPlace(Hover):
             self.gripped_at=np.array(reached['tcp'])/1000
             if self.memory is not None:
                 self.memory.mark(self.block,'grasp_attempted')
-        else:
-            self.release_time=time.monotonic()
-            if self.memory is not None:
-                self.memory.mark(self.block,'released',destination=self.destination)
+        elif self.memory is not None:
+            self.memory.mark(self.block,'released',destination=self.destination)
         self.last_grip={'opening':opening,'goal_pulse':goal,'actual_pulse':pulse,
                         'contact_candidate':close and reached.get('jaw_contact',False),
-                        'holding':None,'requires_visual_verification':True}
+                        'holding':None,'requires_visual_verification':close}
         return self.last_grip
-
-    def released_frame(self,camera):
-        frame=self.cameras.cache.get(camera)
-        if frame is None or frame.stamp<self.release_time:
-            frame=self.cameras.capture(camera,not_before=self.release_time)
-        return frame
-
-    def verify_wrist_placement(self,sam):
-        """Use native depth in the measured opening, including when the arm hides the bin."""
-        if self.container_opening is None or self.container_rim_z is None:
-            return None
-        frame=self.released_frame('head')
-        _,transform=self.cameras.calibration(frame=frame)
-        k=frame.metadata['intrinsics']
-        outline=np.asarray(self.container_opening,np.float32)
-        targets=segment_target(sam,frame.rgb,self.block)
-        if not targets:
-            return None
-        bins=sam.segment(frame.rgb,text=self.destination,min_score=.6)
-        footprint=container_footprint(bins)
-        if footprint is None:
-            return None
-        for part in targets:
-            if any(matching_masks(part.mask,container.mask) for container in bins):
-                continue
-            pixels=max(1,int(part.mask.sum()))
-            overlap=float((part.mask&footprint).sum())/pixels
-            if overlap<.9:
-                continue
-            inner=cv2.erode(part.mask.astype(np.uint8),np.ones((5,5),np.uint8)).astype(bool)
-            y,x=np.where(inner&np.isfinite(frame.depth)&(frame.depth>0))
-            if len(x)<30:
-                continue
-            z=frame.depth[y,x]
-            points=np.c_[(x-k['ppx'])*z/k['fx'],(y-k['ppy'])*z/k['fy'],z]
-            center=np.median(points@transform[:3,:3].T+transform[:3,3],axis=0)
-            if (self.robot.config['table_z_m']<=center[2]<self.container_rim_z
-                    and cv2.pointPolygonTest(outline,tuple(center[:2]),False)>0):
-                trace_picture(frame.rgb,'放置验收 · D405',masks=[part])
-                return {'status':'success','summary':'松爪后腕部 RGB-D 确认目标位于容器开口内、盒沿下方。',
-                        'source':'wrist_rgbd','object_xyz':center.tolist(),'container_overlap':overlap}
-        return None
-
-    def verify_placement(self):
-        if self.release_before is None:
-            return None
-        before=self.release_before
-        state=self.robot.state()
-        if state['moving'] or state.get('settling') or not state['connected'] or not state['power_ok']:
-            return None
-        with Sam3Client(self.robot.config['sam3_url'],timeout_s=10) as sam:
-            try:
-                verified=self.verify_wrist_placement(sam)
-            except (RuntimeError,ValueError,httpx.HTTPError,cv2.error) as exc:
-                emit(phase='observation',note=f'腕部视角不可用，改用外部画面。{exc}')
-            else:
-                if verified:
-                    self.release_before=None
-                    return verified
-            after=self.released_frame('external').rgb
-            initial=segment_target(sam,before,self.block)
-            placed=segment_target(sam,after,self.block)
-            containers=sam.segment(after,text=self.destination,min_score=.6)
-        footprint=container_footprint(containers)
-        if footprint is None:
-            return None
-        for candidate in placed:
-            pixels=max(1,int(candidate.mask.sum()))
-            inside=int((candidate.mask&footprint).sum())/pixels
-            unchanged=max((int((candidate.mask&old.mask).sum())/pixels for old in initial),default=0.)
-            container_alias=any(matching_masks(candidate.mask,bin_.mask) for bin_ in containers)
-            if inside>=.9 and unchanged<=.4 and not container_alias:
-                self.release_before=None
-                trace_picture(after,'放置视觉验收 · 外部相机',masks=[candidate],camera='external')
-                return {'status':'success','summary':'夹爪已张开，外部相机确认新出现的积木位于容器投影内。',
-                        'source':'gripper_command_and_fresh_sam3','container_overlap':inside}
-        return None
 
     def dispatch(self,name,args,kwargs):
         if self.observe_only and name in ('goto','gripper','home'):raise RuntimeError('Result inspection does not drive the robot')
@@ -1270,6 +1217,10 @@ class PickPlace(Hover):
         return result
 
     def _dispatch(self,name,args,kwargs):
+        if self.released and name in ('look','measure'):
+            # An old model cell may include look() after open(). Do not acquire
+            # new frames or run another segmentation for a completed action.
+            return {'released':True,'observation_skipped':True}
         if name=='things':
             return self.memory.describe() if self.memory is not None else []
         if name=='task':
@@ -1421,7 +1372,7 @@ def run_batch(args,config,batch,*,destination='green container'):
                                    'continue_place':continuing and args.continue_place,
                                    'place_goal':args.place_goal if continuing else None})
         run_pick(item,config,target,auto_home=False,destination=destination,memory=memory)
-    summary=f'已依次放入 {len(targets)} 个物体。'
+    summary=f'已按顺序完成 {len(targets)} 次松爪。'
     if reset_after:
         robot=Console(config)
         try:
@@ -1429,7 +1380,7 @@ def run_batch(args,config,batch,*,destination='green container'):
         finally:
             robot.close()
         summary+= '机械臂已执行回位轨迹并停稳。'
-    emit(phase='model_finish',verdict={'status':'success','summary':summary},released=True)
+    emit(phase='model_finish',verdict={'status':'completed','summary':summary,'visual_verified':False},released=True)
 
 
 def main():
@@ -1513,7 +1464,7 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
         lift[2]=max(.22,grasp[2]+.12,container['top_z']+.14 if container else .22)
         resume_placement=args.continue_place or (args.continue_held and args.resume_grasp is not None
                                                 and current[2]>=lift[2]-.015)
-        prompt='You are Fast-RUA operating a real NexArm. The onsite operator aligned the gripper above an upright green foam block and authorized the full pick/place. Robot tools: robot.task is a dict with grasp_xyz and lift_xyz; robot.state(); robot.goto("left",xyz); robot.gripper("left","close" or "open"); robot.look("all"); robot.measure("green container") returns a dict with place_xyz. Preserve orientation: NEVER pass pitch/yaw/roll/grip/by. First Python cell: move to grasp_xyz, close, move to lift_xyz, look all. Inspect fresh images to see if the block lifted. Then measure green container, move to its place_xyz, open, and look all. No force sensor exists. Stop and report a failure if the block was not lifted. Report actual visual evidence, not assumed success.'
+        prompt='You are Fast-RUA operating a real NexArm. The onsite operator aligned the gripper above an upright green foam block and authorized the full pick/place. Robot tools: robot.task is a dict with grasp_xyz and lift_xyz; robot.state(); robot.goto("left",xyz); robot.gripper("left","close" or "open"); robot.look("all"); robot.measure("green container") returns a dict with place_xyz. Preserve orientation: NEVER pass pitch/yaw/roll/grip/by. First Python cell: move to grasp_xyz, close, move to lift_xyz, look all. Inspect fresh images to see if the block lifted. Then measure green container, move to its place_xyz and open. End the cell after opening. No force sensor exists. Stop and report a failure if the block was not lifted. Report actual visual evidence, not assumed success.'
         prompt+='\nUse this exact first-cell API pattern, with only two positional arguments to goto:\nt=robot.task\nprint(robot.goto("left",t["grasp_xyz"]))\nprint(robot.gripper("left","close"))\nprint(robot.goto("left",t["lift_xyz"]))\nrobot.look("all")\n'
         prompt+='\nBefore lift_xyz, go to clear_xyz to lift straight clear of the table. The backend then gradually changes native wrist pitch for a reachable lift; do not provide your own pitch/yaw/roll.\n'
         if args.continue_held:
@@ -1521,19 +1472,19 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
                     'Do not grasp or close again. First cell exactly: t=robot.task; print(robot.goto("left",t["clear_xyz"])); '
                     'print(robot.goto("left",t["lift_xyz"])); robot.look("all"). Once the held object is visible, '
                     'measure the green container, move to the returned place_xyz, and visually inspect before opening. '
-                    'After release use fresh images to finish.')
+                    'End the cell immediately after opening.')
         if resume_placement:
             prompt=(f'You are Fast-RUA continuing a real NexArm placement. The {block} is already grasped and lifted. '
                     'Move only to the measured container waypoint. Call this first Python cell:\n'
                     'p = robot.measure("green container")\nprint(p)\n'
                     'r = robot.goto("left", p["place_xyz"])\nprint(r)\n'
                     'if r.get("release_ready"):\n    print(robot.gripper("left","open"))\n'
-                    'robot.look("all")\nThe backend checks the path to the opening. A successful placement waypoint allows the gripper to open. '
+                    'The backend checks the path to the opening. A successful placement waypoint allows the gripper to open. '
                     'goto accepts exactly two positional arguments. Never return to the grasp, clear or lift waypoint.')
         if args.continue_release:
-            prompt='You are Fast-RUA finishing a real NexArm pick/place. Grasp, lift and transfer already executed. Inspect BOTH attached CURRENT camera images. Determine whether the green block held by the gripper is above the green container opening. If it is above the opening, execute exactly: print(robot.gripper("left","open")); robot.look("all"). Inspect fresh images afterward and report whether the block is in the container. Do not move the arm or close again. If the placement is visibly unsafe, finish stuck. This is a real robot, not simulation.'
+            prompt='You are Fast-RUA finishing a real NexArm pick/place. Grasp, lift and transfer already executed. Inspect BOTH attached CURRENT camera images. Determine whether the green block held by the gripper is above the green container opening. If it is above the opening, execute exactly: print(robot.gripper("left","open")). End the cell immediately after opening. Do not move the arm or close again. If the placement is visibly unsafe, finish stuck. This is a real robot, not simulation.'
         if args.automatic and not args.continue_held:
-            prompt='You are Fast-RUA controlling a REAL NexArm with wrist D405, external RGB, and SAM3. Complete the one approved task: pick the upright green foam block outside the green container and place it inside. robot.task is a dictionary with measured hover_xyz, grasp_xyz, clear_xyz, lift_xyz. All xyz are metres in NexArm base. Use ONLY robot.goto("left",xyz), robot.gripper("left","open" or "close"), robot.look("all"), robot.measure("green container"). goto has TWO positional arguments; NEVER pass pitch/yaw/roll/grip/by or a third positional argument. The NexArm backend handles native wrist pitch for the lift. First Python cell exactly:\nt=robot.task\nprint(robot.goto("left",t["hover_xyz"]))\nprint(robot.goto("left",t["grasp_xyz"]))\nprint(robot.gripper("left","close"))\nprint(robot.goto("left",t["clear_xyz"]))\nprint(robot.goto("left",t["lift_xyz"]))\nrobot.look("all")\nInspect fresh images for successful lifting. If held, next measure green container (returns dict with place_xyz), move there, and look all. Inspect above the opening before opening the gripper in the next cell. Then look all and inspect the actual result. Never assume success from motion alone. No confirmation questions; valid tool calls execute immediately.'
+            prompt='You are Fast-RUA controlling a REAL NexArm with wrist D405, external RGB, and SAM3. Complete the one approved task: pick the upright green foam block outside the green container and place it inside. robot.task is a dictionary with measured hover_xyz, grasp_xyz, clear_xyz, lift_xyz. All xyz are metres in NexArm base. Use ONLY robot.goto("left",xyz), robot.gripper("left","open" or "close"), robot.look("all"), robot.measure("green container"). goto has TWO positional arguments; NEVER pass pitch/yaw/roll/grip/by or a third positional argument. The NexArm backend handles native wrist pitch for the lift. First Python cell exactly:\nt=robot.task\nprint(robot.goto("left",t["hover_xyz"]))\nprint(robot.goto("left",t["grasp_xyz"]))\nprint(robot.gripper("left","close"))\nprint(robot.goto("left",t["clear_xyz"]))\nprint(robot.goto("left",t["lift_xyz"]))\nrobot.look("all")\nInspect fresh images for successful lifting. If held, next measure green container (returns dict with place_xyz), move there, and look all. Inspect above the opening before opening the gripper in the next cell. End the cell immediately after opening. No confirmation questions; valid tool calls execute immediately.'
         if args.task and not (observe_only or args.continue_held):
             prompt=(
                 f'You are Fast-RUA controlling a real NexArm. Follow robot.task["instruction"]. '
@@ -1550,8 +1501,8 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
                 f'Inspect fresh images to check that the {block} lifted. If held, use '
                 'this second cell:\np=robot.measure("green container")\nprint(p)\n'
                 'r=robot.goto("left",p["place_xyz"])\nprint(r)\nif r.get("release_ready"):\n'
-                '    print(robot.gripper("left","open"))\nrobot.look("all")\n'
-                f'Use robot.measure("{block}") for external SAM3 evidence if needed. '
+                '    print(robot.gripper("left","open"))\n'
+                'End the cell immediately after opening. The host advances to the next target. '
                 'Report the actual outcome via finish(status="success" or "failed" or "stuck",summary="..."). '
                 'For instructions outside this skill, finish stuck without issuing movement.'
             )
@@ -1565,7 +1516,7 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
         if args.verify_only:
             prompt='You are Fast-RUA inspecting the actual result of a completed physical NexArm pick/place. The gripper already opened above the green container. Inspect BOTH current real images: determine whether the transferred green block is visible inside the green container and the gripper is empty. Do NOT move anything. Tools allowed: robot.look("all"), robot.measure("green block") returns external RGB pixel detections, robot.state(). Then call finish(status="success" or "failed" or "stuck", summary="what the real images show"). Never call goto or gripper during inspection. Do not assume success merely because commands completed.'
         if not observe_only and not args.continue_release:
-            prompt+='\nGoto receipts report the measured stopped pose and the residual for reference. Continue after stage_complete is true. Verify grasp and release in the live images.'
+            prompt+='\nGoto receipts report the measured stopped pose and the residual for reference. Continue after stage_complete is true. Inspect the lifted object before transfer. No further calls after release.'
         if not (observe_only or args.continue_held or args.resume_grasp):
             prompt+='\nInspect the initial views before the first pick. If an object is already held, keep it held and report stuck without moving. Jaw aperture alone does not indicate a held object.'
         prompt+='\nrobot.things() and robot.task["scene_memory"] list previous observations across tasks. Treat these as last known positions; the backend will use them to recover views and measure again before grasping.'
@@ -1609,11 +1560,9 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
 
         def finish(verdict):
             if args.automatic and not host.observe_only:
-                if verdict.get('status')!='success' or not host.released:
+                if not host.released:
                     emit(phase='model_finish',verdict=verdict,released=host.released)
                     raise MotionRefused(verdict.get('summary') or '未确认完成抓放')
-                emit(phase='placement_verified',note=verdict.get('summary','积木已放置'),released=True)
-                memory.mark(block,'placed',destination=destination)
                 if reset_after:
                     return_to_initial(robot,when='after_pick')
             emit(phase='model_finish',verdict=verdict,released=host.released)
@@ -1629,9 +1578,7 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
                 emit(phase='model_request',turn=turn)
                 for number in conversation.trim():
                     conversation.pictures.pop(number,None)
-                # After a real release only a visual verdict is outstanding.
-                available=[t for t in REAL_TOOLS if t['function']['name']=='finish'] if host.released else REAL_TOOLS
-                response=api.post(config['model_url']+'/v1/chat/completions',json={'model':config['model'],'messages':conversation.wire(),'tools':available,'max_tokens':512,'temperature':0}).raise_for_status().json()
+                response=api.post(config['model_url']+'/v1/chat/completions',json={'model':config['model'],'messages':conversation.wire(),'tools':REAL_TOOLS,'max_tokens':512,'temperature':0}).raise_for_status().json()
                 message=response['choices'][0]['message'];calls=message.get('tool_calls') or []
                 emit(phase='model_decision',turn=turn,message=message,timing=response.get('timing'));conversation.assistant(message.get('content') or '',calls)
                 for call in calls:
@@ -1640,29 +1587,13 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
                         if a.get('status')=='success' and not host.observe_only and not host.released:
                             a={**a,'status':'failed','summary':'未收到容器上方松爪的到位回执。'}
                         return finish(a)
-                    if host.released:
-                        conversation.tool(call['id'],'Already released. Report the visual outcome using finish.')
-                        continue
                     before_actions=host.action_count
                     cell=kernel.run(a['code']);emit(phase='python_result',output=cell.output,error=cell.error);conversation.tool(call['id'],cell.output+('\nERROR: '+cell.error if cell.error else ''))
                     if host.released:
-                        try:
-                            verified=host.verify_placement()
-                        except (RuntimeError,ValueError,httpx.HTTPError) as exc:
-                            emit(phase='observation',note=f'松爪后的视觉验收暂未完成：{exc}')
-                        else:
-                            if verified:
-                                return finish(verified)
-                        host.attached.clear()
-                        for camera in ('head','external'):
-                            try:
-                                frame=host.released_frame(camera)
-                                host.attached.append(conversation.picture(frame.rgb,'After opening: '+camera,kind='look'))
-                            except (RuntimeError,ValueError,httpx.HTTPError) as exc:
-                                emit(phase='observation',note=f'{camera} 松爪后画面不可用。{exc}')
-                        if not host.attached:
-                            return finish({'status':'stuck','summary':'松爪后两路图像均不可用，放置结果未核实。'})
-                        continue
+                        # End this item immediately, including any later calls in
+                        # the same model response. The next item gets a new host.
+                        return finish({'status':'completed','source':'release_receipt','visual_verified':False,
+                                       'summary':f'{PICK_LABELS.get(block,block)}已松爪。'})
                     if cell.error:
                         if host.action_count>before_actions:raise RuntimeError(cell.error)
                         conversation.user('This cell performed no physical action. Correct the failed read or call '
@@ -1673,15 +1604,13 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
                     next_step='Fresh physical execution images. Check the actual outcome.' if host.attached else ''
                     if host.closed and not host.release_only:
                         if host.place_completed:
-                            next_step+=' Live pose confirms release_ready at the measured opening. If the view agrees, use print(robot.gripper("left","open")); robot.look("all").'
+                            next_step+=' Live pose confirms release_ready at the measured opening. If the view agrees, end the cell with print(robot.gripper("left","open")).'
                         elif host.motion_stage=='place' or host.release_deferred:
                             next_step+=(' The jaws stayed closed. Do not pick again. Use:\n'
                                         f'p=robot.measure({destination!r})\n'
                                         'r=robot.goto("left",p["place_xyz"])\nprint(r)\n'
                                         'if r.get("release_ready"):\n    print(robot.gripper("left","open"))\n'
-                                        'robot.look("all")')
-                    elif host.released:
-                        next_step+=f' The gripper already opened. Inspect both views for the {block} in the {destination}. The wrist view may see inside when the external view is obstructed. Call finish with the observed result. Do not repeat measurements.'
+                                        'else:\n    robot.look("all")')
                     elif host.release_deferred:
                         next_step+=' No release was sent. Inspect robot.task and the live images before picking.'
                     conversation.user(next_step,host.attached[:])
