@@ -29,7 +29,7 @@ def vector(value, length=3):
 
 
 class Console:
-    def __init__(self, config, *, allow_motion=False, client=None):
+    def __init__(self, config, *, allow_motion=False, client=None, receipt_source=None):
         self.config = config
         self.url = config["console_url"].rstrip("/")
         parts = urlsplit(self.url)
@@ -61,7 +61,7 @@ class Console:
                     _,self.overlay_signature=apply_calibration(self.vendor_model,self.native,config.get("table_z_m"))
         self.receipts = None
         self.motion_receipt = None
-        self.receipt_source = os.environ.get("NEXARM_MOTION_RECEIPTS")
+        self.receipt_source = receipt_source or os.environ.get("NEXARM_MOTION_RECEIPTS")
         if self.receipt_source and self.vendor_model is not None:
             from .motion_receipts import Geometry, Receipts
             try:

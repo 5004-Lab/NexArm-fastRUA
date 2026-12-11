@@ -9,6 +9,7 @@ const motionNames = {'move-target': '坐标运动', 'move-joints': '关节运动
   jog: '单轴运动', run: '在线动作组', 'board-run': '板载动作组'};
 const receiptStates = {pending: '等待运动回执', settled: '已停稳', refused: '请求被拒绝',
   interrupted: '运动中断', unknown: '终点未确认'};
+const receiptSources = {console: '机械臂控制台', fastrua: 'Fast-RUA 真机', calibration: '相机标定'};
 
 export const tcpTelemetry = `<section class="tcp-telemetry" aria-label="实时末端坐标与指令">
   <div class="tcp-heading"><h3>实时坐标与指令</h3><span>基座坐标 · mm</span></div>
@@ -36,7 +37,7 @@ function showReceipts(records, list) {
     title.textContent = `${motionNames[record.action]} · ${receiptStates[record.status]} · ${stamp(record.submitted_at)}`;
     const detail = document.createElement('dl');
     const fields = [
-      ['来源', record.source === 'fastrua' ? 'Fast-RUA 真机' : '机械臂控制台'],
+      ['来源', receiptSources[record.source] ?? record.source],
       ['提交 / 结束', `${stamp(record.submitted_at)} / ${stamp(record.finished_at)}`],
       ['目标 XYZ (mm)', vector(record.target_mm ?? record.request?.xyz)],
       ['最终实测 XYZ (mm)', vector(record.actual_mm)],

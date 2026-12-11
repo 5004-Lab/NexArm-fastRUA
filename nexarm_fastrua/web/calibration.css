@@ -73,3 +73,4 @@
   .table-wrap :is(th, td) { padding-inline: 5px; }
   .metrics li { gap: 4px; }
 }
+.cal-tool-pose { display: flex; flex-wrap: wrap; gap: 5px 14px; padding: 5px 9px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }

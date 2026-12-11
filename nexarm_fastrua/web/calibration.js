@@ -173,7 +173,10 @@ function render() {
   const status = $('robot-status');
   status.textContent = !robot.connected ? '六轴反馈未连接' : !robot.power_ok ? '供电未就绪' : robot.moving ? '机械臂运动中' : robot.operator_busy || data.real_active ? '机械臂被占用' : '六轴反馈在线';
   status.dataset.state = ready ? 'good' : 'bad';
-  $('tcp').textContent = robot.tcp ? `TCP ${robot.tcp.map((v) => Number(v).toFixed(1)).join(' / ')} mm` : 'TCP —';
+  $('tcp').textContent = robot.connected && robot.tcp ? `TCP ${robot.tcp.map((v) => Number(v).toFixed(1)).join(' / ')} mm` : 'TCP —';
+  const tool = robot.tool_pose;
+  $('tool-pose').textContent = tool?.rpy_deg ? `R / P / Y ${tool.rpy_deg.map((v) => v.toFixed(1)).join(' / ')}°` : 'R / P / Y —';
+  $('tool-offset').textContent = tool ? `工具点 ${tool.tool_frame} · ${tool.offset_mm.join(' / ')} mm` : '工具点 —';
   $('motion-hint').textContent = ready ? '点动时保持工作区清空。手动调姿完成后，待机械臂停稳再采样。' : status.textContent;
   for (const [index, row] of [...$('joints').children].entries()) {
     const angle = robot.angles?.[index];

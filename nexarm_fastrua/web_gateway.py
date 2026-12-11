@@ -24,10 +24,11 @@ CAL_PAGE='/fastrua/real/calibration/'
 
 def application(base,host,port,sim_port=18881,*,history_database=None,console_source=None,upstream_port=8765):
     token=secrets.token_urlsafe(32)
-    real=RealJobs()
+    geometry=Geometry(console_source) if console_source else None
+    real=RealJobs(geometry)
     dashboard=calibration.CalibrationDashboard(real)
     history=HistoryIndex(history_database) if history_database else None
-    receipts=Receipts(Geometry(console_source)) if console_source else None
+    receipts=Receipts(geometry) if geometry else None
     if receipts:
         receipts.serve(upstream_port)
 

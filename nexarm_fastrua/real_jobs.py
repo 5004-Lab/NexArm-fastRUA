@@ -15,7 +15,8 @@ DATA=ROOT/'.runs/real'
 
 
 class RealJobs:
-    def __init__(self):
+    def __init__(self, geometry=None):
+        self.geometry=geometry
         self.lock=threading.Lock();self.process=None;self.job=None
         self.calibration_action=None
         saved=sorted(DATA.glob('*/job.json'),key=lambda p:p.stat().st_mtime)
@@ -27,7 +28,10 @@ class RealJobs:
         connection=HTTPConnection('127.0.0.1',8765,timeout=2)
         try:
             connection.request('GET','/api/state');response=connection.getresponse();s=json.loads(response.read())
-            return {k:s.get(k) for k in ('connected','port','power_ok','voltage','moving','operator_busy','read_only','tcp','angles','feedback','result','hz')}
+            robot={k:s.get(k) for k in ('connected','port','power_ok','voltage','moving','operator_busy','read_only','tcp','angles','feedback','result','hz')}
+            if self.geometry:
+                robot['tool_pose']=self.geometry.live_pose(s)
+            return robot
         except Exception as error:return {'connected':False,'error':str(error)}
         finally:connection.close()
 

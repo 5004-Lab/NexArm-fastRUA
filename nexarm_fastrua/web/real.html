@@ -24,7 +24,7 @@
         <label>运行记录<select id="history"><option value="">当前任务</option></select></label>
         <div class="task-actions"><div class="actions"><button id="run" type="submit" class="primary" disabled>执行任务</button><button id="stop" type="button" class="stop" disabled>停止任务</button></div><span id="run-status" role="status"></span></div>
       </form>
-      <div class="statusbar"><div><span id="status-dot" class="dot"></span><span id="status">正在连接真实机械臂…</span></div><div class="stats"><span id="turn-count">轮次 —</span><span id="pose">TCP —</span><span id="elapsed">00:00</span></div></div>
+      <div class="statusbar"><div><span id="status-dot" class="dot"></span><span id="status">正在连接真实机械臂…</span></div><div class="stats"><span id="turn-count">轮次 —</span><span id="pose">TCP —</span><span id="tool-pose">R / P / Y —</span><span id="tool-offset">工具点 —</span><span id="elapsed">00:00</span></div></div>
     </section>
     <div id="error" class="error" role="alert" hidden></div>
     <section class="workspace">

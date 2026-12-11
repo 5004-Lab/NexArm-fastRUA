@@ -213,7 +213,7 @@ class CalibrationDashboard:
         joint, delta = data.get("joint"), data.get("delta_deg")
         if type(joint) is not int or not 1 <= joint <= 5 or type(delta) not in (int, float) or abs(delta) not in (1, 2, 5):
             raise ValueError("请选择 J1–J5，并使用 1°、2° 或 5° 点动。")
-        console = Console(load_config(CONFIG), allow_motion=True)
+        console = Console(load_config(CONFIG), allow_motion=True, receipt_source="calibration")
         event = {"at": time.time(), "joint": joint, "delta_deg": delta}
         try:
             state = console.state()
