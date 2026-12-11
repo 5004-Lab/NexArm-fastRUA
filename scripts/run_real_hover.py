@@ -31,6 +31,9 @@ from rua_harness.runtime.episode import TOOLS
 from rua_harness.vision.sam3_client import Sam3Client
 
 
+PICK_LABELS={'blue block':'蓝色积木','green block':'绿色积木','red cylinder':'红色圆柱','pink puck':'粉色圆块'}
+
+
 class ScenePoseError(RuntimeError):
     """The detected tabletop object cannot be localized in the calibrated workspace."""
 
@@ -75,7 +78,8 @@ def locate(console,cameras,config,*,block='green block',grasp_refinement=False):
     conflicting=[item for item in containers if any(matching_masks(item.mask,part.mask) for part in masks)]
     if conflicting:
         with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
-            parts=sam.segment(frame.rgb,text=block.replace(' block',' foam block'),min_score=.6)
+            prompt={'red cylinder':'red cylindrical block','pink puck':'pink round puck'}.get(block,block.replace(' block',' foam block'))
+            parts=sam.segment(frame.rgb,text=prompt,min_score=.6)
             bins=sam.segment(frame.rgb,text='open green square metal tin',min_score=.6)
         if parts and bins and not any(matching_masks(part.mask,bin_.mask) for part in parts for bin_ in bins):
             masks,containers=parts,bins
@@ -115,7 +119,7 @@ def locate(console,cameras,config,*,block='green block',grasp_refinement=False):
     if not objects:
         if grasp_refinement:
             raise ScenePoseError('悬停视角没有获得木块的有效原生深度。')
-        target='蓝色积木' if block=='blue block' else '绿色积木'
+        target=PICK_LABELS.get(block,block)
         if outside_masks:
             raise ScenePoseError(f'D405 识别到{target}，但目标没有足够的有效深度')
         external=cameras.capture('external',refresh=True)

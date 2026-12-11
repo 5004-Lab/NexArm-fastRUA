@@ -13,7 +13,7 @@ import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
                             RemoteKernel,ScenePoseError,container_footprint,load_config,locate,forward,emit,
-                            matching_masks)
+                            matching_masks,outside_container,PICK_LABELS)
 from nexarm_fastrua.real_trace import DIRECTORY, picture as trace_picture
 from nexarm_fastrua.console import (GRIPPER_OPEN_PULSE,GRIPPER_CLOSE_PULSE,MotionRefused,
                                    SettledShortfall,TrajectoryIncomplete)
@@ -33,22 +33,65 @@ def requested_park(task):
     ) is not None
 
 
+TARGET_PATTERNS={
+    'blue block':r'蓝色?\s*(?:泡沫)?积木|\bblue (?:foam )?block\b',
+    'green block':r'绿色?\s*(?:泡沫)?积木|\bgreen (?:foam )?block\b',
+    'red cylinder':r'红色?\s*(?:圆柱(?:体|积木)?|积木)|\bred (?:cylinder|block)\b',
+    'pink puck':r'粉色\s*(?:圆柱(?:体)?|圆块|圆盘|积木)|\bpink (?:puck|cylinder|block)\b',
+}
+
+
+def requested_targets(task):
+    hits=[(match.start(),label) for label,pattern in TARGET_PATTERNS.items()
+          if (match:=re.search(pattern,task.lower()))]
+    return [label for _,label in sorted(hits)]
+
+
+def is_pick_place(task):
+    return all(re.search(pattern,task.lower()) for pattern in (
+        r'绿色?\s*容器|\bgreen container\b',r'抓|夹|拿|\bpick\b|\bgrasp\b',r'放|投|\bplace\b|\bput\b|\bdrop\b'))
+
+
 def requested_block(task):
-    """Recognize the supported pick/place targets for motion tool access."""
+    """Recognize a single supported pick/place target."""
     if task is None:
         return 'green block'
-    task=task.lower()
-    if not re.search(r'绿色?\s*容器|\bgreen container\b', task):
+    targets=requested_targets(task)
+    return targets[0] if len(targets)==1 and is_pick_place(task) else None
+
+
+def requested_batch(task):
+    if not task or not is_pick_place(task):
         return None
-    if not re.search(r'抓|夹|拿|\bpick\b|\bgrasp\b', task):
-        return None
-    if not re.search(r'放|投|\bplace\b|\bput\b|\bdrop\b', task):
-        return None
-    blocks=[label for label,pattern in (
-        ('blue block',r'蓝色?\s*(?:泡沫)?积木|\bblue (?:foam )?block\b'),
-        ('green block',r'绿色?\s*(?:泡沫)?积木|\bgreen (?:foam )?block\b'),
-    ) if re.search(pattern,task)]
-    return blocks[0] if len(blocks)==1 else None
+    targets=requested_targets(task)
+    match=re.search(r'([一二两三四0-9]+)\s*(?:个|块)\s*(?:积木|物体|物品)',task)
+    digits={'一':1,'二':2,'两':2,'三':3,'四':4}
+    count=None if match is None else (int(match.group(1)) if match.group(1).isdigit() else digits.get(match.group(1)))
+    if len(targets)>1 or (count is not None and count>1) or re.search(r'剩余|其余|全部|所有|逐个',task):
+        return targets,count
+    return None
+
+
+def tabletop_inventory(robot,targets=None):
+    camera=Cameras(robot,robot.config).capture('external',refresh=True)
+    with Sam3Client(robot.config['sam3_url'],timeout_s=15) as sam:
+        bins=sam.segment(camera.rgb,text='green container',min_score=.6)
+        footprint=container_footprint(bins)
+        if footprint is None:
+            raise ScenePoseError('外部相机未确认绿色容器，无法核对剩余物体')
+        candidates=[]
+        for label in targets or PICK_LABELS:
+            masks=sam.segment(camera.rgb,text=label,min_score=.6)
+            outside=outside_container(masks,footprint)
+            trace_picture(camera.rgb,f'SAM3 · 容器外 · {PICK_LABELS[label]}',masks=outside,camera='external')
+            if len(outside)>1:
+                raise ScenePoseError(f'桌面有多个{PICK_LABELS[label]}，当前任务无法唯一指定')
+            if outside:
+                candidate=outside[0]
+                if any(matching_masks(candidate.mask,prior.mask) for _,prior in candidates):
+                    raise ScenePoseError('多个物体名称匹配了同一个目标，需要明确区分')
+                candidates.append((label,candidate))
+    return [label for label,_ in sorted(candidates,key=lambda item:(item[1].box[0]+item[1].box[2])/2)]
 
 
 def return_to_initial(robot,*,when,empty=False):
@@ -756,9 +799,10 @@ class PickPlace(Hover):
             if self.place_only:return {'instruction':'The green block is held high. Measure the green container, move above its opening, inspect the real view, and release.','stage':'place','holding_sensor':False}
             return {'instruction':self.instruction,'block':self.block,'hover_xyz':self.hover.tolist(),'grasp_xyz':self.requested_grasp.tolist(),'clear_xyz':self.clear.tolist(),'lift_xyz':self.lift.tolist(),'position_uncertainty_mm':15,'holding_sensor':False}
         if name=='measure':
-            target=args[0]
+            target=str(args[0]).strip().casefold()
+            target={'pink cylinder':'pink puck','red block':'red cylinder'}.get(target,target)
             if target=='green container' and not self.observe_only:return self.container()
-            if target in ('blue block','green block','green container'):
+            if target in PICK_LABELS or target=='green container':
                 f=self.cameras.capture('external',refresh=True)
                 with Sam3Client(self.robot.config['sam3_url'],timeout_s=30) as sam:
                     masks=sam.segment(f.rgb,text=target,min_score=.6)
@@ -767,7 +811,7 @@ class PickPlace(Hover):
                 if bins:trace_picture(f.rgb,'SAM3 · green container · 外部相机',masks=bins,camera='external')
                 region=container_footprint(bins)
                 return {'camera':'external','coordinate_frame':'pixels','gripper_open':self.robot.state()['feedback'][5][0]<1250,'objects':[{'box':list(map(int,m.box)),'score':float(m.score),'in_container_projection':float((m.mask&region).sum()/max(1,m.mask.sum())) if region is not None else None} for m in masks]}
-            raise RuntimeError('Available SAM3 targets: blue block, green block, green container')
+            raise RuntimeError('Available SAM3 targets: '+', '.join((*PICK_LABELS,'green container')))
         if name=='gripper':
             self.action_count+=1
             return self.grip(args[1])
@@ -810,6 +854,43 @@ class PickPlace(Hover):
         return super().dispatch(name,args,kwargs)
 
 
+def run_batch(args,config,batch):
+    from nexarm_fastrua.model_runtime import ensure_models
+    ensure_models(config['model_url'],lambda phase,note:emit(phase=phase,note=note))
+    requested,count=batch
+    robot=Console(config)
+    try:
+        targets=tabletop_inventory(robot,requested)
+        if requested:
+            if not set(requested).issubset(targets):
+                raise ScenePoseError('有指定物体未在绿色容器外找到')
+            targets=requested
+        if not targets or (count is not None and len(targets)!=count):
+            count_note=f'任务要求 {count} 个，' if count is not None else ''
+            raise ScenePoseError(f'{count_note}当前识别到 {len(targets)} 个符合条件的物体')
+        emit(phase='batch_plan',note='依次抓放：'+'、'.join(PICK_LABELS[target] for target in targets),targets=targets)
+        return_to_initial(robot,when='before_batch',empty=True)
+    finally:
+        robot.close()
+    for index,target in enumerate(targets,1):
+        if index>1:
+            observer=Console(config)
+            try:
+                if target not in tabletop_inventory(observer,[target]):
+                    raise ScenePoseError(f'{PICK_LABELS[target]}已不在桌面上的可见位置')
+            finally:
+                observer.close()
+        emit(phase='batch_item',note=f'第 {index}/{len(targets)} 个 · {PICK_LABELS[target]}',block=target,index=index,total=len(targets))
+        item=argparse.Namespace(**{**vars(args),'automatic':True,'task':f'抓起桌面上的{PICK_LABELS[target]}，放入绿色容器'})
+        run_pick(item,config,target,auto_home=False)
+    robot=Console(config)
+    try:
+        return_to_initial(robot,when='after_batch',empty=True)
+    finally:
+        robot.close()
+    emit(phase='model_finish',verdict={'status':'success','summary':f'已依次放入 {len(targets)} 个物体，并回到初始位置。'},released=True)
+
+
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('config');parser.add_argument('--task');parser.add_argument('--automatic',action='store_true');parser.add_argument('--verify-only',action='store_true');parser.add_argument('--resume-grasp',nargs=3,type=float);parser.add_argument('--continue-held',action='store_true');parser.add_argument('--continue-place',action='store_true');parser.add_argument('--continue-release',action='store_true');parser.add_argument('--container-center',nargs=2,type=float);parser.add_argument('--container-reference');parser.add_argument('--place-goal',nargs=3,type=float);args=parser.parse_args()
     if args.verify_only:args.continue_release=True
@@ -826,14 +907,25 @@ def main():
         finally:
             robot.close()
         return
+    batch=None if args.continue_held or args.resume_grasp else requested_batch(args.task)
+    if batch is not None:
+        try:
+            return run_batch(args,config,batch)
+        except Exception as exc:
+            emit(phase='failed',note=str(exc))
+            raise
     block=requested_block(args.task)
+    return run_pick(args,config,block)
+
+
+def run_pick(args,config,block,*,auto_home=True):
     observe_only=bool(args.task and block is None)
     robot=Console(config);cameras=Cameras(robot,config);kernel=None
     try:
         if args.automatic:
             from nexarm_fastrua.model_runtime import ensure_models
             ensure_models(config['model_url'],lambda phase,note:emit(phase=phase,note=note))
-        if args.automatic and not (observe_only or args.resume_grasp or args.continue_held):
+        if args.automatic and auto_home and not (observe_only or args.resume_grasp or args.continue_held):
             return_to_initial(robot,when='before_pick',empty=True)
         if args.resume_grasp or args.continue_held or observe_only:
             frame=cameras.capture('head',refresh=True);objects=[]
@@ -890,10 +982,9 @@ def main():
         if observe_only:
             prompt=(
                 'You are Fast-RUA observing a real NexArm. Read the user task in robot.task["instruction"]. '
-                'Tools: robot.look("all"), robot.state(), robot.measure("blue block", "green block", '
-                'or "green container" as one string). Answer observation requests from the evidence. '
-                'If the task calls for motion, explain that this skill supports a single blue or green '
-                'upright block placed in the green container. Finish with the actual result.'
+                'Use robot.look("all"), robot.state() or robot.measure(target) with one of: '
+                'blue block, green block, red cylinder, pink puck, green container. '
+                'Answer observation requests from the evidence and finish with the actual result.'
             )
         if args.verify_only:
             prompt='You are Fast-RUA inspecting the actual result of a completed physical NexArm pick/place. The gripper already opened above the green container. Inspect BOTH current real images: determine whether the transferred green block is visible inside the green container and the gripper is empty. Do NOT move anything. Tools allowed: robot.look("all"), robot.measure("green block") returns external RGB pixel detections, robot.state(). Then call finish(status="success" or "failed" or "stuck", summary="what the real images show"). Never call goto or gripper during inspection. Do not assume success merely because commands completed.'
@@ -939,8 +1030,10 @@ def main():
                     emit(phase='model_finish',verdict=verdict,released=host.released)
                     raise MotionRefused(verdict.get('summary') or '未确认完成抓放')
                 emit(phase='placement_verified',note=verdict.get('summary','积木已放置'),released=True)
-                return_to_initial(robot,when='after_pick',empty=True)
+                if auto_home:
+                    return_to_initial(robot,when='after_pick',empty=True)
             emit(phase='model_finish',verdict=verdict,released=host.released)
+            return verdict
 
         kernel=RemoteKernel(config['model_url'],host.dispatch)
         with httpx.Client(timeout=180,trust_env=False) as api:
