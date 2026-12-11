@@ -875,13 +875,56 @@ class PickPlace(Hover):
             return {'place_xyz':self.place.tolist(),'source':'resume the same previously measured and RGB-matched container destination'}
         measurement=self.read_container_opening()
         if measurement is None:
-            return self.cached_container_pose()
+            try:
+                return self.cached_container_pose()
+            except ScenePoseError:
+                if not self.closed or self.gripped_at is None:
+                    raise
+                return self.observe_container_with_load()
         opening,count,score=measurement
         self.remember_container(opening)
         self.place=self.reachable_release(self.robot.state(),self.cached_container)
         emit(phase='container_measured',place_xyz=self.place.tolist(),score=score,
              opening_xy=self.container_opening,rim_z=self.container_rim_z,destination=self.destination)
         return {'place_xyz':self.place.tolist(),'native_depth_points':count,'note':'Release above the container opening; do not insert into it'}
+
+    def observe_container_with_load(self):
+        """Recover a view when the wrist or arm occludes a known receptacle."""
+        state=self.robot.state()
+        self.robot.check_joint_readiness(state)
+        native=self.robot.native
+        origin=np.asarray(state['tcp'])/1000
+        if self.lifted_distance(state)<self.TABLE_SEPARATION_M or origin[2]<self.transfer_height()+.008:
+            raise ScenePoseError('持物高度不足，无法安全调整容器观察视角')
+        start_angles=native.angles(state).copy()
+        center=self.cached_container
+        if center is None:
+            center=next((item['center'] for _,item in recent_container_geometry(self.destination)),None)
+        away=1 if center is None or np.arctan2(origin[1],origin[0])<np.arctan2(center[1],center[0]) else -1
+        clearance=origin[2]-.006
+        for turn in (12*away,22*away,-12*away):
+            state=self.robot.state()
+            self.robot.check_joint_readiness(state)
+            pulses=np.asarray(state['feedback'])[:,0]
+            angles=start_angles.copy()
+            angles[0]+=turn
+            target=pulses.copy()
+            target[0]=native.pulses(angles)[0]
+            try:
+                self.check_joint_segment(pulses,target,clearance_z=clearance)
+            except ValueError:
+                continue
+            point=forward((target*native.slope+native.intercept)/10,native.parameters)[:3,3]
+            emit(phase='observation_reposition',note='机械臂遮挡容器，保持抬升高度调整观察视角。',
+                 goal=point.tolist())
+            self.action_count+=1
+            self.follow_route(state,[(point,target)],clearance)
+            self.cameras.invalidate()
+            try:
+                return self.cached_container_pose()
+            except ScenePoseError:
+                continue
+        raise ScenePoseError('已调整观察视角，仍无法用当前画面确认容器位置')
 
     def remember_container(self,opening):
         self.cached_container=opening['center'][:2]
@@ -959,6 +1002,7 @@ class PickPlace(Hover):
             self.release_before=self.cameras.capture('external',refresh=True).rgb.copy()
             trace_picture(self.release_before,'松爪前 · 外部相机',camera='external')
         goal=self.CLOSE_PULSE if close else self.OPEN_PULSE
+        self.action_count+=1
         reached=self.set_jaws(state,goal,closing=close)
         pulse=reached['feedback'][5][0]
         if not close and pulse>goal+12:
@@ -1041,7 +1085,6 @@ class PickPlace(Hover):
         if name=='gripper':
             if self.released or (self.closed and args[1]=='close'):
                 raise MotionRefused('当前抓放阶段不允许重复夹取或松爪')
-            self.action_count+=1
             return self.grip(args[1])
         if name=='goto':
             point=np.asarray(args[1],float)
