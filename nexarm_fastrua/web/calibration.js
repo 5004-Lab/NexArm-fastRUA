@@ -164,6 +164,11 @@ function renderReport() {
   $('motions').replaceChildren(...(motions.length ? motions : [el('p', '等待点动。', 'empty')]));
 }
 
+function canResume() {
+  return data.session?.id === id && ['failed', 'stopped', 'interrupted'].includes(data.automatic?.stage)
+    && (!data.report || data.stale) && data.samples?.some((sample) => !sample.error && !sample.excluded);
+}
+
 function render() {
   updateSessions();
   const [valid, required] = renderSamples();
@@ -190,6 +195,7 @@ function render() {
   $('solve').textContent = pending === 'solve' || data.busy === 'solve' ? '正在计算…' : '计算并验证';
   $('auto').hidden = mode === 'external';
   $('auto').disabled = Boolean(!id || !ready || busy);
+  $('auto').textContent = canResume() ? '继续自动标定' : '自动标定';
   const activeMotion = ['auto', 'jog'].includes(data.busy);
   $('stop').disabled = !activeMotion;
   $('stop').textContent = data.busy === 'auto' ? '停止自动标定' : '停止运动';
@@ -295,7 +301,8 @@ $('new-session').addEventListener('submit', (event) => {
   event.preventDefault();
   operate('create', { mode, columns: Number($('columns').value), rows: Number($('rows').value), square_mm: Number($('square').value) });
 });
-for (const action of ['auto', 'capture', 'solve', 'stop']) $(action).addEventListener('click', () => operate(action));
+for (const action of ['capture', 'solve', 'stop']) $(action).addEventListener('click', () => operate(action));
+$('auto').addEventListener('click', () => operate('auto', { resume: Boolean(canResume()) }));
 updateCamera();
 refresh().then(() => {
   id = data.sessions?.find((session) => session.mode === mode)?.id || '';

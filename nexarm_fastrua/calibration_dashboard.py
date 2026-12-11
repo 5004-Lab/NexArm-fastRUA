@@ -266,13 +266,20 @@ class CalibrationDashboard:
                     self.console.stop()
         return {"ok": True}
 
-    def start_automatic(self, folder, session):
+    def start_automatic(self, folder, session, *, resume=False):
         if session["mode"] not in ("wrist", "rgbd"):
             raise ValueError("自动调姿适用于固定棋盘和腕部 D405。外部相机模式需把棋盘刚性安装在末端。")
         reservation = self.reserve("auto")
         reservation.__enter__()
         try:
-            if any(folder.glob("sample-*/sample.json")):
+            previous_path = folder / "automatic.json"
+            previous = read(previous_path) if resume and previous_path.is_file() else None
+            if resume and (not previous or previous["stage"] == "done"):
+                raise ValueError("只有中断的自动标定会话可以继续采样。")
+            records = []
+            if resume:
+                records = [read(p) for p in sorted(folder.glob("sample-*/sample.json"))]
+            elif any(folder.glob("sample-*/sample.json")):
                 session = self.create(session)
                 folder = session_folder(session["id"])
         except BaseException:
@@ -280,8 +287,12 @@ class CalibrationDashboard:
             raise
         self.automatic_session = session["id"]
         path = folder / "automatic.json"
-        progress = {"active": True, "stage": "starting", "message": "正在读取 D405 和六轴反馈。",
-                    "at": time.time(), "steps": [], "target": 16 if session["mode"] == "wrist" else 4}
+        valid = sum(not record["error"] and not record["excluded"] for record in records)
+        message = f"保留 {valid} 组有效样本，正在读取当前姿态。" if resume else "正在读取 D405 和六轴反馈。"
+        now = time.time()
+        progress = {"active": True, "stage": "starting", "message": message, "at": now,
+                    "steps": [*(previous["steps"] if previous else []), {"stage": "starting", "message": message, "at": now}],
+                    "valid": valid, "target": 16 if session["mode"] == "wrist" else 4}
 
         def publish(stage, message, **details):
             progress.update(stage=stage, message=message, active=stage not in ("done", "stopped", "failed"))
@@ -339,7 +350,7 @@ class CalibrationDashboard:
             return self.stop()
         if action == "auto":
             folder = session_folder(data.get("id"))
-            return self.start_automatic(folder, read(folder / "session.json"))
+            return self.start_automatic(folder, read(folder / "session.json"), resume=data.get("resume") is True)
         with self.reserve(action):
             if action == "create":
                 return self.create(data)

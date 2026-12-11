@@ -156,7 +156,7 @@ class AutomaticCalibration:
         if self.cancel.is_set():
             raise RuntimeError("自动标定已停止。")
 
-    def observe(self, *, reference=None):
+    def observe(self, *, base_reference=None):
         self.stopped()
         frame = self.cameras.capture("head", not_before=time.monotonic())
         self.stopped()
@@ -169,13 +169,19 @@ class AutomaticCalibration:
         except ValueError:
             return frame, tool, None, None
         pose = transform(estimate_pose(corners, self.columns, self.rows, self.square, metadata["intrinsics"])["T_camera_board"])
-        if reference is not None:
-            # A rectangular, unmarked board permits a 180-degree index reversal.
-            alternate = np.diag([-1., -1., 1., 1.])
-            alternate[:2, 3] = self.square * np.array([self.columns - 1, self.rows - 1])
-            if np.trace(reference[:3, :3].T @ (pose @ alternate)[:3, :3]) > np.trace(reference[:3, :3].T @ pose[:3, :3]):
-                corners, pose = corners[::-1].copy(), pose @ alternate
+        corners, pose = self.order_corners(tool, corners, pose, base_reference)
         return frame, tool, corners, pose
+
+    def order_corners(self, tool, corners, pose, base_reference):
+        if base_reference is None or pose is None:
+            return corners, pose
+        reference = np.linalg.inv(tool @ self.mount_camera) @ base_reference
+        # An unmarked board permits a 180-degree index reversal.
+        alternate = np.diag([-1., -1., 1., 1.])
+        alternate[:2, 3] = self.square * np.array([self.columns - 1, self.rows - 1])
+        if rotation_deg(reference, pose @ alternate) < rotation_deg(reference, pose):
+            return corners[::-1].copy(), pose @ alternate
+        return corners, pose
 
     def seed(self, frame):
         path = self.config.get("calibration")
@@ -316,20 +322,27 @@ class AutomaticCalibration:
         self.mount_camera = self.seed(frame)
         metadata = frame.metadata
         view = BoardView(metadata, frame.rgb.shape[:2][::-1], self.columns, self.rows, self.square)
-        records = []
-        base_board, anchor = None, None
+        records = self.valid_records()
+        for record in records:
+            if (record["serial"] != metadata["serial"]
+                    or record["resolution"] != list(frame.rgb.shape[:2][::-1])
+                    or record.get("geometry_sha256") != metadata.get("geometry_sha256")
+                    or (self.wrist and record["kinematics_sha256"] != metadata["kinematics_sha256"])):
+                raise ValueError("保留样本的相机或运动模型已变化，请新建会话。")
+        base_board = None
+        if self.wrist and records:
+            last = records[-1]
+            base_board = record_pose(last) @ self.mount_camera @ transform(last["T_camera_board"])
+            corners, camera_board = self.order_corners(tool, corners, camera_board, base_board)
         recovering_steps = 0
         for step in range(MAX_STEPS + 1):
             self.stopped()
             observed = np.asarray(frame.metadata["robot_feedback"], int)[:, 0]
             visible = camera_board is not None
             if visible:
+                # The old mount estimate only projects the next short move.
+                # Absolute board consistency is evaluated after fitting the new hand-eye transform.
                 base_board = tool @ self.mount_camera @ camera_board
-                center = (base_board @ np.r_[view.center, 1.])[:3]
-                if anchor is None:
-                    anchor = center
-                elif np.linalg.norm(center - anchor) > .035:
-                    raise ValueError("棋盘的基座位置变化过大。请固定棋盘并检查相机支架后重新开始。")
                 margin, _, depth = view.measure(camera_board)
                 if margin >= 2 and self.distinct(tool, depth, records):
                     self.publish("capturing", "整盘已入镜，正在记录角点和同期六轴反馈。",
@@ -371,8 +384,7 @@ class AutomaticCalibration:
             result = self.move(goal, angles, observed)
             self.publish("settled", "已收到停稳反馈，正在采集新的 D405 画面。",
                          tcp_mm=[round(x, 1) for x in result["tcp"]])
-            expected = np.linalg.inv(self.native.pose(result) @ self.mount_camera) @ base_board if base_board is not None else None
-            frame, tool, corners, camera_board = self.observe(reference=expected)
+            frame, tool, corners, camera_board = self.observe(base_reference=base_board)
         if len(records) < self.minimum:
             raise ValueError(f"已采集 {len(records)} 组有效样本，当前视野和关节范围内未找到更多合适姿态。")
         self.stopped()
