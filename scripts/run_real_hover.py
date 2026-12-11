@@ -63,12 +63,25 @@ def matching_masks(left,right):
     return bool(union and np.count_nonzero(left&right)/union>=.85)
 
 
+def segment_target(sam,rgb,label,*,min_score=.6):
+    masks=sam.segment(rgb,text=label,min_score=min_score)
+    if masks:
+        return masks
+    if label.endswith(' cylinder'):
+        alternate=label.removesuffix(' cylinder')+' cylindrical object'
+    elif label.endswith(' puck'):
+        alternate=label.removesuffix(' puck')+' round disk'
+    else:
+        return masks
+    return sam.segment(rgb,text=alternate,min_score=min_score)
+
+
 def locate(console,cameras,config,*,block='green block',destination='green container',grasp_refinement=False):
     frame=cameras.capture('head',refresh=True)
     _,transform=cameras.calibration(frame=frame)
     k=frame.metadata['intrinsics']
     with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
-        masks=sam.segment(frame.rgb,text=block,min_score=.6)
+        masks=segment_target(sam,frame.rgb,block)
         containers=[] if grasp_refinement else sam.segment(frame.rgb,text=destination,min_score=.6)
     trace_picture(frame.rgb,f'SAM3 · {block} · D405',masks=masks)
     if not grasp_refinement:
@@ -124,7 +137,7 @@ def locate(console,cameras,config,*,block='green block',destination='green conta
             raise ScenePoseError(f'D405 识别到{target}，但目标没有足够的有效深度')
         external=cameras.capture('external',refresh=True)
         with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
-            seen=sam.segment(external.rgb,text=block,min_score=.6)
+            seen=segment_target(sam,external.rgb,block)
             bins=sam.segment(external.rgb,text=destination,min_score=.6) if seen else []
         trace_picture(external.rgb,f'SAM3 · {block} · 外部相机',masks=seen,camera='external')
         if outside_container(seen,container_footprint(bins)):

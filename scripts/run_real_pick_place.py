@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 import sys
 import argparse
-import ast
 import re
 import time
 
@@ -14,7 +13,7 @@ import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
                             RemoteKernel,ScenePoseError,container_footprint,load_config,locate,forward,emit,
-                            matching_masks,outside_container,PICK_LABELS)
+                            matching_masks,outside_container,segment_target,PICK_LABELS)
 from nexarm_fastrua.real_trace import DIRECTORY, picture as trace_picture
 from nexarm_fastrua.console import (GRIPPER_OPEN_PULSE,GRIPPER_CLOSE_PULSE,MotionRefused,
                                    SettledShortfall,TrajectoryIncomplete)
@@ -98,47 +97,33 @@ def resolve_transfer(config,task):
 
     ensure_models(config['model_url'],lambda phase,note:emit(phase=phase,note=note))
     conversation=Conversation(
-        'Read the human instruction. Use the python tool once with a literal dictionary: '
-        "print({'targets': ['red cup', 'wooden spoon'], 'destination': 'open blue bin'}). "
-        'A transfer means picking tabletop objects and putting them into one visible open receptacle. '
-        'Copy the requested pickup order and translate visually distinctive object descriptions into English '
-        'for SAM3. Keep color and shape. A reset before or after the transfer is supported. '
-        'Return no targets and an empty destination for observations, prohibitions, unclear references, '
-        'other kinds of motion, or mixed tasks that this skill cannot execute. Never invent objects or destinations.'
-    )
-    conversation.user(task)
-    tool=next(tool for tool in TOOLS if tool['function']['name']=='python')
+        'You are a text-only translator. Extract the requested tabletop source objects and single open destination. '
+        'Keep order, color and shape. Provide only English JSON with keys targets and destination. '
+        'For unclear references, observations, prohibitions or unsupported actions, return empty targets '
+        'and an empty destination. Reset before or after a transfer is supported. Do not move anything.')
+    conversation.user('把蓝色杯子放进红色盒子')
+    conversation.assistant('{"targets":["blue cup"],"destination":"open red box"}',[])
+    conversation.user('Text only, translate and extract the object and destination: '+task)
     with httpx.Client(timeout=60,trust_env=False) as api:
         response=api.post(config['model_url']+'/v1/chat/completions',json={
-            'model':config['model'],'messages':conversation.wire(),'tools':[tool],
+            'model':config['model'],'messages':conversation.wire(),
             'temperature':0,'max_tokens':256}).raise_for_status().json()
     message=response['choices'][0]['message']
-    for call in message.get('tool_calls') or []:
-        function=call['function']
-        if function['name']!='python':
-            continue
-        try:
-            arguments=function['arguments']
-            if isinstance(arguments,str):
-                arguments=json.loads(arguments)
-            node=ast.parse(arguments['code'].strip(),mode='eval').body
-            if (not isinstance(node,ast.Call) or not isinstance(node.func,ast.Name)
-                    or node.func.id!='print' or len(node.args)!=1 or node.keywords):
-                continue
-            plan=ast.literal_eval(node.args[0])
-        except (KeyError,TypeError,ValueError,SyntaxError):
-            continue
-        if not isinstance(plan,dict):
-            continue
-        targets=plan.get('targets')
-        destination=plan.get('destination')
-        if (isinstance(targets,list) and 1<=len(targets)<=8 and isinstance(destination,str)
-                and all(isinstance(label,str) and 0<len(label.strip())<=120 for label in [*targets,destination])):
-            targets=[label.strip().casefold() for label in targets]
-            destination=destination.strip().casefold()
-            if len(set(targets))==len(targets) and destination not in targets:
-                emit(phase='task_plan',note='Fast-RUA 已解析物体顺序和目标容器。',targets=targets,destination=destination)
-                return targets,destination
+    try:
+        plan=json.loads(message['content'])
+    except (KeyError,TypeError,ValueError):
+        return None
+    if not isinstance(plan,dict):
+        return None
+    targets=plan.get('targets')
+    destination=plan.get('destination')
+    if (isinstance(targets,list) and 1<=len(targets)<=8 and isinstance(destination,str)
+            and all(isinstance(label,str) and 0<len(label.strip())<=120 for label in [*targets,destination])):
+        targets=[label.strip().casefold() for label in targets]
+        destination=destination.strip().casefold()
+        if len(set(targets))==len(targets) and destination not in targets:
+            emit(phase='task_plan',note='Fast-RUA 已解析物体顺序和目标容器。',targets=targets,destination=destination)
+            return targets,destination
     return None
 
 
@@ -159,7 +144,7 @@ def tabletop_inventory(robot,targets=None,*,destination='green container'):
             raise ScenePoseError('外部相机未确认目标容器，无法核对剩余物体')
         candidates=[]
         for label in targets or PICK_LABELS:
-            masks=sam.segment(camera.rgb,text=label,min_score=.6)
+            masks=segment_target(sam,camera.rgb,label)
             outside=outside_container(masks,footprint)
             target_name=PICK_LABELS.get(label,label)
             trace_picture(camera.rgb,f'SAM3 · 容器外 · {target_name}',masks=outside,camera='external')
@@ -395,6 +380,7 @@ class PickPlace(Hover):
     def __init__(self,robot,cameras,objects,grasp,lift,conversation):
         super().__init__(robot,cameras,grasp,objects,conversation,True)
         self.grasp,self.lift=grasp,lift
+        self.grasp_z_window=None
         self.requested_grasp=grasp.copy()
         self.motion_stage=None
         self.refine_at_hover=False
@@ -947,6 +933,7 @@ class PickPlace(Hover):
             raise ScenePoseError('悬停复测未能匹配原目标的有效抓取截面。')
         selected=min(nearby,key=lambda item:np.linalg.norm(np.asarray(item['grasp_xyz'])-self.requested_grasp))
         self.grasp=np.asarray(selected['grasp_xyz'])
+        self.grasp_z_window=selected['grasp_z_window_m']
         emit(phase='grasp_measured',note='按悬停复测的木块截面更新夹持点。',
              goal=self.grasp.tolist(),tilt_deg=selected['tilt_deg'],depth_samples=selected['grasp_samples'])
 
@@ -956,6 +943,10 @@ class PickPlace(Hover):
         state=self.robot.state()
         actual=np.array(state['tcp'])/1000
         if close and np.linalg.norm(actual-self.grasp)>self.CONTACT_POSITION_TOLERANCE_M:raise RuntimeError('Reach the measured grasp pose before closing')
+        if close and self.grasp_z_window is not None:
+            low,high=self.grasp_z_window
+            if high-low<.015 and (not low<=actual[2]<=high or np.linalg.norm(actual[:2]-self.grasp[:2])>.008):
+                raise MotionRefused('薄物体的实测夹持点未进入测得的截面，不能闭合夹爪')
         if not close:
             if self.container_opening is not None:
                 if not self.release_ready(state):
@@ -963,6 +954,7 @@ class PickPlace(Hover):
             elif self.place is None or np.linalg.norm(actual-self.place)>self.CONTACT_POSITION_TOLERANCE_M:
                 raise RuntimeError('Reach above the measured container before releasing')
             self.release_before=self.cameras.capture('external',refresh=True).rgb.copy()
+            trace_picture(self.release_before,'松爪前 · 外部相机',camera='external')
         goal=self.CLOSE_PULSE if close else self.OPEN_PULSE
         reached=self.set_jaws(state,goal,closing=close)
         pulse=reached['feedback'][5][0]
@@ -978,14 +970,14 @@ class PickPlace(Hover):
     def verify_placement(self):
         if self.release_before is None:
             return None
-        before,self.release_before=self.release_before,None
+        before=self.release_before
         state=self.robot.state()
         if state['moving'] or state.get('settling') or abs(state['feedback'][5][0]-self.OPEN_PULSE)>12:
             return None
         after=self.cameras.capture('external',refresh=True).rgb
         with Sam3Client(self.robot.config['sam3_url'],timeout_s=10) as sam:
-            initial=sam.segment(before,text=self.block,min_score=.6)
-            placed=sam.segment(after,text=self.block,min_score=.6)
+            initial=segment_target(sam,before,self.block)
+            placed=segment_target(sam,after,self.block)
             containers=sam.segment(after,text=self.destination,min_score=.6)
         footprint=container_footprint(containers)
         if footprint is None:
@@ -996,6 +988,7 @@ class PickPlace(Hover):
             unchanged=max((int((candidate.mask&old.mask).sum())/pixels for old in initial),default=0.)
             container_alias=any(matching_masks(candidate.mask,bin_.mask) for bin_ in containers)
             if inside>=.9 and unchanged<=.4 and not container_alias:
+                self.release_before=None
                 trace_picture(after,'放置视觉验收 · 外部相机',masks=[candidate],camera='external')
                 return {'status':'success','summary':'夹爪已张开，外部相机确认新出现的积木位于容器投影内。',
                         'source':'gripper_encoder_and_fresh_sam3','container_overlap':inside}
@@ -1035,7 +1028,7 @@ class PickPlace(Hover):
                     raise ValueError('Provide an object description of up to 120 characters')
                 f=self.cameras.capture('external',refresh=True)
                 with Sam3Client(self.robot.config['sam3_url'],timeout_s=30) as sam:
-                    masks=sam.segment(f.rgb,text=target,min_score=.6)
+                    masks=segment_target(sam,f.rgb,target)
                     bins=sam.segment(f.rgb,text=self.destination,min_score=.6) if target!=self.destination else []
                 trace_picture(f.rgb,f'SAM3 · {target} · 外部相机',masks=masks,camera='external')
                 if bins:trace_picture(f.rgb,f'SAM3 · {self.destination} · 外部相机',masks=bins,camera='external')
@@ -1197,6 +1190,7 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container'):
         # Onsite confirmation fixes the aligned XY. The tall block leaves ample
         # table clearance while the fingers engage its upper part.
         grasp=np.array(args.resume_grasp) if args.resume_grasp else current.copy()
+        grasp_z_window=None
         if objects:
             candidates=[o for o in objects if o['grasp'] is not None]
             if not candidates:
@@ -1205,6 +1199,7 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container'):
                 raise ScenePoseError('目标描述匹配了多个可抓物体，需要能唯一定位的描述。')
             selected=max(candidates,key=lambda o:o['top_z'])
             measured=np.asarray(selected['grasp']['grasp_xyz'])
+            grasp_z_window=selected['grasp']['grasp_z_window_m']
             grasp[2]=measured[2]
             if args.automatic:
                 grasp[:2]=measured[:2]
@@ -1272,6 +1267,7 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container'):
         if args.task:host.instruction=args.task
         if block:host.block=block
         host.destination=destination
+        host.grasp_z_window=grasp_z_window
         host.closed=args.continue_held
         if args.continue_held and args.resume_grasp:
             host.gripped_at=np.asarray(args.resume_grasp)
@@ -1355,6 +1351,8 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container'):
                             next_step+=' Live pose confirms release_ready at the measured opening. If the view agrees, use print(robot.gripper("left","open")); robot.look("all").'
                         elif host.motion_stage=='place':
                             next_step+=f' Re-measure {destination!r} and move to its returned place_xyz before opening.'
+                    elif host.released:
+                        next_step+=' The gripper already opened. Inspect the result and call finish. Do not issue another motion or gripper action.'
                     conversation.user(next_step,host.attached[:])
                     host.attached.clear()
                 if not calls:

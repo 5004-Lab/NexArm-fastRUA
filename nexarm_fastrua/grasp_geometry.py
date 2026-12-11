@@ -1,4 +1,4 @@
-"""Choose a jaw target from the measured cross-section of a tabletop block."""
+"""Measure tabletop grasp cross-sections and open receptacles."""
 import cv2
 import numpy as np
 
@@ -33,9 +33,12 @@ def block_grasp(points, table_z, clearance):
     # Sink the jaw center below the top without directing the fingertips
     # through the table. Thin or tilted blocks naturally use a lower target.
     bite = float(np.clip(.3 * height, .006, .018))
-    z = max(table_z + clearance + .008, top - bite)
-    if z > top - .004:
+    floor=table_z+clearance
+    upper_grasp=top-.004
+    if upper_grasp-floor<.006:
         return None
+    preferred=max(floor+.008,top-bite)
+    z=preferred if preferred<=upper_grasp else (floor+upper_grasp)/2
 
     band = points[np.abs(points[:, 2] - z) <= .008]
     if len(band) < 24:
@@ -51,4 +54,5 @@ def block_grasp(points, table_z, clearance):
         _, singular, axes = np.linalg.svd(trimmed - trimmed.mean(axis=0), full_matrices=False)
         if singular[0] > 1.3 * singular[1]:
             tilt = float(np.degrees(np.arccos(np.clip(abs(axes[0, 2]), 0., 1.))))
-    return {"grasp_xyz": [*xy.tolist(), z], "top_z": top, "grasp_samples": len(band), "tilt_deg": tilt}
+    return {"grasp_xyz": [*xy.tolist(), z], "top_z": top, "grasp_samples": len(band), "tilt_deg": tilt,
+            "grasp_z_window_m":[floor,upper_grasp]}
