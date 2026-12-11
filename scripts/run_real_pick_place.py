@@ -243,7 +243,9 @@ def recent_pick_view(block):
 def recent_container_geometry(destination):
     if DIRECTORY is None:
         return
-    for path in sorted(DIRECTORY.parent.glob('*/events.jsonl'),reverse=True)[:12]:
+    for path in sorted(DIRECTORY.parent.glob('*/events.jsonl'),reverse=True)[:64]:
+        if path.parent==DIRECTORY:
+            continue
         try:
             entries=[json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
         except (OSError,ValueError):
@@ -739,11 +741,12 @@ class PickPlace(Hover):
                 raise ScenePoseError('外部相机当前未确认容器位置')
             current_mask=max(after,key=lambda m:m.score).mask
             sources=[]
-            if self.cached_container is not None:
+            if self.cached_container is not None and self.container_opening is not None:
+                opening={'center':self.cached_container,'top_z':self.container_rim_z,'opening_xy':self.container_opening}
                 if self.container_reference_rgb is not None:
-                    sources.append((self.container_reference_rgb,None))
+                    sources.append((self.container_reference_rgb,opening))
                 elif self.container_reference is not None:
-                    sources.append((Path(self.container_reference),None))
+                    sources.append((Path(self.container_reference),opening))
             for reference,opening in [*sources,*list(recent_container_geometry(self.destination))[:3]]:
                 rgb=np.asarray(Image.open(reference).convert('RGB')) if isinstance(reference,Path) else reference
                 before=sam.segment(rgb,text='green container',min_score=.6)
@@ -758,8 +761,11 @@ class PickPlace(Hover):
                     break
             else:
                 raise ScenePoseError('当前外部画面无法核对已测容器开口')
-        if matched_opening is not None:
-            self.remember_container(matched_opening)
+        self.remember_container(matched_opening)
+        self.container_reference_rgb=current.copy()
+        reference=trace_picture(current,'容器开口复核',camera='external')
+        emit(phase='container_geometry',opening_xy=self.container_opening,rim_z=self.container_rim_z,
+             destination=self.destination,external_reference=reference)
         self.place=self.reachable_release(self.robot.state(),self.cached_container)
         emit(phase='container_scene_memory',place_xyz=self.place.tolist(),external_match_iou=overlap)
         return {'place_xyz':self.place.tolist(),'source':'measured D405 opening matched in current external RGB','external_match_iou':overlap}
