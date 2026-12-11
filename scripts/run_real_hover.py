@@ -18,7 +18,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from nexarm_fastrua import enable_upstream
 from nexarm_fastrua.cli import load_config
 from nexarm_fastrua.bridge_motion import PRECISION_TICKS, TRANSIT_TICKS
-from nexarm_fastrua.console import Console, MotionRefused, TrajectoryIncomplete, joint_motion_timeout
+from nexarm_fastrua.console import Console, MotionRefused, SettledShortfall, TrajectoryIncomplete, joint_motion_timeout
 from nexarm_fastrua.cameras import Cameras
 from nexarm_fastrua.grasp_geometry import block_grasp, container_opening
 from nexarm_fastrua.native_kinematics import inverse,forward
@@ -354,6 +354,24 @@ class Hover:
     def arrival_correction(self,state,error_mm):
         return None
 
+    def pose_error(self,state,target):
+        native=self.robot.native
+        goal=forward((target*native.slope+native.intercept)/10,native.parameters)
+        actual=forward(native.angles(state),native.parameters)
+        relative=goal[:3,:3].T@actual[:3,:3]
+        angle=np.degrees(np.arccos(np.clip((np.trace(relative)-1)/2,-1,1)))
+        return float(np.linalg.norm(actual[:3,3]-goal[:3,3])),float(angle)
+
+    def settled_waypoint(self,state,command,point,clearance_z):
+        actual=np.asarray(state['tcp'])/1000
+        _,angle=self.pose_error(state,command)
+        measured=np.asarray(state['feedback'])[:,0]
+        try:
+            self.check_joint_segment(measured,measured,clearance_z=clearance_z)
+        except ValueError:
+            return False
+        return np.linalg.norm(actual-point)<=.008 and angle<=5.
+
     def follow_route(self,state,route,clearance_z,start_leg=1):
         r=self.robot
         for leg,(point,pulses) in enumerate(route,start_leg):
@@ -379,7 +397,15 @@ class Hover:
                 command[5]=current[5]
                 reference=(None,None) if clearance_z is not None else (actual,segment_point)
                 self.check_joint_segment(current,command,*reference,clearance_z=clearance_z)
-                state=self.execute_segment(state,command)
+                try:
+                    state=self.execute_segment(state,command)
+                except SettledShortfall as exc:
+                    state=r.state()
+                    r.check_joint_readiness(state)
+                    if state.get('result')!=str(exc) or not self.settled_waypoint(state,command,segment_point,clearance_z):
+                        raise
+                    emit(phase='arrival_correction',note='关节停稳后，实测 TCP 和姿态满足此路点。按实测位置重检后续路径。',
+                         residual_counts=(state.get('fastrua_motion_outcome') or {}).get('residual'))
                 actual=np.array(state['tcp'])/1000
                 outcome=state.get('fastrua_motion_outcome') or {}
                 emit(phase='physical_waypoint',leg=leg,goal_xyz=segment_point.tolist(),actual_xyz=actual.tolist(),

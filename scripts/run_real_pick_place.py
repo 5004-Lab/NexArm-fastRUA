@@ -109,13 +109,24 @@ def return_to_initial(robot,*,when,empty=False):
     target=np.asarray(robot.vendor_model.SETUP['park_positions'])
     if empty and abs(actual[5]-GRIPPER_OPEN_PULSE)>12:
         raise MotionRefused('夹爪未确认张开，不能自动回到抓放初始位置')
-    permitted=TRANSIT_TICKS if empty else PRECISION_TICKS
-    residual=int(np.max(np.abs(target[:5]-actual[:5])))
-    if residual<=permitted:
-        emit(phase='park_complete',note='已在预设初始位置。',when=when,
-             actual_xyz=(np.asarray(state['tcp'])/1000).tolist(),residual_counts=residual)
-        return state
     host=Hover(robot,None,None,[],None,True)
+    target=target.copy()
+    target[5]=actual[5]
+
+    def at_initial_pose(sample):
+        position,orientation=host.pose_error(sample,target)
+        if position>.008 or orientation>4:
+            return False
+        measured=np.asarray(sample['feedback'])[:,0]
+        host.check_joint_segment(measured,measured)
+        emit(phase='park_complete',note='末端位置与姿态已回到预设初始范围。',when=when,
+             actual_xyz=(np.asarray(sample['tcp'])/1000).tolist(),target_pulses=target[:5].tolist(),
+             actual_pulses=measured[:5].tolist(),residual_counts=int(np.max(np.abs(target[:5]-measured[:5]))),
+             error_mm=position*1000,orientation_error_deg=orientation)
+        return True
+
+    if at_initial_pose(state):
+        return state
 
     def tolerance_for(sample,goal):
         origin=np.asarray(sample['feedback'])[:,0]
@@ -134,19 +145,13 @@ def return_to_initial(robot,*,when,empty=False):
         except (SettledShortfall,TrajectoryIncomplete) as exc:
             state=robot.state()
             robot.check_joint_readiness(state)
-            if attempt or state.get('result')!=str(exc):
+            if state.get('result')!=str(exc):
                 raise
-        else:
-            residual=state['park_residual_ticks']
-            permitted=state['park_tolerance_ticks']
-            if residual<=permitted:
-                actual=np.asarray(state['feedback'])[:,0]
-                emit(phase='park_complete',note=f'已停稳回位，J1–J5 最大残差 {residual} 计数。',when=when,
-                     actual_xyz=(np.asarray(state['tcp'])/1000).tolist(),target_pulses=target[:5].tolist(),
-                     actual_pulses=actual[:5].tolist(),residual_counts=residual,tolerance_ticks=permitted)
-                return state
-            if attempt:
-                raise MotionRefused(f'回位停稳，残差 {residual} 计数，超过 {permitted} 计数的到位容差')
+        if at_initial_pose(state):
+            return state
+        if attempt:
+            position,orientation=host.pose_error(state,target)
+            raise MotionRefused(f'已停稳，初始位姿尚未达到（末端相差 {position*1000:.1f} mm，姿态相差 {orientation:.1f}°）')
         emit(phase='joint_replan',note='按实测关节位置重新规划一次回位。',when=when)
 
 
@@ -304,6 +309,7 @@ class PickPlace(Hover):
     TABLE_SEPARATION_M=.040
     CLEARANCE_MARGIN_M=.015
     CONTACT_POSITION_TOLERANCE_M=.030
+    RELEASE_INSET_M=.025
     OPEN_PULSE=GRIPPER_OPEN_PULSE
     CLOSE_PULSE=GRIPPER_CLOSE_PULSE
 
@@ -700,20 +706,36 @@ class PickPlace(Hover):
         if self.gripped_at is not None and self.release_ready(state):
             return np.asarray(state['tcp'])/1000
         rim=self.container_rim_z if self.container_rim_z is not None else self.robot.config['table_z_m']
-        # Try the center first. Move inward from the corners before considering
-        # another point so that a nearby reachable spot is still over the opening.
         center=np.asarray(center)
+        outline=np.asarray(self.container_opening,np.float32)
+        origin=np.asarray(state['tcp'])/1000
+        heights=dict.fromkeys((max(.22,rim+.10,clearance+.018),max(.20,clearance+.018),
+                              max(.19,clearance+.018),clearance+.018))
         options=[center]
-        if self.container_opening is not None:
-            options.extend(center+.3*(np.asarray(self.container_opening)-center))
-        for xy in options:
-            for z in dict.fromkeys((max(.22,rim+.10,clearance+.018),max(.20,clearance+.018),clearance+.018)):
-                target=np.array([*xy,z])
-                try:
-                    self.carry_path(state,target,clearance_z=clearance)
-                except (RuntimeError,ValueError):
-                    continue
-                return target
+        for fraction in (.25,.4,.5):
+            options.extend(center+fraction*(outline-center))
+        candidates=[np.array([*xy,z]) for xy in options
+                    if cv2.pointPolygonTest(outline,tuple(xy),True)>=self.RELEASE_INSET_M+.004
+                    for z in heights]
+        fixed_routes=[]
+        for target in candidates:
+            if not self.fixed_elbow_pitches(state,target):
+                continue
+            try:
+                route=self.fixed_elbow_path(state,origin,target)
+                self.check_carry_height(state,route,clearance)
+            except (RuntimeError,ValueError):
+                continue
+            inset=cv2.pointPolygonTest(outline,tuple(target[:2]),True)
+            fixed_routes.append((self.route_cost(state,route)-4000*inset,target))
+        if fixed_routes:
+            return min(fixed_routes,key=lambda option:option[0])[1]
+        for target in candidates:
+            try:
+                self.carry_path(state,target,clearance_z=clearance)
+            except (RuntimeError,ValueError):
+                continue
+            return target
         raise MotionRefused('容器开口内未找到满足净空和关节行程的放置位置')
 
     def release_ready(self,state):
@@ -721,7 +743,7 @@ class PickPlace(Hover):
             return False
         tcp=np.asarray(state['tcp'])/1000
         inset=cv2.pointPolygonTest(np.asarray(self.container_opening,np.float32),tuple(tcp[:2]),True)
-        return inset>=.025 and tcp[2]>=self.transfer_height()+.008
+        return inset>=self.RELEASE_INSET_M and tcp[2]>=self.transfer_height()+.008
 
     def release_pose_receipt(self,state):
         actual=np.asarray(state['tcp'])/1000
