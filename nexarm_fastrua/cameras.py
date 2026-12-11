@@ -1,6 +1,7 @@
 """RGB-D packets, calibration provenance and explicit metric frame conversion."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from io import BytesIO
 import json
@@ -134,22 +135,34 @@ class Cameras:
                     continue
                 time.sleep(.12)
             if cam == "head":
-                d = self.console.get("/api/depth")
+                # Both packets are produced by the same D405 stream. Fetch the
+                # large depth plane and its RGB frame in parallel so the next
+                # camera update cannot split a pair during transfer.
+                with ThreadPoolExecutor(max_workers=2) as requests:
+                    depth_request = requests.submit(self.console.get, "/api/depth")
+                    r = self.console.get(ROUTES[cam])
+                    d = depth_request.result()
                 if d.status_code != 200:
                     raise RuntimeError("D405 depth is unavailable")
-                depth, meta = decode_depth(d.content)
                 ds = float(d.headers["X-Camera-Time"])
-            r = self.console.get(ROUTES[cam])
+            else:
+                r = self.console.get(ROUTES[cam])
             if r.status_code != 200 or not r.content:
                 raise RuntimeError(f"Camera {cam} is unavailable")
             stamp = float(r.headers["X-Camera-Time"])
-            self._fresh(stamp)
+            try:
+                self._fresh(stamp)
+                if cam == "head":
+                    self._fresh(ds)
+            except RuntimeError as exc:
+                retry_reason = str(exc)
+                continue
             rgb = np.asarray(Image.open(BytesIO(r.content)).convert("RGB"))
             if cam == "head":
-                self._fresh(ds)
                 if abs(ds - stamp) > self.config.get("max_rgb_depth_skew_s", .045):
                     retry_reason = "RGB 与深度帧时间未对齐"
                     continue
+                depth, meta = decode_depth(d.content)
                 if depth.shape != rgb.shape[:2]:
                     raise RuntimeError("RGB and depth dimensions do not match")
                 if self.geometry is not None:
@@ -179,7 +192,8 @@ class Cameras:
             self.cache[cam] = frame
             self.sequence += 1
             return frame
-        raise RuntimeError(f"D405 多次重采后仍无法取得同步的 RGB-D 帧：{retry_reason}")
+        source = "D405 RGB-D" if cam == "head" else cam
+        raise RuntimeError(f"{source} 重采失败：{retry_reason}")
 
     def _fresh(self, stamp):
         age = time.monotonic() - stamp
