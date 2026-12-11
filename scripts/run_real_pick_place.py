@@ -14,7 +14,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
                             RemoteKernel,ScenePoseError,container_footprint,load_config,locate,forward,emit)
 from nexarm_fastrua.real_trace import picture as trace_picture
-from nexarm_fastrua.console import JawContact,joint_motion_timeout
+from nexarm_fastrua.console import GRIPPER_OPEN_PULSE,GRIPPER_CLOSE_PULSE
 
 
 def requested_park(task):
@@ -98,9 +98,8 @@ class PickPlace(Hover):
     HOVER_PITCHES=(-65.,-70.,-75.,-80.,-85.,-90.,-95.)
     TABLE_SEPARATION_M=.040
     WAYPOINT_TOLERANCE_M=.015
-    OPEN_PULSE=1191
-    CLOSE_PULSE=2350
-    JAW_SPEED=210
+    OPEN_PULSE=GRIPPER_OPEN_PULSE
+    CLOSE_PULSE=GRIPPER_CLOSE_PULSE
 
     def __init__(self,robot,cameras,objects,grasp,lift,conversation):
         super().__init__(robot,cameras,grasp,objects,conversation,True)
@@ -304,19 +303,8 @@ class PickPlace(Hover):
         return {'place_xyz':self.place.tolist(),'native_depth_points':len(p),'note':'Release above the container opening; do not insert into it'}
 
     def set_jaws(self,state,goal,*,closing=False):
-        r=self.robot
-        target=np.array(state['feedback'])[:,0]
-        initial=int(target[5])
-        if abs(initial-goal)<=5:
-            return state
-        target[5]=goal
-        angles=r.check_joint_command(state,target)
-        self.ensure_control(state)
-        contact=JawContact(initial,goal,r.vendor_model.position_for_angle) if closing else None
         started=time.monotonic()
-        r.post('jog',{'device':6,'angle':angles[5],'speed':self.JAW_SPEED})
-        reached=r.wait_motion(timeout=joint_motion_timeout(abs(goal-initial),self.JAW_SPEED),
-                              target=target,contact=contact)
+        reached=self.robot.move_jaw(state,goal,closing=closing)
         actual=reached['feedback'][5][0]
         elapsed=round(time.monotonic()-started,2)
         note='接触停稳，保持开度，等待视觉确认夹持。' if reached.get('jaw_contact') else '夹爪已停稳。'

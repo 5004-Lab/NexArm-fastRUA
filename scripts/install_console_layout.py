@@ -261,6 +261,23 @@ def install_motion_dashboard(src):
     ])
 
 
+def install_gripper(src):
+    edit_module(src / "main.js", "${gripperPanel}", [
+        ("import { calibratedJoints, tcpTelemetry }", "import { calibratedJoints, tcpTelemetry, gripperPanel, mountGripperControl }"),
+        ('        <p id="manual-state" class="manual-result" role="status"></p>\n      </form>',
+         '        <p id="manual-state" class="manual-result" role="status"></p>\n      </form>\n      ${gripperPanel}'),
+        ("const telemetry = createTelemetry();", "const telemetry = createTelemetry();\nconst updateGripper = mountGripperControl(perform);\nlet lastParkMessage;"),
+        ("function render() {", "function render() {\n  updateGripper(state, liveControl() && !busy);"),
+        ("&& !state.task && !state.moving && state.board == null;", "&& !state.task && !state.moving && !state.console_motion?.active && state.board == null;"),
+        ("    lastResult = state.result;", "    lastResult = state.result;\n"
+         "    const park = state.console_motion;\n"
+         "    if (park?.action === 'park' && park.message !== lastParkMessage) {\n"
+         "      lastParkMessage = park.message;\n"
+         "      notice(park.message, park.status === 'interrupted');\n"
+         "    }"),
+    ])
+
+
 def install_layout(console):
     path = console / "src/main.js"
     source = path.read_text(encoding="utf-8")
@@ -293,6 +310,7 @@ def install_layout(console):
     path.write_text(source, encoding="utf-8")
     install_endpoint(path.parent)
     install_motion_dashboard(path.parent)
+    install_gripper(path.parent)
 
 
 if __name__ == "__main__":

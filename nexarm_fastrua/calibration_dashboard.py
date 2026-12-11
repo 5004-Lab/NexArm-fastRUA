@@ -98,6 +98,8 @@ class CalibrationDashboard:
     @contextmanager
     def reserve(self, action):
         with self.real.lock:
+            if self.real.manual and self.real.manual.status.get("active"):
+                raise ValueError("机械臂控制台正在执行操作。")
             if self.real.calibration_action or (self.real.process is not None and self.real.process.poll() is None):
                 raise ValueError("真机任务或标定操作正在执行。")
             self.cancel.clear()

@@ -30,6 +30,34 @@ export const tcpTelemetry = `<section class="tcp-telemetry" aria-label="实时�
   </details>
 </section>`;
 
+export const gripperPanel = `<section class="gripper-control" aria-labelledby="gripper-control-title">
+  <div class="gripper-heading"><h3 id="gripper-control-title">夹爪控制</h3><output id="gripper-angle">J6 —</output></div>
+  <div class="gripper-actions">
+    <button type="button" id="gripper-open" disabled>张开</button>
+    <button type="button" id="gripper-close" disabled>闭合</button>
+  </div>
+  <p id="gripper-status" class="manual-result" role="status"></p>
+</section>`;
+
+export function mountGripperControl(perform) {
+  const open = document.querySelector('#gripper-open');
+  const close = document.querySelector('#gripper-close');
+  const angle = document.querySelector('#gripper-angle');
+  const status = document.querySelector('#gripper-status');
+  open.onclick = () => perform('jog', { device: 6, jaw: 'open' });
+  close.onclick = () => perform('jog', { device: 6, jaw: 'close' });
+  return (state, enabled) => {
+    open.disabled = close.disabled = !enabled;
+    const actual = state.connected ? state.angles?.[5] : null;
+    const measured = Number.isFinite(actual) ? `J6 ${actual.toFixed(2)}°` : 'J6 —';
+    if (angle.textContent !== measured) angle.textContent = measured;
+    const motion = state.console_motion;
+    const message = motion?.action === 'jog' ? motion.message : '';
+    if (status.textContent !== message) status.textContent = message;
+    status.classList.toggle('gripper-error', motion?.action === 'jog' && motion.status === 'interrupted');
+  };
+}
+
 function showReceipts(records, list) {
   list.replaceChildren(...records.map(record => {
     const item = document.createElement('details');
@@ -113,7 +141,7 @@ export function createTcpReadout(twin) {
     write(orientation, actual && pose?.rpy_deg ? `${vector(pose.rpy_deg)}°` : '—');
     write(offset, pose ? `${pose.tool_frame} · ${vector(pose.offset_mm)} mm` : '—');
     const phase = state.motion_phase;
-    write(motion, !state.connected ? '等待反馈' : phase ? `执行中 · ${phase.index}/${phase.total} 段` :
+    write(motion, !state.connected ? '等待反馈' : state.console_motion?.active ? state.console_motion.message : phase ? `执行中 · ${phase.index}/${phase.total} 段` :
       state.moving || state.task || state.board != null ? '执行中' : '待命');
   };
 }

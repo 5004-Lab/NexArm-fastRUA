@@ -41,6 +41,12 @@
 .joint-actions button { margin-left: 0; white-space: nowrap; }
 .manual-result { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
 .manual-result:empty { display: none; }
+.gripper-control { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 5px 10px; padding: 8px 10px; border-top: 1px solid var(--line); }
+.gripper-heading, .gripper-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 9px; }
+.gripper-heading h3 { margin: 0; font-size: 14px; }
+.gripper-heading output { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.gripper-control .manual-result { grid-column: 1 / -1; }
+.gripper-control .gripper-error { color: #97392d; }
 .tcp-telemetry { border: 1px solid var(--line); min-width: 0; }
 .tcp-heading, .tcp-footer {
   display: flex;
@@ -148,6 +154,7 @@
   .command-column .coordinate-panel > .panel-header { grid-column: 1 / -1; }
   .command-column .coordinate-content { align-content: start; }
   .command-column .manual-form { border-top: 0; border-left: 1px solid var(--line); }
+  .command-column .gripper-control { grid-column: 1 / -1; }
   #page-control > .visuals { grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); }
 }
 

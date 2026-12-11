@@ -14,6 +14,7 @@ from zipfile import ZipFile
 from . import calibration_dashboard as calibration
 from .console_history import HistoryIndex
 from .motion_receipts import Geometry, MOTION_ACTIONS, Receipts
+from .manual_motion import ManualMotion
 from .real_jobs import RealJobs,media_path
 from .workbench_shell import render_shell
 
@@ -29,6 +30,8 @@ def application(base,host,port,sim_port=18881,*,history_database=None,console_so
     dashboard=calibration.CalibrationDashboard(real)
     history=HistoryIndex(history_database) if history_database else None
     receipts=Receipts(geometry) if geometry else None
+    manual=ManualMotion(real,receipts,calibration.CONFIG) if geometry else None
+    real.manual=manual
     if receipts:
         receipts.serve(upstream_port)
 
@@ -36,10 +39,21 @@ def application(base,host,port,sim_port=18881,*,history_database=None,console_so
         def reply(self, code, value, **headers):
             if receipts and code == 200 and self.command == 'GET' and self.path == '/api/state':
                 value['tool_pose'] = receipts.geometry.live_pose(value)
+                value['console_motion'] = manual.status
             return super().reply(code, value, **headers)
 
         def relay(self, path, body=None):
             action = path.removeprefix('/api/')
+            if manual is not None and body is not None and action in MOTION_ACTIONS:
+                try:
+                    payload = json.loads(body)
+                    opening = payload.get('jaw') if action == 'jog' and isinstance(payload, dict) else None
+                    if action == 'park' or opening is not None:
+                        return self.reply(200, manual.start(action, self.headers.get('X-Operator'), opening))
+                    if manual.status.get('active'):
+                        return self.reply(409, {'error':'机械臂正在执行复位或夹爪操作'})
+                except calibration.EXPECTED_ERRORS as error:
+                    return self.reply(409, {'error':str(error)})
             if receipts is None or body is None or action not in MOTION_ACTIONS:
                 return super().relay(path, body)
             submitted = time.time()

@@ -13,6 +13,9 @@ import httpx
 import numpy as np
 
 _STOPPED_RESULTS = ("坐标运动已停稳", "关节运动已停稳", "坐标运动完成", "关节运动完成", "J6 单轴运动已停稳")
+GRIPPER_OPEN_PULSE = 1191
+GRIPPER_CLOSE_PULSE = 2350
+GRIPPER_SPEED = 210
 
 
 def joint_motion_timeout(span, speed=165):
@@ -328,33 +331,58 @@ class Console:
             raise MotionRefused(f"运动前路径规划未通过：{exc}") from exc
         return [self.vendor_model.angle(i, int(pulse)) for i, pulse in enumerate(target)]
 
-    def park(self):
-        """Plan the configured park pose before taking control of the arm."""
-        state = self.state()
+    def park_plan(self, state):
+        """Use the NexArm park planner and hold the measured jaw aperture."""
         self.check_joint_readiness(state)
         model = self.vendor_model
         if model is None:
             raise MotionRefused("复位需要已加载的 NexArm 关节模型")
         positions = np.asarray(state["feedback"])[:,0]
-        goal = np.asarray(model.SETUP["park_positions"])
+        goal = np.asarray(model.SETUP["park_positions"], int).copy()
+        goal[5] = positions[5]
         if np.array_equal(goal, positions):
-            return dict(state, already_parked=True)
+            return {"positions": goal.tolist(), "phases": [], "path": [model.tcp(positions)]}
         try:
-            plan = model.plan_park(positions.tolist(), model.joint_limits(positions))
+            nominal = model.plan_park(positions.tolist(), model.joint_limits(positions))
+            phases = [(phase["name"], [*phase["positions"][:5], int(positions[5])]) for phase in nominal["phases"]]
+            return model.stage_path(positions.tolist(), phases, model.joint_limits(positions))
         except ValueError as exc:
             raise MotionRefused(f"复位前无法规划路径：{exc}") from exc
-        for phase in plan["phases"]:
-            target = np.asarray(phase["positions"])
+
+    def park(self, plan=None, *, progress=None):
+        state = self.state()
+        if plan is None:
+            plan = self.park_plan(state)
+        goal = np.asarray(plan["positions"])
+        for index, phase in enumerate(plan["phases"], 1):
+            target = np.asarray(phase["positions"], int).copy()
             state = self.state()
             positions = np.asarray(state["feedback"])[:,0]
+            target[5] = positions[5]
             if np.array_equal(target, positions):
                 continue
             angles = self.check_joint_command(state, target)
             self._claim_control()
-            self.post("move-joints", {"angles": angles})
+            if progress is not None:
+                progress(index, len(plan["phases"]), phase["name"])
+            self.post("move-joints", {"angles": [*angles[:5], None]})
             state = self.wait_motion(timeout=joint_motion_timeout(np.max(np.abs(target - positions))),target=target)
-        final_error = int(np.max(np.abs(goal - np.asarray(state["feedback"])[:,0])))
+        actual = np.asarray(state["feedback"])[:, 0]
+        final_error = int(np.max(np.abs(goal[:5] - actual[:5])))
         return dict(state, park_residual_ticks=final_error)
+
+    def move_jaw(self, state, goal, *, closing=False):
+        target = np.asarray(state["feedback"], int)[:, 0].copy()
+        initial = int(target[5])
+        if abs(initial - goal) <= 5:
+            return state
+        target[5] = goal
+        angles = self.check_joint_command(state, target)
+        self._claim_control()
+        contact = JawContact(initial, goal, self.vendor_model.position_for_angle) if closing else None
+        self.post("jog", {"device": 6, "angle": angles[5], "speed": GRIPPER_SPEED})
+        return self.wait_motion(timeout=joint_motion_timeout(abs(goal-initial), GRIPPER_SPEED),
+                                target=target, contact=contact)
 
     def move(self, xyz):
         failures = self.gates()
