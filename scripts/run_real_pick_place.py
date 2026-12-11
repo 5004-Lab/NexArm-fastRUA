@@ -666,7 +666,7 @@ class PickPlace(Hover):
         pitch=float(self.robot.native.angles(state)[1:4].sum())
         return min(abs(pitch-option) for option in self.PICK_PITCHES)<=6
 
-    def staged_grasp(self,state,origin):
+    def staged_grasp(self,state,origin,*,previous_pitch=None):
         """Center the open fingers above an inner-workspace target before descending."""
         aligned=self.grasp.copy()
         aligned[2]+=.035
@@ -674,6 +674,8 @@ class PickPlace(Hover):
             raise MotionRefused('末端高度不足，需先抬高再对准近处目标')
         best=None
         for pitch in self.PICK_PITCHES:
+            if previous_pitch is not None and abs(pitch-previous_pitch)<1:
+                continue
             try:
                 first=self.plan_motion(state,origin,aligned,pitch)
                 self.check_carry_height(state,first,aligned[2]-.005)
@@ -808,6 +810,7 @@ class PickPlace(Hover):
                 or abs(state['feedback'][5][0]-self.OPEN_PULSE)>12):
             raise error
         actual=np.asarray(state['tcp'])/1000
+        failed=(state.get('fastrua_motion_outcome') or {}).get('target')
         if self.grasp_aligned(state):
             emit(phase='arrival_correction',note='下探停止后，实测位姿仍在夹持截面内。')
             return self.motion_result(state,float(np.linalg.norm(self.goal-actual)*1000))
@@ -821,7 +824,11 @@ class PickPlace(Hover):
         self.cameras.invalidate()
         self.prepare_grasp(state,require_fresh=True)
         self.goal=self.grasp
-        route,_=self.grasp_and_separate(state)
+        previous_pitch=None
+        if failed is not None:
+            native=self.robot.native
+            previous_pitch=float(((np.asarray(failed)*native.slope+native.intercept)/10)[1:4].sum())
+        route,_=self.staged_grasp(state,np.asarray(state['tcp'])/1000,previous_pitch=previous_pitch)
         state=self.follow_route(state,route,None)
         return self.motion_result(state,float(np.linalg.norm(self.goal-np.asarray(state['tcp'])/1000)*1000))
 
@@ -987,14 +994,14 @@ class PickPlace(Hover):
             return target
         raise MotionRefused('容器开口内未找到满足净空和关节行程的放置位置')
 
-    def release_ready(self,state):
+    def release_ready(self,state,*,reserve_m=0.):
         if self.container_opening is None or self.gripped_at is None:
             return False
         tcp=np.asarray(state['tcp'])/1000
         inset=cv2.pointPolygonTest(np.asarray(self.container_opening,np.float32),tuple(tcp[:2]),True)
         # The extra travel margin is for chord deviation during interpolation.
         # At a stationary release there is no chord to account for.
-        return inset>=self.RELEASE_INSET_M and tcp[2]>=self.transfer_height()
+        return inset>=self.RELEASE_INSET_M and tcp[2]>=self.transfer_height()+reserve_m
 
     def release_retreat(self,state,target):
         """Lift in place if a stop left the held object low inside the opening."""
@@ -1020,11 +1027,11 @@ class PickPlace(Hover):
 
     def prepare_release(self,state):
         self.robot.check_joint_readiness(state)
-        if self.release_ready(state):
+        if self.release_ready(state,reserve_m=.004):
             time.sleep(.18)
             state=self.robot.state()
             self.robot.check_joint_readiness(state)
-            if self.release_ready(state):
+            if self.release_ready(state,reserve_m=.004):
                 return state
         if not self.closed or self.gripped_at is None:
             raise MotionRefused('没有已测量的持物位姿，无法补偿松爪位置')
@@ -1046,13 +1053,13 @@ class PickPlace(Hover):
             except (SettledShortfall,TrajectoryIncomplete) as exc:
                 state=self.robot.state()
                 self.robot.check_joint_readiness(state)
-                if state.get('result')!=str(exc) or not self.release_ready(state):
+                if state.get('result')!=str(exc) or not self.release_ready(state,reserve_m=.004):
                     raise
                 break
         time.sleep(.18)
         state=self.robot.state()
         self.robot.check_joint_readiness(state)
-        if not self.release_ready(state):
+        if not self.release_ready(state,reserve_m=.004):
             raise MotionRefused('补偿后实际夹爪仍未进入容器开口的松爪区')
         return state
 
@@ -1202,7 +1209,7 @@ class PickPlace(Hover):
             self.release_before=self.cameras.capture('external',refresh=True).rgb.copy()
             trace_picture(self.release_before,'松爪前 · 外部相机',camera='external')
             state=self.robot.state()
-            if self.container_opening is not None and not self.release_ready(state):
+            if self.container_opening is not None and not self.release_ready(state,reserve_m=.004):
                 state=self.prepare_release(state)
         goal=self.CLOSE_PULSE if close else self.OPEN_PULSE
         self.action_count+=1
