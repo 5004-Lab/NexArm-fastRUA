@@ -112,18 +112,23 @@ class Cameras:
     def invalidate(self):
         self.cache.clear()
 
-    def capture(self, cam="head", *, refresh=False):
+    def capture(self, cam="head", *, refresh=False, not_before=None):
         cam = name(cam)
-        if cam in self.cache and not refresh:
+        if cam in self.cache and not refresh and not_before is None:
             frame = self.cache[cam]
             if time.monotonic() - frame.stamp > self.config.get("max_snapshot_age_s", 60):
                 raise RuntimeError("Cached observation expired; call robot.look before measuring")
             return frame
         wrist_mounted = cam == "head" and self.config.get("camera_mount") == "wrist"
-        settle_deadline = time.monotonic() + 3.0 if wrist_mounted else None
+        if not_before is not None:
+            deadline, attempts = time.monotonic() + 5, 24
+            query = f"?after={not_before}"
+        else:
+            deadline, attempts = (time.monotonic() + 3, 12) if wrist_mounted else (None, 4)
+            query = ""
         retry_reason = "RGB 与深度帧时间未对齐"
-        for _ in range(12 if wrist_mounted else 4):
-            if settle_deadline is not None and time.monotonic() >= settle_deadline:
+        for _ in range(attempts):
+            if deadline is not None and time.monotonic() >= deadline:
                 break
             depth, meta = None, None
             before = None
@@ -139,21 +144,29 @@ class Cameras:
                 # large depth plane and its RGB frame in parallel so the next
                 # camera update cannot split a pair during transfer.
                 with ThreadPoolExecutor(max_workers=2) as requests:
-                    depth_request = requests.submit(self.console.get, "/api/depth")
-                    r = self.console.get(ROUTES[cam])
+                    depth_request = requests.submit(self.console.get, "/api/depth" + query)
+                    r = self.console.get(ROUTES[cam] + query)
                     d = depth_request.result()
+                if not_before is not None and (r.status_code == 204 or d.status_code == 204):
+                    retry_reason = "仍在等待采集操作之后的 RGB 与深度帧"
+                    time.sleep(.08)
+                    continue
                 if d.status_code != 200:
                     raise RuntimeError("D405 depth is unavailable")
                 ds = float(d.headers["X-Camera-Time"])
             else:
-                r = self.console.get(ROUTES[cam])
+                r = self.console.get(ROUTES[cam] + query)
+                if not_before is not None and r.status_code == 204:
+                    retry_reason = "仍在等待采集操作之后的 RGB 帧"
+                    time.sleep(.08)
+                    continue
             if r.status_code != 200 or not r.content:
                 raise RuntimeError(f"Camera {cam} is unavailable")
             stamp = float(r.headers["X-Camera-Time"])
             try:
-                self._fresh(stamp)
+                self._fresh(stamp, not_before=not_before)
                 if cam == "head":
-                    self._fresh(ds)
+                    self._fresh(ds, not_before=not_before)
             except RuntimeError as exc:
                 retry_reason = str(exc)
                 continue
@@ -195,8 +208,13 @@ class Cameras:
         source = "D405 RGB-D" if cam == "head" else cam
         raise RuntimeError(f"{source} 重采失败：{retry_reason}")
 
-    def _fresh(self, stamp):
-        age = time.monotonic() - stamp
+    def _fresh(self, stamp, *, not_before=None):
+        now = time.monotonic()
+        if not_before is not None:
+            if not not_before <= stamp <= now:
+                raise RuntimeError("相机返回了采集操作之前的图像")
+            return
+        age = now - stamp
         if not 0 <= age <= self.config.get("max_frame_age_s", .5):
             raise RuntimeError(f"Stale camera frame ({age:.3f}s); run the agent on the robot host")
 

@@ -134,7 +134,7 @@ class CalibrationDashboard:
             if mode == "external":
                 record.update(self.capture_external(console, cameras, config, sample, columns, rows))
             else:
-                frame = cameras.capture("head", refresh=True)
+                frame = cameras.capture("head", not_before=time.monotonic())
                 record.update(stamp=frame.stamp, intrinsics=frame.metadata["intrinsics"],
                               geometry_sha256=frame.metadata.get("geometry_sha256"))
                 if mode == "wrist":
@@ -163,7 +163,7 @@ class CalibrationDashboard:
         if not Cameras._pose_ready(before):
             raise ValueError("请等机械臂停稳后采集。")
         time.sleep(.12)
-        frame = cameras.capture("external", refresh=True)
+        frame = cameras.capture("external", not_before=time.monotonic())
         after = console.state()
         if (not Cameras._pose_ready(after)
                 or np.max(np.abs(np.asarray(before["angles"][:5]) - np.asarray(after["angles"][:5]))) > .25
