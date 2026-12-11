@@ -39,7 +39,17 @@
       </div>
     </section>
     <section class="cal-panel cal-view" aria-label="相机与棋盘">
-      <div class="section-title"><div class="cal-title-group"><h2>采集画面</h2><span id="camera-label" class="subtle"></span></div><button class="primary" id="capture" type="button" disabled>采集样本</button></div>
+      <div class="section-title">
+        <div class="cal-title-group"><h2>采集画面</h2><span id="camera-label" class="subtle"></span></div>
+        <div class="cal-actions">
+          <button id="capture" type="button" disabled>手动采样</button>
+          <button class="primary" id="auto" type="button" disabled>自动标定</button>
+          <button class="stop" id="stop" type="button" disabled>停止运动</button>
+        </div>
+      </div>
+      <div id="auto-progress" class="auto-progress" role="status" aria-live="polite" hidden>
+        <strong id="auto-stage"></strong><span id="auto-message"></span><output id="auto-count"></output>
+      </div>
       <div class="images">
         <figure><figcaption><span id="live-label">实时画面</span><button type="button" id="view-toggle" hidden>查看深度</button></figcaption><div class="image"><img id="live" alt="标定相机实时画面"></div></figure>
         <figure><figcaption id="preview-label">采集画面</figcaption><div class="image"><img id="preview" alt="采集图像与棋盘角点" hidden><span id="preview-empty">等待采集</span></div></figure>
@@ -49,9 +59,10 @@
       <div class="section-title"><h2>机械臂姿态</h2><span id="tcp">TCP —</span></div>
       <div class="cal-tool-pose"><span id="tool-pose">R / P / Y —</span><span id="tool-offset">工具点 —</span></div>
       <div class="panel-body arm">
-        <div class="arm-tools"><label>点动步长 <select id="step"><option value="1">1°</option><option value="2" selected>2°</option><option value="5">5°</option></select></label><button type="button" class="stop" id="stop" disabled>停止点动</button></div>
+        <div class="arm-tools"><label>点动步长 <select id="step"><option value="1">1°</option><option value="2" selected>2°</option><option value="5">5°</option></select></label></div>
         <div id="joints"></div>
         <p class="hint" id="motion-hint">点动按钮会立即移动相应关节。</p>
+        <details class="record-details" id="auto-log" hidden open><summary>自动标定记录</summary><div id="auto-steps" class="motions"></div></details>
         <details class="record-details"><summary>姿态操作记录</summary><div class="motions" id="motions"><p class="empty">等待点动。</p></div></details>
       </div>
     </section>

@@ -67,17 +67,17 @@ def draw_board(rgb, corners, columns, rows):
     return Image.fromarray(preview)
 
 
-def capture_board(frame, output, *, columns, rows, square_mm, save_failure=True):
+def capture_board(frame, output, *, columns, rows, square_mm, save_failure=True, corners=None):
     if not frame.metadata.get("rgb_depth_registered"):
         raise ValueError("Chessboard pose requires rectified color intrinsics and registered native depth")
     output = Path(output)
-    if not save_failure:
+    if corners is None and not save_failure:
         corners = board_corners(frame.rgb, columns, rows)
     output.mkdir(parents=True, exist_ok=False)
     Image.fromarray(frame.rgb).save(output/"rgb.jpg")
     np.save(output/"depth_m.npy", frame.depth)
     (output/"camera_metadata.json").write_text(json.dumps(frame.metadata, indent=2), encoding="utf-8")
-    if save_failure:
+    if corners is None:
         corners = board_corners(frame.rgb, columns, rows)
     draw_board(frame.rgb, corners, columns, rows).save(output/"corners.jpg")
     result = estimate_pose(corners, columns, rows, square_mm/1000, frame.metadata["intrinsics"])

@@ -1,7 +1,8 @@
-"""Persistent calibration sessions and operator-controlled pose capture."""
+"""Persistent calibration sessions, pose capture and automatic calibration runs."""
 
 from contextlib import contextmanager
 import json
+import logging
 import re
 import threading
 import time
@@ -12,6 +13,7 @@ import numpy as np
 from PIL import Image
 
 from . import ROOT
+from .auto_calibration import AutomaticCalibration
 from .calibration_workflows import MODES, depth_observation, solve
 from .cameras import Cameras
 from .chessboard import board_corners, capture_board, draw_board, object_points
@@ -69,6 +71,7 @@ class CalibrationDashboard:
         self.command_lock = threading.Lock()
         self.cancel = threading.Event()
         self.console = None
+        self.automatic_session = None
 
     def status(self, identifier=None):
         sessions = [read(path) for path in sorted(DATA.glob("*/session.json"), reverse=True)[:30]]
@@ -80,8 +83,12 @@ class CalibrationDashboard:
             rows = [sample_summary(folder, read(path)) for path in sorted(folder.glob("sample-*/sample.json"))]
             reports = sorted(folder.glob("report-*.json"), reverse=True)
             report = read(reports[0]) if reports else None
+            auto_path = folder / "automatic.json"
+            automatic = read(auto_path) if auto_path.exists() else None
+            if automatic and automatic["active"] and self.automatic_session != identifier:
+                automatic.update(active=False, stage="interrupted", message="服务已重启，已采样本可查看和继续手工求解。")
             current = [row["id"] for row in rows if not row["error"] and not row["excluded"]]
-            result.update(session=read(folder / "session.json"), samples=rows, report=report,
+            result.update(session=read(folder / "session.json"), samples=rows, report=report, automatic=automatic,
                           stale=bool(report and report["sample_ids"] != current),
                           calculations=[{k: entry[k] for k in ("at", "passed", "error", "filename")}
                                         for entry in (read(path) for path in reports[:20])],
@@ -115,26 +122,26 @@ class CalibrationDashboard:
         write(folder / "session.json", session)
         return session
 
-    def capture(self, folder, session):
+    def capture(self, folder, session, *, frame=None, corners=None):
         config = load_config(CONFIG)
         mode = session["mode"]
         if mode == "rgbd":
             # Sensor alignment uses synchronized image timestamps and a stationary board.
             config["camera_mount"] = "fixed"
-        console = Console(config)
         slot = max((int(p.name.split("-")[-1]) for p in folder.glob("sample-*")), default=0) + 1
         if slot > 60:
-            console.close()
             raise ValueError("本会话已记录 60 次采集，请新建会话。")
+        console = Console(config) if frame is None else None
         sample = folder / f"sample-{slot:03d}"
         record = {"id": sample.name, "at": time.time(), "error": None, "excluded": False}
         columns, rows = session["columns"], session["rows"]
         try:
-            cameras = Cameras(console, config)
             if mode == "external":
+                cameras = Cameras(console, config)
                 record.update(self.capture_external(console, cameras, config, sample, columns, rows))
             else:
-                frame = cameras.capture("head", not_before=time.monotonic())
+                if frame is None:
+                    frame = Cameras(console, config).capture("head", not_before=time.monotonic())
                 record.update(stamp=frame.stamp, intrinsics=frame.metadata["intrinsics"],
                               geometry_sha256=frame.metadata.get("geometry_sha256"))
                 if mode == "wrist":
@@ -143,7 +150,8 @@ class CalibrationDashboard:
                         raise ValueError("缺少已校准的 NexArm 六轴位姿。")
                     record.update(T_base_mounts=mounts, kinematics_sha256=frame.metadata["kinematics_sha256"],
                                   feedback=frame.metadata["robot_feedback"], tcp_mm=(np.asarray(mounts["firmware_tcp"])[:3,3]*1000).tolist())
-                record.update(capture_board(frame, sample, columns=columns, rows=rows, square_mm=session["square_mm"]))
+                record.update(capture_board(frame, sample, columns=columns, rows=rows,
+                                            square_mm=session["square_mm"], corners=corners))
                 if mode == "rgbd":
                     depth = depth_observation(record)
                     record["depth_summary"] = {key: depth[key] for key in ("distance_mm", "valid_percent", "valid_corners")}
@@ -152,7 +160,8 @@ class CalibrationDashboard:
         except EXPECTED_ERRORS as exc:
             record["error"] = str(exc)
         finally:
-            console.close()
+            if console is not None:
+                console.close()
         sample.mkdir(exist_ok=True)
         write(sample / "sample.json", record)
         return sample_summary(folder, record)
@@ -249,15 +258,86 @@ class CalibrationDashboard:
 
     def stop(self):
         with self.command_lock:
-            if self.real.calibration_action == "jog":
+            if self.real.calibration_action in ("jog", "auto"):
                 self.cancel.set()
                 if self.console:
                     self.console.stop()
         return {"ok": True}
 
+    def start_automatic(self, folder, session):
+        if session["mode"] not in ("wrist", "rgbd"):
+            raise ValueError("自动调姿适用于固定棋盘和腕部 D405。外部相机模式需把棋盘刚性安装在末端。")
+        reservation = self.reserve("auto")
+        reservation.__enter__()
+        try:
+            if any(folder.glob("sample-*/sample.json")):
+                session = self.create(session)
+                folder = session_folder(session["id"])
+        except BaseException:
+            reservation.__exit__(None, None, None)
+            raise
+        self.automatic_session = session["id"]
+        path = folder / "automatic.json"
+        progress = {"active": True, "stage": "starting", "message": "正在读取 D405 和六轴反馈。",
+                    "at": time.time(), "steps": [], "target": 16 if session["mode"] == "wrist" else 4}
+
+        def publish(stage, message, **details):
+            progress.update(stage=stage, message=message, active=stage not in ("done", "stopped", "failed"))
+            progress.update(details)
+            event = {"stage": stage, "message": message, "at": time.time(), **details}
+            progress["steps"] = [*progress["steps"], event]
+            write(path, progress)
+
+        def run():
+            try:
+                config = load_config(CONFIG)
+                with self.command_lock:
+                    if self.cancel.is_set():
+                        raise RuntimeError("自动标定已停止。")
+                    self.console = Console(config, allow_motion=True, receipt_source="calibration")
+                try:
+                    automation = AutomaticCalibration(
+                        self.console, config, session, self.cancel, self.command_lock, publish,
+                        samples=lambda: [read(p) for p in sorted(folder.glob("sample-*/sample.json"))],
+                        capture=lambda frame, corners: self.capture(folder, session, frame=frame, corners=corners),
+                        calculate=lambda: self.calculate(folder, session),
+                    )
+                    report = automation.run()
+                    if self.cancel.is_set():
+                        publish("stopped", "自动标定已停止，已采样本已保存。")
+                    else:
+                        publish("done" if report["passed"] else "failed",
+                                "自动标定与验证通过。" if report["passed"] else report["error"] or "已计算，精度验证未通过。")
+                finally:
+                    with self.command_lock:
+                        console, self.console = self.console, None
+                        console.close()
+            except Exception as exc:
+                if not isinstance(exc, EXPECTED_ERRORS):
+                    logging.exception("Automatic calibration failed")
+                if self.cancel.is_set():
+                    publish("stopped", "自动标定已停止，已采样本已保存。")
+                else:
+                    publish("failed", str(exc) or "自动标定中断。")
+            finally:
+                self.automatic_session = None
+                reservation.__exit__(None, None, None)
+
+        try:
+            write(path, progress)
+            threading.Thread(target=run, name="nexarm-auto-calibration", daemon=True).start()
+        except BaseException:
+            self.automatic_session = None
+            reservation.__exit__(None, None, None)
+            raise
+        return {"ok": True, "id": session["id"]}
+
     def operate(self, action, data):
         if action == "stop":
             return self.stop()
+        if action == "auto":
+            folder = session_folder(data.get("id"))
+            return self.start_automatic(folder, read(folder / "session.json"))
         with self.reserve(action):
             if action == "create":
                 return self.create(data)

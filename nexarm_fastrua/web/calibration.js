@@ -1,9 +1,9 @@
 const $ = (id) => document.getElementById(id);
 const apiRoot = '/fastrua/api/real/calibration/';
 const modes = {
-  wrist: { camera: '腕部 D405', view: 'head', hint: '把棋盘固定在桌面。移动腕部，让整盘在不同距离和至少两个转动方向下可见。建议采集 16–20 个姿态。' },
+  wrist: { camera: '腕部 D405', view: 'head', hint: '固定桌面棋盘，清空机械臂工作区后点击「自动标定」。系统自动调整取景、采样并计算留出误差。' },
   external: { camera: '固定外部 RGB 相机', view: 'external', hint: '固定外部相机，把棋盘刚性安装在末端。采集多个位置、距离及倾斜角度，覆盖画面不同区域。' },
-  rgbd: { camera: '腕部 D405', view: 'head', hint: '让棋盘在 D405 视野里完整可见，采集近、中、远三个以上距离，整体跨度至少 50 mm。' },
+  rgbd: { camera: '腕部 D405', view: 'head', hint: '固定桌面棋盘，清空机械臂工作区后可自动采集近、中、远距离。深度验证需要至少 50 mm 的距离跨度。' },
 };
 const names = ['J1 底座', 'J2 肩部', 'J3 肘部', 'J4 腕部俯仰', 'J5 腕部滚转'];
 let mode = 'wrist';
@@ -124,7 +124,8 @@ function renderSamples() {
       row.append(first, el('td', stamp(sample.at)), el('td', sample.error ? '采集失败' : sample.excluded ? '已排除' : '有效', sample.error ? 'bad-text' : ''), el('td', quality), action);
       return row;
     }));
-    selectSample(samples.some((sample) => sample.id === selected) ? selected : samples.at(-1)?.id || '');
+    const latest = data.automatic?.active ? samples.findLast((sample) => !sample.error) : null;
+    selectSample(latest?.id || (samples.some((sample) => sample.id === selected) ? selected : samples.at(-1)?.id || ''));
   }
   return [valid, required];
 }
@@ -185,12 +186,41 @@ function render() {
   }
   $('capture').disabled = Boolean(!id || busy || (mode !== 'rgbd' && !ready) || robot.moving || robot.operator_busy);
   $('solve').disabled = Boolean(!id || busy || valid < required);
-  $('capture').textContent = pending === 'capture' || data.busy === 'capture' ? '正在采集…' : '采集样本';
+  $('capture').textContent = pending === 'capture' || data.busy === 'capture' ? '正在采集…' : '手动采样';
   $('solve').textContent = pending === 'solve' || data.busy === 'solve' ? '正在计算…' : '计算并验证';
-  $('stop').disabled = pending !== 'jog' && data.busy !== 'jog';
+  $('auto').hidden = mode === 'external';
+  $('auto').disabled = Boolean(!id || !ready || busy);
+  const activeMotion = ['auto', 'jog'].includes(data.busy);
+  $('stop').disabled = !activeMotion;
+  $('stop').textContent = data.busy === 'auto' ? '停止自动标定' : '停止运动';
+  renderAutomatic();
   $('create').disabled = Boolean(busy);
   $('session').disabled = Boolean(busy);
   for (const button of document.querySelectorAll('#modes button, [data-exclude]')) button.disabled = Boolean(busy);
+}
+
+function renderAutomatic() {
+  const automatic = data.automatic;
+  const panel = $('auto-progress');
+  panel.hidden = $('auto-log').hidden = !automatic;
+  if (!automatic) return;
+  const labels = { starting: '准备', recovering: '找回棋盘', planning: '选择姿态', moving: '调姿',
+    settled: '已停稳', capturing: '采样', sample: '采样结果', solving: '计算验证',
+    done: '标定通过', failed: '标定中断', stopped: '已停止', interrupted: '服务中断' };
+  panel.dataset.state = automatic.active ? '' : automatic.stage === 'done' ? 'good' : 'bad';
+  const status = [labels[automatic.stage], automatic.message, `有效样本 ${automatic.valid ?? 0} / 目标 ${automatic.target}`];
+  for (const [index, id] of ['auto-stage', 'auto-message', 'auto-count'].entries()) {
+    if ($(id).textContent !== status[index]) $(id).textContent = status[index];
+  }
+  const log = $('auto-steps');
+  const latest = automatic.steps.at(-1)?.at;
+  if (log.dataset.latest !== String(latest)) {
+    log.dataset.latest = String(latest);
+    log.replaceChildren(...automatic.steps.toReversed().map((event) => {
+      const tcp = event.tcp_mm ? ` · TCP ${event.tcp_mm.join(' / ')} mm` : '';
+      return el('p', `${stamp(event.at)} · ${labels[event.stage]} · ${event.message}${tcp}`);
+    }));
+  }
 }
 
 async function refresh() {
@@ -211,19 +241,22 @@ async function post(action, fields) {
 
 async function operate(action, fields = {}) {
   if (action === 'stop') {
-    try { await post(action, fields); feedback('已请求停止点动。'); }
+    try { await post(action, fields); feedback('已请求停止当前运动。'); await refresh(); }
     catch (error) { feedback(error.message, true); }
     return;
   }
   if (pending) return;
   pending = action;
-  feedback({ create: '正在创建会话…', capture: '正在采集并识别棋盘…', solve: '正在求解与计算留出误差…', jog: '正在点动机械臂…' }[action] || '正在更新样本…');
+  feedback({ create: '正在创建会话…', auto: '正在启动自动标定…', capture: '正在采集并识别棋盘…', solve: '正在求解与计算留出误差…', jog: '正在点动机械臂…' }[action] || '正在更新样本…');
   render();
   try {
     const result = await post(action, fields);
-    if (action === 'create') id = result.id;
+    if (action === 'create' || action === 'auto') {
+      id = result.id;
+      selected = '';
+    }
     if (action === 'capture') selected = result.id;
-    feedback(result.error || ({ create: '会话已创建。', capture: '样本已保存。', solve: '验证报告已保存。', jog: '点动结束，已收到实测位置。' }[action] || '样本选择已更新。'), Boolean(result.error));
+    feedback(result.error || ({ create: '会话已创建。', auto: '', capture: '样本已保存。', solve: '验证报告已保存。', jog: '点动结束，已收到实测位置。' }[action] ?? '样本选择已更新。'), Boolean(result.error));
   } catch (error) {
     feedback(error.message, true);
   } finally {
@@ -262,7 +295,7 @@ $('new-session').addEventListener('submit', (event) => {
   event.preventDefault();
   operate('create', { mode, columns: Number($('columns').value), rows: Number($('rows').value), square_mm: Number($('square').value) });
 });
-for (const action of ['capture', 'solve', 'stop']) $(action).addEventListener('click', () => operate(action));
+for (const action of ['auto', 'capture', 'solve', 'stop']) $(action).addEventListener('click', () => operate(action));
 updateCamera();
 refresh().then(() => {
   id = data.sessions?.find((session) => session.mode === mode)?.id || '';
