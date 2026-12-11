@@ -326,6 +326,9 @@ def main():
     observe_only=bool(args.task and block is None)
     robot=Console(config);cameras=Cameras(robot,config);kernel=None
     try:
+        if args.automatic:
+            from nexarm_fastrua.model_runtime import ensure_models
+            ensure_models(config['model_url'],lambda phase,note:emit(phase=phase,note=note))
         if args.resume_grasp or args.continue_held or observe_only:
             frame=cameras.capture('head',refresh=True);objects=[]
         else:

@@ -3,6 +3,7 @@ from http.client import HTTPConnection
 import json
 from pathlib import Path
 import secrets
+import sqlite3
 from urllib.parse import urlsplit,parse_qs
 import time
 import gzip
@@ -11,6 +12,7 @@ from shutil import copyfileobj
 from tempfile import TemporaryFile
 from zipfile import ZipFile
 from . import calibration_dashboard as calibration
+from .console_history import HistoryIndex
 from .real_jobs import RealJobs,media_path
 
 WEB=Path(__file__).parent/'web'
@@ -18,10 +20,11 @@ CAL_URL='/fastrua/api/real/calibration/'
 CAL_PAGE='/fastrua/real/calibration/'
 
 
-def application(base,host,port,sim_port=18881):
+def application(base,host,port,sim_port=18881,*,history_database=None):
     token=secrets.token_urlsafe(32)
     real=RealJobs()
     dashboard=calibration.CalibrationDashboard(real)
+    history=HistoryIndex(history_database) if history_database else None
     class Handler(base):
         def calibration_get(self,path,query):
             identifier=query.get('id',[None])[0]
@@ -114,6 +117,10 @@ def application(base,host,port,sim_port=18881):
 
         def do_GET(self):
             path=urlsplit(self.path).path
+            if path=='/api/history/sessions' and history is not None:
+                if not self.authorized():return
+                try:return self.reply(200,history.read())
+                except (OSError,sqlite3.Error,ValueError):return self.reply(503,{'error':'暂时无法读取历史记录'})
             if not path.startswith('/fastrua/'):
                 return super().do_GET()
             if not self.authorized():return

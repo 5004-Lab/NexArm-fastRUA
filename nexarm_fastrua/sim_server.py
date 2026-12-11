@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import ROOT, enable_upstream
+from .model_runtime import request_start
 
 enable_upstream()
 HARNESS = ROOT / 'upstream/Fast-RUA/harness'
@@ -70,6 +71,15 @@ def task_list():
     return {'tasks': tasks(), 'robot': 'Franka Panda', 'simulator': 'LIBERO / MuJoCo', 'training': False}
 
 
+@app.post('/api/sim/model/start')
+def start_model():
+    try:
+        request_start()
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+        raise HTTPException(503, str(error)) from error
+    return {'requested': True}
+
+
 @app.get('/api/sim/status')
 def status():
     with lock:
@@ -107,12 +117,17 @@ def status():
         kinds={'sim_open','start','reply','cell_start','tool_start','tool_end','tool_call_timing','finish','error'}
         result['events']=[e for e in events if e.get('kind') in kinds]
         result['turn']=max([e.get('turn',0) for e in events]+[0])
+        result['model_startup']=records(directory/'model-startup.jsonl')
         live=directory/'live'
         if (live/'state.json').is_file():
             result['live']=json.loads((live/'state.json').read_text())
             result['video_ready']=(live/'video-ready').is_file()
             result['frame_records']=records(live/'frames.jsonl')
         result['phase']='initializing'
+        if result['model_startup']:
+            startup=result['model_startup'][-1]
+            if startup['kind']=='model_loading':result['phase']='model_loading'
+            if startup['kind']=='model_start_error':result['failure_details']=[startup['text']]
         for event in result['events']:
             kind=event['kind']
             if kind in ('start','tool_call_timing'):result['phase']='thinking'
@@ -150,6 +165,7 @@ def start(request: Start):
             command = [str(SIM_PY), str(ROOT / 'scripts/sim_preview.py'), '--task', request.task,
                        '--seed', str(request.seed), '--output', str(directory)]
         else:
+            env['NEXARM_SIM_MODEL_STARTUP']=str(directory/'model-startup.jsonl')
             command = [sys.executable, str(ROOT/'scripts/run_sim_episode.py'), '--bench', 'libero',
                        '--task', request.task, '--seed', str(request.seed), '--python', str(SIM_PY),
                        '--env-file', str(SIM_ENV), '--egl', '0', '--out', str(directory / 'episode'),

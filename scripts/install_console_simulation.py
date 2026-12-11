@@ -1,12 +1,17 @@
 """Add the simulation navigation link and a gateway service override."""
 import argparse
 from pathlib import Path
+import subprocess
 
 p=argparse.ArgumentParser()
 p.add_argument('--console-source',type=Path,default=Path('/home/ztl/nexarm-console'))
 p.add_argument('--host',default='10.206.95.245')
 args=p.parse_args()
 root=Path(__file__).resolve().parents[1]
+patch=root/'deploy/console-connection.patch'
+apply=['git','-C',str(args.console_source),'apply']
+if subprocess.run([*apply,'--reverse','--check',str(patch)],capture_output=True).returncode:
+    subprocess.run([*apply,str(patch)],check=True)
 main=args.console_source/'src/main.js'
 source=main.read_text()
 if 'href="/fastrua/"' not in source:

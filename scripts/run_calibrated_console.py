@@ -8,6 +8,7 @@ sys.path.insert(0,str(ROOT))
 from nexarm_fastrua.native_kinematics import NativeGeometry
 from nexarm_fastrua.console_overlay import apply_calibration
 from nexarm_fastrua.bridge_motion import install_bridge_motion
+from nexarm_fastrua.console_history import session_index
 
 
 def main():
@@ -24,6 +25,7 @@ def main():
     metadata,signature=apply_calibration(kinematics,native,config['table_z_m'])
     from nexarm import server
     server.JOINTS=kinematics.JOINTS
+    server.History.sessions=lambda self:session_index(self.database, self.status())
     install_bridge_motion(server)
     transmit=server.Controller.transmit
     def synchronized_transmit(self,link,frame):

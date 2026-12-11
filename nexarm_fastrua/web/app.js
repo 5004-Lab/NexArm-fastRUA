@@ -1,7 +1,7 @@
 const $=s=>document.querySelector(s);
 let key='',state={},jobId='',eventsKey='',mediaKey='',videoJob='';
 for(let i=0;i<10;i++)$('#task').add(new Option(`任务 ${i}`,String(i)));
-const phases={initializing:'正在初始化模拟器',thinking:'模型推理中',decision:'模型已生成决策',tools:'正在执行工具调用',perception:'正在识别和测量',planning:'正在检查运动规划',motion:'模拟机械臂正在执行',completed:'本轮运行结束',success:'模拟器判定任务成功',failed:'运行失败',stopped:'已停止',interrupted:'运行已中断',preview:'场景已加载',idle:'等待启动'};
+const phases={model_loading:'正在加载 Fast-RUA 与 SAM3',initializing:'正在初始化模拟器',thinking:'模型推理中',decision:'模型已生成决策',tools:'正在执行工具调用',perception:'正在识别和测量',planning:'正在检查运动规划',motion:'模拟机械臂正在执行',completed:'本轮运行结束',success:'模拟器判定任务成功',failed:'运行失败',stopped:'已停止',interrupted:'运行已中断',preview:'场景已加载',idle:'等待启动'};
 const toolNames={look:'观察画面',image:'读取图像',camera:'读取相机',find:'识别目标',measure:'测量目标',to_world:'像素转三维坐标',to_pixel:'投影到图像',goto:'移动机械臂',gripper:'夹爪开合',wait:'等待仿真',state:'读取状态',task:'读取任务',things:'读取已识别物体',home:'返回初始位姿'};
 const clock=n=>`${String(Math.floor(n/60)).padStart(2,'0')}:${String(Math.floor(n%60)).padStart(2,'0')}`;
 const media=path=>`/fastrua/api/sim/media?path=${encodeURIComponent(path)}`;
@@ -11,6 +11,7 @@ async function request(path,body){
 }
 function error(message){$('#error').textContent=message||'';$('#error').hidden=!message;}
 function failure(s){
+  const startup=s.model_startup?.find(e=>e.kind==='model_start_error');if(startup)return startup.text;
   const raw=(s.failure_details||s.result?.errors||[]).join('\n');
   if(/context|token.*budget/i.test(raw))return '模型上下文长度超过服务配置，本轮被接口中断。'+raw;
   if(/out of memory/i.test(raw))return 'GPU 显存不足，推理中断。'+raw;
@@ -35,7 +36,8 @@ function event(title,text,t,extra,failed=false){
 function timeline(s){
   const list=[],cells=s.activity||[],byTurn=new Map(cells.map(c=>[c.turn,c])),byCell=new Map(cells.map(c=>[c.cell,c]));
   const ended=new Map((s.events||[]).filter(e=>e.kind==='tool_end'&&e.tool_id).map(e=>[e.tool_id,e]));
-  list.push(event('初始化场景',`${s.task} · seed ${s.seed} · ${s.mode==='preview'?'场景预览':'Fast-RUA 4B 模型运行'}`,0));
+  for(const e of s.model_startup||[])list.push(event(e.kind==='model_ready'?'模型已就绪':e.kind==='model_start_error'?'模型启动失败':'GPU 模型加载',e.text,e.t,null,e.kind==='model_start_error'));
+  if(s.phase!=='model_loading')list.push(event('初始化场景',`${s.task} · seed ${s.seed} · ${s.mode==='preview'?'场景预览':'Fast-RUA 4B 模型运行'}`,0));
   for(const e of s.events||[]){
     if(e.kind==='sim_open')list.push(event('模拟器已就绪','相机、机械臂和任务初态已加载。',e.t));
     if(e.kind==='reply')list.push(event(`第 ${e.turn} 轮 · 模型决策`,e.text||`已生成 ${(e.calls||[]).length} 个工具调用 · 推理 ${e.seconds||0}s`,e.t));
@@ -73,13 +75,13 @@ function render(s){
   $('#step-count').textContent=`物理步 ${s.live?.step??s.result?.step??'—'} / ${s.live?.horizon??s.result?.step_limit??'—'}`;
   $('#elapsed').textContent=s.started_at?clock(Math.max(0,s.state==='running'?Date.now()/1000-s.started_at:s.result?.seconds||(s.finished_at?s.finished_at-s.started_at:0))):'00:00';
   $('#outcome').textContent=s.success===true?'任务成功':s.success===false?'任务未完成':s.mode==='preview'?'场景预览':busy?'进行中':'尚未运行';$('#outcome').className=s.success===true?'success':s.success===false?'failure':'';
-  const active=['decision','tools'].includes(s.phase)?'thinking':s.phase==='planning'?'motion':['success','failed','stopped','interrupted','completed'].includes(s.phase)?'completed':s.phase;
+  const active=s.phase==='model_loading'?'initializing':['decision','tools'].includes(s.phase)?'thinking':s.phase==='planning'?'motion':['success','failed','stopped','interrupted','completed'].includes(s.phase)?'completed':s.phase;
   for(const chip of document.querySelectorAll('[data-phase]'))chip.classList.toggle('active',chip.dataset.phase===active);
   $('#job-label').textContent=s.task||'';
   if(s.live){for(const cam of ['agentview','wrist']){const im=$(`#${cam}`);if(im.dataset.job!==s.id){im.src=`/fastrua/api/sim/live?id=${s.id}&view=${cam}`;im.dataset.job=s.id;}im.hidden=false;im.nextElementSibling.hidden=true;}$('#live-label').textContent=busy?'● 实时渲染':'最终画面';$('#frame-info').textContent=`第 ${s.live.sequence} 帧 · 仿真时间 ${s.live.sim_seconds}s · ${busy&&s.phase==='thinking'?'等待模型决策，当前姿态保持不变':'随真实物理步骤更新'}`;}
   else if(s.images?.length){for(const cam of ['agentview','wrist']){const p=s.images.find(x=>x.path.includes(cam));if(p){const im=$(`#${cam}`);im.src=media(p.path);im.hidden=false;im.nextElementSibling.hidden=true;}}$('#live-label').textContent='已保存的场景画面';}
   else{$('#live-label').textContent=busy?'正在初始化…':'等待场景';$('#frame-info').textContent='画面来自模拟器实际渲染';}
-  const signature=JSON.stringify([s.events?.length,s.activity?.length,s.state,s.live?.step]);if(signature!==eventsKey&&s.id){eventsKey=signature;timeline(s);}
+  const signature=JSON.stringify([s.model_startup?.length,s.events?.length,s.activity?.length,s.state,s.live?.step]);if(signature!==eventsKey&&s.id){eventsKey=signature;timeline(s);}
   if(s.result)$('#instruction').textContent=s.result.instruction||s.result.summary||s.task||'';
   else{const opened=(s.events||[]).find(e=>e.kind==='sim_open');if(opened?.facts?.instruction)$('#instruction').textContent=opened.facts.instruction;}
   const raw=$('#log');if(s.log&&raw.textContent!==s.log)raw.textContent=s.log;

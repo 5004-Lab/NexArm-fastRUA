@@ -70,6 +70,8 @@ VENV=/path/to/nexarm-fastrua-libero DATA_DIR="$PWD/.sim/libero" \
 
 GPU 仿真服务参考 `deploy/nexarm-fastrua-sim.service.example`；该工位的系统未注册 NVIDIA EGL vendor，服务使用 `deploy/nvidia-egl.json` 选择已安装驱动，支持无显示器离屏渲染。机器人运行 `scripts/install_console_simulation.py` 添加导航与网关覆盖配置，再构建原控制台页面并重启 `nexarm-control.service`。隧道公钥还需允许转发 `127.0.0.1:18881`。不将登录密码写入项目。
 
+仿真「运行 Fast-RUA」和真机模型任务会按需启动 GPU 推理服务，等待 Fast-RUA 与 SAM3 都就绪后继续。仿真场景预览和真机复位可直接执行。释放显存时在 GPU 服务器执行 `systemctl --user stop nexarm-fastrua-gpu`，下次运行会重新加载权重。
+
 ## 快速复现顺序与准备
 
 | 阶段 | 操作和交付 | 需要准备 |

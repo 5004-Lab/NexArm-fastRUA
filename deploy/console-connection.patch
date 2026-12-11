@@ -1,0 +1,173 @@
+--- a/src/main.js
++++ b/src/main.js
+@@ -30,6 +30,7 @@
+ const maxJogSpeed = 210;
+ const draft = joints.map(() => ({ pos: 2048, acc: 100, speed: maxJogSpeed }));
+ let state = {};
++let stateDelayed = false, pollFailures = 0, heartbeatPending = false;
+ let key;
+ let frames = [];
+ let selected = -1;
+@@ -377,7 +378,7 @@
+     method: 'POST',
+     headers: { ...headers, 'Content-Type': 'application/json', 'X-Control-Key': key },
+     body: JSON.stringify(data),
+-    signal: AbortSignal.timeout(['download', 'board-run', 'capture-start'].includes(action) ? 30000 : 5000),
++    signal: AbortSignal.timeout(action === 'heartbeat' ? 1000 : ['download', 'board-run', 'capture-start'].includes(action) ? 30000 : 5000),
+   });
+   if (response.status === 403 && retry) {
+     key = null;
+@@ -389,7 +390,7 @@
+ }
+
+ function liveControl() {
+-  return state.connected && state.power_ok && state.armed && armedLocally && !state.task && !state.moving && state.board == null;
++  return !stateDelayed && state.connected && state.power_ok && state.armed && armedLocally && !state.task && !state.moving && state.board == null;
+ }
+
+ function cancelJog() {
+@@ -624,14 +625,14 @@
+   const enabled = liveControl() && !busy;
+   const maintenance = enabled && !state.remote_control;
+   const editing = !state.task;
+-  $('#link').classList.toggle('online-link', Boolean(state.connected));
+-  $('#link span').textContent = state.connected ? 'USB 已连接' : transportLost ? '服务未连接' : state.port ? '等待控制板回复' : '等待 USB';
++  $('#link').classList.toggle('online-link', Boolean(state.connected) && !stateDelayed);
++  $('#link span').textContent = transportLost ? '服务未连接' : stateDelayed ? '状态更新延迟' : state.connected ? 'USB 已连接' : state.port ? '等待控制板回复' : '等待 USB';
+   $('#link').title = transportLost ? '无法连接服务器，请检查网络和控制台地址' : state.message || '';
+   $('#voltage').textContent = state.voltage == null ? '— V' : `${state.voltage.toFixed(2)} V`;
+   $('#voltage').title = state.bridge ? '切换运动通道前的实测电压' : '主控实测电压';
+   $('#firmware').textContent = state.firmware ? `ESP32 ${state.firmware.esp}` : '—';
+   $('#arm span').textContent = state.remote_view ? '仅查看' : state.armed ? '锁定控制' : state.operator_busy ? '控制被占用' : '启用控制';
+-  $('#arm').disabled = state.remote_view || busy || (!state.armed && (!state.connected || !state.power_ok || state.operator_busy));
++  $('#arm').disabled = state.remote_view || stateDelayed || busy || (!state.armed && (!state.connected || !state.power_ok || state.operator_busy));
+   $('#arm').title = state.remote_view ? '当前页面仅可查看' : transportLost ? '服务器连接尚未恢复' : state.armed ? '锁定当前控制会话' : state.operator_busy ? '另一个页面已启用控制' : !state.connected ? state.message || '等待机械臂 USB 通信' : !state.power_ok ? '等待有效的供电电压反馈' : '启用当前页面的控制会话';
+   $('#arm').classList.toggle('engaged', Boolean(state.armed));
+   $('#twin-status').textContent = modelError ? '模型加载失败' : !modelReady ? '加载模型' : state.connected ? '实测姿态' : initialized ? '反馈已暂停' : '等待反馈';
+@@ -678,13 +679,12 @@
+
+ async function poll() {
+   try {
+-    const response = await fetch('/api/state', { headers, cache: 'no-store', signal: AbortSignal.timeout(900) });
++    const response = await fetch('/api/state', { headers, cache: 'no-store', signal: AbortSignal.timeout(1500) });
+     if (!response.ok) throw Error('连接中断');
+     const latest = await response.json();
+-    if (transportLost) {
+-      notice('服务连接已恢复');
+-      transportLost = false;
+-    }
++    if (transportLost) notice('服务连接已恢复');
++    transportLost = stateDelayed = false;
++    pollFailures = 0;
+     const disconnected = state.connected && !latest.connected;
+     const disarmed = state.armed && !latest.armed;
+     state = latest;
+@@ -708,24 +708,34 @@
+     }
+     lastResult = state.result;
+   } catch {
+-    transportLost = true;
+-    if (initialized) notice('本机服务连接中断，实时控制已锁定', true);
+-    state = {};
+-    armedLocally = false;
+-    key = null;
++    stateDelayed = true;
+     cancelJog();
++    if (++pollFailures >= 3 && !transportLost) {
++      transportLost = true;
++      armedLocally = false;
++      key = null;
++      if (initialized) notice('服务暂不可达，控制已暂停', true);
++    }
+   } finally {
+     render();
+-    if (active) setTimeout(poll, document.hidden ? 320 : 85);
+-  }
+-}
+-setInterval(() => {
+-  if (active && armedLocally && state.armed && !document.hidden) api('heartbeat').catch(() => {
+-    armedLocally = false;
+-    cancelJog();
+-    render();
+-  });
+-}, 450);
++    if (active) setTimeout(poll, document.hidden ? 1000 : stateDelayed ? 200 : 120);
++  }
++}
++setInterval(async () => {
++  if (!active || !armedLocally || !state.armed || transportLost || document.hidden || heartbeatPending) return;
++  heartbeatPending = true;
++  try {
++    await api('heartbeat');
++  } catch (error) {
++    // A delayed HTTP reply does not establish that the controller released the lease.
++    if (!(error instanceof TypeError) && !['TimeoutError', 'AbortError'].includes(error.name)) {
++      armedLocally = false;
++      cancelJog();
++    }
++  } finally {
++    heartbeatPending = false;
++  }
++}, 400);
+ function release() {
+   cancelJog();
+   if (!armedLocally || !key) return;
+--- a/src/history.js
++++ b/src/history.js
+@@ -23,9 +23,10 @@
+     if (!events.length) table.insertRow().insertCell().textContent = '此记录暂无阶段标注';
+   }
+   async function load() {
+-    if (loading || paused || !selected) return;
++    if (loading || paused || !selected || document.hidden) return;
+     loading = true;
+     const token = generation;
++    const previousCursor = cursor, previousEvents = events.length;
+     try {
+       let more = true;
+       while (more && token === generation) {
+@@ -35,7 +36,7 @@
+         if (token !== generation) return;
+         rows.push(...batch.samples); cursor = batch.cursor; events = batch.events; more = batch.more;
+       }
+-      if (token === generation) draw();
++      if (token === generation && (cursor !== previousCursor || events.length !== previousEvents || !rows.length)) draw();
+     } catch (error) { $('#history-summary').textContent = error.message; }
+     finally { loading = false; }
+   }
+@@ -45,9 +46,12 @@
+     $('#history-zip').href = `/api/history/archive?id=${id}`;
+     load();
+   }
++  let listing = false;
+   async function refresh() {
++    if (listing || document.hidden) return;
++    listing = true;
+     try {
+-      const response = await fetch('/api/history/sessions', { cache: 'no-store', signal: AbortSignal.timeout(3000) });
++      const response = await fetch('/api/history/sessions', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+       if (!response.ok) return;
+       const data = await response.json(); sessions = data.sessions; current = data.active?.id;
+       const selection = $('#history-session');
+@@ -56,8 +60,9 @@
+         if (selected && sessions.some(s => s.id === selected)) selection.value = selected;
+       }
+       if (!selected) choose(current);
+-      await load();
+-    } catch { $('#history-summary').textContent = '记录服务连接中…'; }
++    } catch {
++      if (!selected) $('#history-summary').textContent = '记录暂不可用，正在重试…';
++    } finally { listing = false; }
+   }
+   $('#history-session').onchange = event => choose(event.target.value);
+   $('#history-live').onclick = () => { paused = false; $('#history-pause').textContent = '暂停跟随'; $('#history-pause').setAttribute('aria-pressed', 'false'); choose(current); };
+@@ -67,6 +72,8 @@
+     const blob = new Blob([JSON.stringify({ session: sessions.find(s => s.id === selected), samples: rows, events }, null, 2)], { type: 'application/json' });
+     const url = URL.createObjectURL(blob); Object.assign(document.createElement('a'), { href: url, download: `trajectory-${selected}.json` }).click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+   };
+-  setInterval(refresh, 1500); refresh();
++  setInterval(refresh, 8000);
++  setInterval(load, 1600);
++  refresh();
+   return { refresh };
+ }

@@ -1,4 +1,5 @@
 """Run the upstream agent while publishing model/tool events and real frames."""
+import json
 import os
 from pathlib import Path
 import socket
@@ -7,6 +8,27 @@ import sys
 import time
 
 ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from nexarm_fastrua.model_runtime import GPU_URL, ensure_models
+
+
+def prepare_model(startup_file):
+    started=time.monotonic()
+    def report(kind,text):
+        with startup_file.open('a',encoding='utf-8') as stream:
+            stream.write(json.dumps({'kind':kind,'text':text,'t':round(time.monotonic()-started,2)},ensure_ascii=False)+'\n')
+        print(text,flush=True)
+    try:
+        ensure_models(GPU_URL, report)
+    except RuntimeError as exc:
+        report('model_start_error',str(exc))
+        return False
+    return True
+
+
+if os.environ.get('NEXARM_SIM_MODEL_STARTUP') and not prepare_model(Path(os.environ['NEXARM_SIM_MODEL_STARTUP'])):
+    sys.exit(1)
+
 from rua_harness.benches import session
 from rua_harness.runtime.episode import Episode
 
