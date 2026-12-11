@@ -162,6 +162,31 @@ class PickPlace(Hover):
                 pitches.append(float(pitch))
         return pitches
 
+    def fixed_elbow_lift(self,state,origin,goal):
+        """Keep the loaded elbow at its measured angle along the whole lift."""
+        start=np.asarray(state['feedback'])[:,0]
+        elbow=start[2]
+        samples=[(origin,start)]
+        count=max(2,int(np.ceil(np.linalg.norm(goal-origin)/.025)))
+        for point in np.linspace(origin,goal,count+1)[1:]:
+            previous,source=samples[-1]
+            wrist_pitch=float(self.robot.native.angles(state)[1:4].sum())
+            pitches=sorted(self.fixed_elbow_pitches(state,point),key=lambda pitch:abs(pitch-wrist_pitch))
+            for pitch in pitches:
+                try:
+                    target=self.pulse_goal(state,point,pitch)
+                    if target[2]!=elbow:
+                        continue
+                    self.check_joint_segment(source,target,previous,point)
+                except (MotionRefused,ValueError):
+                    continue
+                samples.append((point,target))
+                state=self.planned_state(state,[(point,target)])
+                break
+            else:
+                raise MotionRefused('当前姿态没有可保持肘角的抬升路径')
+        return self.join_motion_samples(samples)
+
     def travel_pitch(self,state,goal,pitches=None):
         """Choose a feasible posture with less shoulder and elbow travel."""
         origin=np.asarray(state['tcp'])/1000
@@ -290,6 +315,17 @@ class PickPlace(Hover):
             emit(phase='path_checked',note='接近路径已选择，发出指令前按当前反馈复查。',
                  goal=self.hover.tolist(),pitch_deg=pitch,segments=len(route))
             return route,clearance_z
+        if self.motion_stage=='lift' and self.closed:
+            try:
+                route=self.fixed_elbow_lift(state,origin,self.goal)
+            except MotionRefused:
+                pitch,route=self.travel_pitch(state,self.goal)
+                emit(phase='carry_planned',note='按实测姿态选择通过路径检查的协调抬升。',
+                     goal=self.goal.tolist(),pitch_deg=pitch,segments=len(route))
+            else:
+                emit(phase='carry_planned',note='肩部与腕部协同抬升，J3 保持离桌后的实测角度。',
+                     goal=self.goal.tolist(),j3_pulse=int(route[0][1][2]),segments=len(route))
+            return route,None
         return super().movement_plan(state,origin)
 
     def preview_pick(self,state):
@@ -429,7 +465,9 @@ class PickPlace(Hover):
             if stage is None:raise RuntimeError('Use one of the measured task waypoints')
             self.motion_stage=stage
             self.goal=point
-            if stage in ('lift','place'):
+            if stage=='lift' and self.closed:
+                self.terminal_pitch=None
+            elif stage in ('lift','place'):
                 state=self.robot.state()
                 if stage=='place' and self.gripped_at is not None:
                     # The checked Cartesian path allows up to 8 mm of chord deviation.

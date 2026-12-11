@@ -209,6 +209,10 @@ class Hover:
             angles=np.rint(target*robot.native.slope+robot.native.intercept).astype(int)
             state={**state,'feedback':np.c_[target,angles].tolist()}
             samples.append((point,target))
+        return self.join_motion_samples(samples)
+
+    def join_motion_samples(self,samples):
+        count=len(samples)-1
         route=[]
         current=0
         while current<count:
