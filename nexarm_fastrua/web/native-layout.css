@@ -35,9 +35,9 @@
   grid-template-rows: minmax(0, 1fr);
   min-height: 0;
 }
-#page-control .visuals > .view-panel { grid-area: 1 / 1; height: 100%; grid-template-rows: auto minmax(0, 1fr) auto; }
+#page-control .visuals > .view-panel { grid-area: 1 / 1; min-width: 0; height: 100%; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; }
 #page-control .sensor-dock { grid-area: 1 / 2; height: 100%; }
-#page-control .visuals .view-panel .panel-header { height: auto; min-height: 40px; }
+#page-control .visuals .view-panel .panel-header { height: auto; min-height: 40px; flex-wrap: wrap; }
 .visuals .view-panel .view-footer { background: var(--panel-head); }
 #page-control > .analysis-layout { grid-template-columns: minmax(0, 1.65fr) minmax(250px, 1fr); height: auto; }
 #page-control .analysis-layout > .panel { height: var(--trends-height); grid-column: auto; }
