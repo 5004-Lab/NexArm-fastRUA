@@ -921,33 +921,21 @@ class PickPlace(Hover):
         options=[center]
         for fraction in (.25,.4,.5):
             options.extend(center+fraction*(outline-center))
-        candidates=[np.array([*xy,z]) for xy in options
-                    if cv2.pointPolygonTest(outline,tuple(xy),False)>=0
-                    for z in heights]
-        fixed_routes=[]
-        for target in candidates:
-            if not self.fixed_elbow_pitches(state,target):
+        # Favor the center of the real opening before optimizing joint travel.
+        # A short route to the rim can leave the held object's center outside.
+        for xy in options:
+            if cv2.pointPolygonTest(outline,tuple(xy),False)<0:
                 continue
-            try:
-                route=self.fixed_elbow_path(state,origin,target)
-                self.check_carry_height(state,route,clearance)
-            except (RuntimeError,ValueError):
-                continue
-            inset=cv2.pointPolygonTest(outline,tuple(target[:2]),True)
-            fixed_routes.append((self.route_cost(state,route)-4000*inset,target))
-        if fixed_routes:
-            return min(fixed_routes,key=lambda option:option[0])[1]
-        # Shorter reach and a lower release height reduce the elbow excursion
-        # under load. The clearance floor is still enforced over the full route.
-        candidates.sort(key=lambda target:np.linalg.norm(target[:2])+.8*target[2]
-                        +.2*np.linalg.norm(target-origin)
-                        -.4*cv2.pointPolygonTest(outline,tuple(target[:2]),True))
-        for target in candidates:
-            try:
-                self.carry_path(state,target,clearance_z=clearance)
-            except (RuntimeError,ValueError):
-                continue
-            return target
+            feasible=[]
+            for z in heights:
+                target=np.array([*xy,z])
+                try:
+                    route=self.carry_path(state,target,clearance_z=clearance)
+                except (RuntimeError,ValueError):
+                    continue
+                feasible.append((self.route_cost(state,route),target))
+            if feasible:
+                return min(feasible,key=lambda item:item[0])[1]
         raise MotionRefused('容器开口内未找到满足净空和关节行程的放置位置')
 
     def release_ready(self,state):

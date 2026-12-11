@@ -74,6 +74,26 @@ def test_pick_hover_passes_measured_pose_below_nominal_height_to_descent(monkeyp
     assert host.movement_plan(stopped, np.asarray(stopped["tcp"]) / 1000) == ([], None)
 
 
+def test_release_prefers_opening_center_before_joint_travel(monkeypatch):
+    state = {"tcp": [140, 75, 195]}
+    robot = SimpleNamespace(config={"table_z_m": 0.})
+    host = PickPlace(robot, None, [], np.array([.14, .08, .024]), np.array([.14, .08, .22]), None)
+    host.remember_container({"center": [.30, .06], "top_z": .078,
+                             "opening_xy": [[.24, .02], [.36, .02], [.36, .10], [.24, .10]]})
+    attempts = []
+
+    def carry(state, target, *, clearance_z):
+        attempts.append(target)
+        assert clearance_z == pytest.approx(.112)
+        return [(target, None)]
+
+    monkeypatch.setattr(host, "carry_path", carry)
+    monkeypatch.setattr(host, "route_cost", lambda state, route: route[0][0][2])
+    target = host.reachable_release(state, host.cached_container)
+    assert target[:2] == pytest.approx([.30, .06])
+    assert all(np.allclose(point[:2], target[:2]) for point in attempts)
+
+
 def test_observation_keeps_safe_stopped_pose_after_waypoint_shortfall(monkeypatch):
     stopped = {
         "tcp": [101.4, 64.8, 186.9],
