@@ -71,6 +71,15 @@ COLOUR_TARGETS={'绿色':'green block','红色':'red cylinder','蓝色':'blue bl
                 '粉色':'pink puck','粉红色':'pink puck'}
 
 
+def ordered_tabletop_group(text):
+    """Only an unqualified group takes its count from the external image."""
+    return bool(re.search(r'左[往到向至]右|右[往到向至]左|left.to.right|right.to.left',text,re.I)
+                and re.search(r'(?:把|将|抓起|桌面|桌子|桌上)(?:上)?(?:的)?\s*(?:积木|物体|物品)'
+                              r'|\b(?:put|pick|place|drop)\s+(?:the\s+)?(?:blocks|objects|items|pieces)\b',text,re.I)
+                and not requested_targets(text)
+                and not re.search(r'除|仅|只|其中|不要|禁止|\b(?:except|only|not)\b',text,re.I))
+
+
 def requested_targets(task):
     order=re.search(r'(?:按照|按)\s*((?:(?:粉红色|绿色|红色|蓝色|粉色)\s*[、,，和及与]?\s*){2,})',task)
     if order:
@@ -93,7 +102,7 @@ def is_pick_place(task):
     if re.search(r'抓|夹|拿|\bpick\b|\bgrasp\b',text):
         return True
     delivery=re.search(r'(?:把|将)[^。！？\n]*(?:放进|放入|放到|投入)|依次(?:放进|放入|放到)|\b(?:put|place|drop)\b',text)
-    return bool(delivery and (requested_targets(task) or re.search(COUNTED_OBJECTS,text)
+    return bool(delivery and (requested_targets(task) or re.search(COUNTED_OBJECTS,text) or ordered_tabletop_group(text)
                               or re.search(r'剩余|其余|全部|所有|逐个',text)))
 
 
@@ -112,7 +121,8 @@ def requested_batch(task):
     match=re.search(COUNTED_OBJECTS,task)
     digits={'一':1,'二':2,'两':2,'三':3,'四':4}
     count=None if match is None else (int(match.group(1)) if match.group(1).isdigit() else digits.get(match.group(1)))
-    if len(targets)>1 or (count is not None and count>1) or re.search(r'剩余|其余|全部|所有|逐个',task):
+    if (len(targets)>1 or (count is not None and count>1) or re.search(r'剩余|其余|全部|所有|逐个',task)
+            or (count is None and ordered_tabletop_group(task))):
         return targets,count
     return None
 
@@ -195,13 +205,11 @@ def is_unlabelled_group(targets):
     return bool(targets) and all(re.fullmatch(r'(?:.+\s)?(?:block|object|item|piece)\s+#?\d+',label) for label in targets)
 
 
-def return_to_initial(robot,*,when,empty=False):
+def return_to_initial(robot,*,when):
     state=robot.state()
     robot.check_joint_readiness(state)
     actual=np.asarray(state['feedback'])[:,0]
     target=np.asarray(robot.vendor_model.SETUP['park_positions'])
-    if empty and abs(actual[5]-GRIPPER_OPEN_PULSE)>12:
-        raise MotionRefused('夹爪未确认张开，不能自动回到抓放初始位置')
     host=Hover(robot,None,None,[],None,True)
     target=target.copy()
     target[5]=actual[5]
@@ -302,7 +310,7 @@ def locate_for_pick(robot,cameras,config,block,*,automatic,destination='green co
     state=robot.state()
     origin=np.asarray(state['tcp'])/1000
     view_height=config['table_z_m']+.125
-    if origin[2]<view_height and state['feedback'][5][0]<=GRIPPER_OPEN_PULSE+12:
+    if origin[2]<view_height:
         goal=origin.copy()
         goal[2]=view_height
         retreat=PickPlace(robot,cameras,[],origin,goal,None)
@@ -332,8 +340,6 @@ def locate_for_pick(robot,cameras,config,block,*,automatic,destination='green co
             continue
         state=robot.state()
         measured=np.asarray(state['feedback'])[:,0]
-        if measured[5]>GRIPPER_OPEN_PULSE+12:
-            break
         target=np.asarray([*candidate,measured[5]])
         if np.array_equal(target,measured):
             continue
@@ -355,18 +361,17 @@ def locate_for_pick(robot,cameras,config,block,*,automatic,destination='green co
         origin=np.asarray(state['tcp'])/1000
         point=np.asarray(remembered['position_m']).copy()
         point[2]=max(origin[2],point[2]+.16)
-        if abs(state['feedback'][5][0]-GRIPPER_OPEN_PULSE)<=12:
+        try:
+            route=host.plan_motion(state,origin,point,-80.)
+        except (MotionRefused,ValueError):
+            pass
+        else:
+            emit(phase='scene_memory',note='移到上次目标位置上方取景。',target=block,goal=point.tolist())
+            host.move_for_observation(state,route)
             try:
-                route=host.plan_motion(state,origin,point,-80.)
-            except (MotionRefused,ValueError):
-                pass
-            else:
-                emit(phase='scene_memory',note='移到上次目标位置上方取景。',target=block,goal=point.tolist())
-                host.move_for_observation(state,route)
-                try:
-                    return measure()
-                except ScenePoseError as exc:
-                    reason=str(exc)
+                return measure()
+            except ScenePoseError as exc:
+                reason=str(exc)
     reference=np.asarray(observation)*native.slope[:5]+native.intercept[:5]
     view_pitch=float(np.sum(reference[1:4])/10)
     # Tilt the wrist around the calibrated viewing angle. Holding J3 avoids
@@ -1233,7 +1238,9 @@ class PickPlace(Hover):
                 trace_picture(f.rgb,f'SAM3 · {target} · 外部相机',masks=masks,camera='external')
                 if bins:trace_picture(f.rgb,f'SAM3 · {self.destination} · 外部相机',masks=bins,camera='external')
                 region=container_footprint(bins)
-                result={'camera':'external','coordinate_frame':'pixels','gripper_open':self.robot.state()['feedback'][5][0]<1250,
+                result={'camera':'external','coordinate_frame':'pixels',
+                        'gripper_command':'open' if self.released else 'close' if self.closed else None,
+                        'gripper_pulse':self.robot.state()['feedback'][5][0],
                         'objects':[{'box':list(map(int,m.box)),'score':float(m.score),
                                     'in_container_projection':float((m.mask&region).sum()/max(1,m.mask.sum())) if region is not None else None}
                                    for m in masks]}
@@ -1297,11 +1304,8 @@ def run_batch(args,config,batch,*,destination='green container'):
         held=requested[0] if args.continue_held and args.resume_grasp and requested else None
         if args.continue_held and held is None:
             raise MotionRefused('续跑连续抓放需要指定首件，并提供实测夹持点')
-        if held:
-            robot.check_joint_readiness(robot.state())
-            if abs(robot.state()['feedback'][5][0]-GRIPPER_OPEN_PULSE)<=12:
-                raise MotionRefused('夹爪已张开，不能从持物阶段续跑')
-        right_to_left=bool(re.search(r'从右往左|由右到左|right.to.left',args.task or '',re.I))
+        robot.check_joint_readiness(robot.state())
+        right_to_left=bool(re.search(r'右[往到向至]左|right.to.left',args.task or '',re.I))
         targets=requested or tabletop_inventory(robot,destination=destination,right_to_left=right_to_left)
         if not targets or (count is not None and len(targets)!=count):
             count_note=f'任务要求 {count} 个，' if count is not None else ''
@@ -1311,10 +1315,8 @@ def run_batch(args,config,batch,*,destination='green container'):
              targets=targets,destination=destination)
         if held:
             emit(phase='batch_resume',note=f'从仍夹持的{PICK_LABELS.get(held,held)}续跑，后续顺序不变。')
-        else:
-            require_empty_gripper(robot)
-            if reset_before:
-                return_to_initial(robot,when='before_batch',empty=True)
+        elif reset_before:
+            return_to_initial(robot,when='before_batch')
         cameras=Cameras(robot,config)
         try:
             initial=cameras.capture('head',refresh=True)
@@ -1343,7 +1345,7 @@ def run_batch(args,config,batch,*,destination='green container'):
     if reset_after:
         robot=Console(config)
         try:
-            return_to_initial(robot,when='after_batch',empty=True)
+            return_to_initial(robot,when='after_batch')
         finally:
             robot.close()
         summary+= '机械臂已执行回位轨迹并停稳。'
@@ -1400,13 +1402,6 @@ def main():
     return run_pick(args,config,block)
 
 
-def require_empty_gripper(robot):
-    state=robot.state()
-    robot.check_joint_readiness(state)
-    if abs(state['feedback'][5][0]-GRIPPER_OPEN_PULSE)>12:
-        raise MotionRefused('夹爪未确认张开。请继续当前持物任务。')
-
-
 def run_pick(args,config,block,*,auto_home=True,destination='green container',memory=None):
     observe_only=bool(args.task and block is None)
     robot=Console(config);cameras=Cameras(robot,config);kernel=None
@@ -1417,9 +1412,9 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
             from nexarm_fastrua.model_runtime import ensure_models
             ensure_models(config['model_url'],lambda phase,note:emit(phase=phase,note=note))
         if args.automatic and not (observe_only or args.resume_grasp or args.continue_held):
-            require_empty_gripper(robot)
+            robot.check_joint_readiness(robot.state())
             if reset_before:
-                return_to_initial(robot,when='before_pick',empty=True)
+                return_to_initial(robot,when='before_pick')
         if args.resume_grasp or args.continue_held or observe_only:
             frame=cameras.capture('head',refresh=True);objects=[]
         else:
@@ -1500,6 +1495,8 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
             prompt='You are Fast-RUA inspecting the actual result of a completed physical NexArm pick/place. The gripper already opened above the green container. Inspect BOTH current real images: determine whether the transferred green block is visible inside the green container and the gripper is empty. Do NOT move anything. Tools allowed: robot.look("all"), robot.measure("green block") returns external RGB pixel detections, robot.state(). Then call finish(status="success" or "failed" or "stuck", summary="what the real images show"). Never call goto or gripper during inspection. Do not assume success merely because commands completed.'
         if not observe_only and not args.continue_release:
             prompt+='\nGoto receipts report the measured stopped pose and the residual for reference. Continue after stage_complete is true. Verify grasp and release in the live images.'
+        if not (observe_only or args.continue_held or args.resume_grasp):
+            prompt+='\nInspect the initial views before the first pick. If an object is already held, keep it held and report stuck without moving. Jaw aperture alone does not indicate a held object.'
         prompt+='\nrobot.things() and robot.task["scene_memory"] list previous observations across tasks. Treat these as last known positions; the backend will use them to recover views and measure again before grasping.'
         if destination!='green container':
             prompt=prompt.replace('green container',destination)
@@ -1547,7 +1544,7 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
                 emit(phase='placement_verified',note=verdict.get('summary','积木已放置'),released=True)
                 memory.mark(block,'placed',destination=destination)
                 if reset_after:
-                    return_to_initial(robot,when='after_pick',empty=True)
+                    return_to_initial(robot,when='after_pick')
             emit(phase='model_finish',verdict=verdict,released=host.released)
             return verdict
 
