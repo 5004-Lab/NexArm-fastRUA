@@ -3,8 +3,9 @@
 #app > .workspace { padding: var(--gutter); }
 #page-control {
   --stage-height: clamp(470px, calc(var(--control-available-height, 690px) - 36px), 820px);
+  --trends-height: clamp(350px, 42dvh, 510px);
   display: grid;
-  grid-template-columns: minmax(315px, 23%) minmax(0, 1fr);
+  grid-template-columns: clamp(425px, 23%, 620px) minmax(0, 1fr);
   grid-template-areas: "commands visuals" "trends trends" "history history";
   grid-template-rows: auto auto auto;
   align-items: start;
@@ -23,14 +24,23 @@
 .history-panel .history-toolbar > strong { display: none; }
 .history-toolbar { background: var(--panel-head); }
 .history-toolbar select { max-width: min(100%, 300px); }
-#page-control > .command-column { height: auto; overflow: visible; }
+#page-control > .command-column { height: var(--stage-height); overflow: auto; }
 .command-column .coordinate-panel { height: auto; overflow: visible; }
 .command-column .coordinate-content, .command-column .manual-form { padding: 10px; }
-.command-column .manual-form td { padding-block: 6px; }
+.command-column .manual-form td { padding-block: 4px; }
 .command-column .manual-form table { flex: initial; width: 100%; }
 .command-column .manual-form table input { width: min(100%, 70px); }
 .command-column .panel-header { min-height: 42px; }
-.coordinate-actions { flex-wrap: wrap; }
+#target-form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#target-form .coordinates { flex: 0 1 182px; gap: 4px; }
+#target-form .coordinates label { min-width: 0; gap: 3px; font-size: 12px; }
+#target-form .coordinates input { min-width: 0; width: 100%; min-height: 30px; padding: 4px 3px; font-variant-numeric: tabular-nums; }
+#target-form .coordinate-actions { flex-wrap: nowrap; gap: 4px; }
+#target-form .coordinate-actions button { min-height: 30px; padding: 3px 5px; font-size: 12px; white-space: nowrap; }
+.joint-actions { display: flex; gap: 5px; margin-left: auto; }
+.joint-actions button { margin-left: 0; white-space: nowrap; }
+.manual-result { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.manual-result:empty { display: none; }
 .tcp-telemetry { border: 1px solid var(--line); min-width: 0; }
 .tcp-heading, .tcp-footer {
   display: flex;
@@ -74,9 +84,19 @@
 #page-control .sensor-dock { grid-area: 1 / 2; height: 100%; }
 #page-control .visuals .view-panel .panel-header { height: auto; min-height: 40px; flex-wrap: wrap; }
 .visuals .view-panel .view-footer { background: var(--panel-head); }
-#page-control > .analysis-layout { grid-template-columns: minmax(0, 1.65fr) minmax(250px, 1fr); height: auto; }
+#page-control > .analysis-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(220px, .72fr); height: auto; }
 #page-control .analysis-layout > .panel { height: var(--trends-height); grid-column: auto; }
+#page-control .analysis-layout > .panel + .panel { border-left: 1px solid var(--line); }
 #page-control .analysis-layout .range-body { overflow: auto; }
+#page-control .range-body :is(th,td) { padding-inline: 7px; }
+.trajectory-tools { display: flex; gap: 5px; }
+.trajectory-tools button { min-height: 24px; padding: 2px 6px; font-size: 11px; white-space: nowrap; }
+.trajectory-surface { position: relative; cursor: grab; touch-action: pan-y; overflow: hidden; }
+.trajectory-surface:active { cursor: grabbing; }
+.trajectory-surface:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.trajectory-surface svg { display: block; width: 100%; height: 100%; }
+.trajectory-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 13px; pointer-events: none; }
+.trajectory-note { flex-wrap: wrap; gap: 2px 8px; }
 #page-telemetry, #page-actions, #page-capture { gap: var(--gutter); }
 #page-telemetry .page-heading, #page-actions .page-heading { padding: 6px 0; border: 0; }
 #page-telemetry :is(.telemetry-grid, .geometry-grid, .operation-events) { border: 1px solid var(--line); background: var(--paper); }
@@ -91,10 +111,16 @@
     --stage-height: clamp(390px, 58vw, 650px);
   }
   .command-column .coordinate-panel { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); }
+  #page-control > .command-column { height: auto; overflow: visible; }
   .command-column .coordinate-panel > .panel-header { grid-column: 1 / -1; }
   .command-column .coordinate-content { align-content: start; }
   .command-column .manual-form { border-top: 0; border-left: 1px solid var(--line); }
   #page-control > .visuals { grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); }
+}
+
+@media (max-width: 1050px) {
+  #page-control > .analysis-layout { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #page-control .analysis-layout .range-panel { grid-column: 1 / -1; }
 }
 
 @media (max-width: 780px) {
@@ -102,7 +128,7 @@
   #page-control .visuals > .view-panel { grid-area: 1 / 1; height: clamp(280px, 62vw, 430px); border-right: 0; }
   #page-control .sensor-dock { grid-area: 2 / 1; height: clamp(370px, 95vw, 650px); border-top: 1px solid var(--line); }
   #page-control > .analysis-layout { grid-template-columns: minmax(0, 1fr); }
-  #page-control .analysis-layout > .panel + .panel { border-top: 1px solid var(--line); }
+  #page-control .analysis-layout > .panel + .panel { border-top: 1px solid var(--line); border-left: 0; }
   #page-capture .episode-preview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .geometry-grid { grid-template-columns: minmax(0, 1fr); }
   .app-bar .metric { display: inline; }

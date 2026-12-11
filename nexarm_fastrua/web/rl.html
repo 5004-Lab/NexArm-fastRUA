@@ -30,13 +30,29 @@
       <div id="summary" class="rl-status" role="status">正在连接</div>
       <div id="error" class="rl-error" role="alert" hidden></div>
     </section>
-    <section class="rl-panel">
-      <header class="rl-heading"><h2>Rollout 结果</h2><div class="rl-history"><label>记录 <select id="history"><option value="">最新记录</option></select></label><a id="report" hidden download="libero-rollouts.json">导出 JSON</a></div></header>
+    <section class="rl-panel rollout-panel">
+      <header class="rl-heading"><h2>Rollout 可视化</h2><div class="rl-history"><label>记录 <select id="history"><option value="">最新记录</option></select></label><a id="report" hidden download="libero-rollouts.json">导出 JSON</a></div></header>
+      <div class="rollout-visuals">
+        <section class="rollout-preview" aria-label="选中轨迹的仿真画面">
+          <div class="rollout-subheading"><h3>仿真画面</h3><output id="preview-state">等待采样</output></div>
+          <div class="rollout-views">
+            <figure><figcaption>主视角</figcaption><div class="rollout-view"><img data-rollout-view="agentview" alt="LIBERO 主视角" hidden><span>等待画面</span></div></figure>
+            <figure><figcaption>腕部视角</figcaption><div class="rollout-view"><img data-rollout-view="wrist" alt="LIBERO 腕部视角" hidden><span>等待画面</span></div></figure>
+          </div>
+          <div class="rollout-progress" id="rollout-progress" hidden>
+            <label>模型轮次 <progress id="model-progress"></progress><output id="model-count"></output></label>
+            <label>物理步 <progress id="step-progress"></progress><output id="step-count"></output></label>
+          </div>
+        </section>
+        <section class="rollout-metrics" aria-label="按种子对比 Rollout 结果">
+          <div class="rollout-subheading"><h3>按种子对比</h3><output id="reward-summary">暂无评估</output></div>
+          <div class="rollout-chart" id="rollout-chart"></div>
+        </section>
+      </div>
       <div class="rl-table"><table>
         <thead><tr><th>种子</th><th>状态</th><th>环境奖励</th><th>模型轮次</th><th>物理步</th><th>耗时</th><th>结束原因</th><th>轨迹</th></tr></thead>
         <tbody id="trials"></tbody>
       </table></div>
-      <div id="trial-camera" class="rl-camera" hidden><img id="trial-frame" alt="当前 LIBERO 轨迹实时视角"></div>
     </section>
     <section class="rl-panel">
       <header class="rl-heading"><h2>权重训练</h2><a href="https://github.com/roboterax/Fast-RUA/tree/main/rl">上游 GRPO 配方</a></header>

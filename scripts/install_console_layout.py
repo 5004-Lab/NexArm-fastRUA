@@ -195,6 +195,30 @@ def install_ranges(src):
     ])
 
 
+def install_motion_dashboard(src):
+    move = '<button id="move-joints" class="primary-button" type="submit" disabled>移动关节</button>'
+    read = '<button id="read-joint-targets" type="button">取实测</button>'
+    edit_module(src / "main.js", "${trajectoryPanel}", [
+        ("import { chart, createTelemetry, jointRangeTable } from './telemetry.js';",
+         "import { chart, createTelemetry, jointRangeTable } from './telemetry.js';\n"
+         "import { trajectoryPanel } from './fastrua-trajectory.js';"),
+        (read + "</div>", '<div class="joint-actions">' + move + read + "</div></div>"),
+        ('<div class="manual-footer"><span id="manual-state" role="status"></span>' + move + "</div>",
+         '<p id="manual-state" class="manual-result" role="status"></p>'),
+        ("    ${chart('angle')}\n    ${jointRangeTable()}", "    ${chart('angle')}\n    ${trajectoryPanel}\n    ${jointRangeTable()}"),
+    ])
+    edit_module(src / "telemetry.js", "mountTrajectory", [
+        ("import { calibratedJoints, jointBounds } from './fastrua-endpoint.js';",
+         "import { calibratedJoints, jointBounds } from './fastrua-endpoint.js';\n"
+         "import { mountTrajectory } from './fastrua-trajectory.js';"),
+        ("  const limitRows = [...document.querySelectorAll('[data-limit]')];",
+         "  const updateTrajectory = mountTrajectory(document.querySelector('.trajectory-panel'));\n"
+         "  const limitRows = [...document.querySelectorAll('[data-limit]')];"),
+        ("      plots.forEach(plot => plot());", "      plots.forEach(plot => plot());\n"
+         "      updateTrajectory(history.tcp, displaySeconds, historyVersion, archiveMode);"),
+    ])
+
+
 def install_layout(console):
     path = console / "src/main.js"
     source = path.read_text(encoding="utf-8")
@@ -221,10 +245,11 @@ def install_layout(console):
     if "import './fastrua-layout.css';" not in source:
         source = replace_once(source, "import './workbench.css';", "import './workbench.css';\nimport './fastrua-shell.css';\nimport './fastrua-layout.css';")
     for filename, destination in (("shell.css", "fastrua-shell.css"), ("native-layout.css", "fastrua-layout.css"),
-                                  ("native-endpoint.js", "fastrua-endpoint.js")):
+                                  ("native-endpoint.js", "fastrua-endpoint.js"), ("native-trajectory.js", "fastrua-trajectory.js")):
         copyfile(ROOT / "nexarm_fastrua/web" / filename, path.with_name(destination))
     path.write_text(source, encoding="utf-8")
     install_endpoint(path.parent)
+    install_motion_dashboard(path.parent)
 
 
 if __name__ == "__main__":
