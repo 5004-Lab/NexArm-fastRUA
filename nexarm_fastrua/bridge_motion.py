@@ -76,10 +76,11 @@ def install_bridge_motion(server):
                 self.stop(now, True, f"{motion['label']}{state}（{description}）")
                 return
             try:
+                # The compensated setpoint is the command. The nominal goal
+                # remains the encoder arrival reference; no return leg is sent.
                 server.kinematics.check_path(actual, drive, motion["bounds"])
-                if drive != list(goal):
-                    server.kinematics.check_path(drive, goal, motion["bounds"])
             except ValueError as exc:
+                self.report_arrival(motion, actual, "not_reached", settled=settled)
                 self.stop(now, True, f"到位修正路径未通过：{exc}")
                 return
             motion.update(origin=actual, cursor=0., command=None, final_after=None, still_sample=None,
