@@ -15,6 +15,7 @@ from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
                             RemoteKernel,ScenePoseError,container_footprint,load_config,locate,forward,emit)
 from nexarm_fastrua.real_trace import DIRECTORY, picture as trace_picture
 from nexarm_fastrua.console import GRIPPER_OPEN_PULSE,GRIPPER_CLOSE_PULSE,MotionRefused,SettledShortfall
+from nexarm_fastrua.grasp_geometry import container_opening
 
 
 def requested_park(task):
@@ -193,6 +194,7 @@ class PickPlace(Hover):
         self.gripped_at=None
         self.action_count=0
         self.cached_container=None
+        self.container_opening=None
         self.container_rim_z=None
         self.container_reference=None
         self.container_reference_rgb=None
@@ -406,9 +408,7 @@ class PickPlace(Hover):
                 lift=self.carry_path(at_clear,self.lift)
                 if self.cached_container is not None and self.container_rim_z is not None:
                     raised=self.planned_state(at_clear,lift)
-                    destination=np.array([*self.cached_container,max(.22,self.container_rim_z+.14)])
-                    clearance=self.transfer_height(self.grasp)
-                    self.carry_path(raised,destination,clearance_z=clearance)
+                    self.reachable_release(raised,self.cached_container,self.grasp)
             except (ValueError,RuntimeError) as exc:
                 failures.append(f'{pitch:.1f}° · {exc}')
                 continue
@@ -481,9 +481,31 @@ class PickPlace(Hover):
         a=np.array(max(before,key=lambda m:m.score).box);b=np.array(max(after,key=lambda m:m.score).box)
         lo=np.maximum(a[:2],b[:2]);hi=np.minimum(a[2:],b[2:]);intersection=np.maximum(hi-lo,0).prod();union=(a[2:]-a[:2]).prod()+(b[2:]-b[:2]).prod()-intersection
         if intersection/union<.85:raise RuntimeError('The container moved since its depth measurement; scene memory cannot be used')
-        self.place=np.array([*self.cached_container,.22])
+        self.place=self.reachable_release(self.robot.state(),self.cached_container)
         emit(phase='container_scene_memory',place_xyz=self.place.tolist(),external_match_iou=float(intersection/union))
         return {'place_xyz':self.place.tolist(),'source':'actual D405 measurement before pickup; container position matched in current external RGB','external_match_iou':float(intersection/union)}
+
+    def reachable_release(self,state,center,grasp=None):
+        grasp=self.gripped_at if grasp is None else grasp
+        if grasp is None:
+            grasp=self.grasp
+        clearance=self.transfer_height(grasp)
+        rim=self.container_rim_z if self.container_rim_z is not None else self.robot.config['table_z_m']
+        # Try the center first. Move inward from the corners before considering
+        # another point so that a nearby reachable spot is still over the opening.
+        center=np.asarray(center)
+        options=[center]
+        if self.container_opening is not None:
+            options.extend(center+.3*(np.asarray(self.container_opening)-center))
+        for xy in options:
+            for z in dict.fromkeys((max(.22,rim+.10,clearance+.018),max(.20,clearance+.018),clearance+.018)):
+                target=np.array([*xy,z])
+                try:
+                    self.carry_path(state,target,clearance_z=clearance)
+                except (RuntimeError,ValueError):
+                    continue
+                return target
+        raise MotionRefused('容器开口内未找到满足净空和关节行程的放置位置')
 
     def container(self):
         if self.release_only:
@@ -503,9 +525,12 @@ class PickPlace(Hover):
         if len(x)<100:return self.cached_container_pose()
         z=f.depth[y,x];k=f.metadata['intrinsics'];p=np.c_[(x-k['ppx'])*z/k['fx'],(y-k['ppy'])*z/k['fy'],z]
         p=p@t[:3,:3].T+t[:3,3]
-        center=(np.percentile(p,5,axis=0)+np.percentile(p,95,axis=0))/2
-        self.container_rim_z=float(np.percentile(p[:,2],95))
-        self.place=np.array([center[0],center[1],max(.22,self.container_rim_z+.14)])
+        opening=container_opening(p)
+        if opening is None:
+            return self.cached_container_pose()
+        self.container_rim_z=opening['top_z']
+        self.container_opening=opening['opening_xy']
+        self.place=self.reachable_release(self.robot.state(),opening['center'][:2])
         emit(phase='container_measured',place_xyz=self.place.tolist(),score=float(mask.score))
         return {'place_xyz':self.place.tolist(),'native_depth_points':len(p),'note':'Release above the container opening; do not insert into it'}
 
@@ -727,6 +752,8 @@ def main():
         if args.task:host.instruction=args.task
         if block:host.block=block
         host.closed=args.continue_held
+        if args.continue_held and args.resume_grasp:
+            host.gripped_at=np.asarray(args.resume_grasp)
         host.refine_at_hover=bool(args.automatic and objects)
         host.observe_only=args.verify_only or observe_only
         host.place_only=args.continue_place
@@ -736,6 +763,7 @@ def main():
         host.container_reference=args.container_reference
         if container:
             host.container_rim_z=container['top_z']
+            host.container_opening=container.get('opening_xy')
             if not args.container_center:host.cached_container=container['center'][:2]
         if args.continue_held:host.clear[2]=max(float(host.clear[2]),float(current[2]))
         host.goal=grasp

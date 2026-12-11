@@ -19,7 +19,7 @@ from nexarm_fastrua import enable_upstream
 from nexarm_fastrua.cli import load_config
 from nexarm_fastrua.console import Console, MotionRefused, TrajectoryIncomplete, joint_motion_timeout
 from nexarm_fastrua.cameras import Cameras
-from nexarm_fastrua.grasp_geometry import block_grasp
+from nexarm_fastrua.grasp_geometry import block_grasp, container_opening
 from nexarm_fastrua.native_kinematics import inverse,forward
 from nexarm_fastrua.remote_kernel import RemoteKernel
 from nexarm_fastrua.real_trace import emit,picture as trace_picture
@@ -90,8 +90,9 @@ def locate(console,cameras,config,*,block='green block',grasp_refinement=False):
         y,x=np.where(container_mask&np.isfinite(frame.depth)&(frame.depth>.08)&(frame.depth<1))
         if len(x)>=100:
             z=frame.depth[y,x];p=np.c_[(x-k['ppx'])*z/k['fx'],(y-k['ppy'])*z/k['fy'],z];p=p@transform[:3,:3].T+transform[:3,3]
-            center=(np.percentile(p,5,axis=0)+np.percentile(p,95,axis=0))/2
-            frame.metadata['scene_container']={'center':center.tolist(),'top_z':float(np.percentile(p[:,2],95))}
+            opening=container_opening(p)
+            if opening:
+                frame.metadata['scene_container']=opening
     outside_masks=outside_container(masks,container_footprint(containers))
     if len(outside_masks)<len(masks):
         emit(phase='pick_candidates_filtered',

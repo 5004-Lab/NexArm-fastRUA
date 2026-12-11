@@ -1,5 +1,21 @@
 """Choose a jaw target from the measured cross-section of a tabletop block."""
+import cv2
 import numpy as np
+
+
+def container_opening(points):
+    """Fit a tabletop opening from depth near the observed upper rim."""
+    if len(points)<100:
+        return None
+    rim_z=float(np.percentile(points[:,2],95))
+    rim=points[points[:,2]>=rim_z-.020,:2]
+    if len(rim)<100:
+        return None
+    box=cv2.minAreaRect(rim.astype(np.float32))
+    if not all(.04<=side<=.30 for side in box[1]):
+        return None
+    return {'center':[float(box[0][0]),float(box[0][1]),rim_z],
+            'top_z':rim_z,'opening_xy':cv2.boxPoints(box).tolist()}
 
 
 def block_grasp(points, table_z, clearance):
