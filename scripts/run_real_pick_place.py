@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import sys
 import argparse
+import ast
 import re
 import time
 
@@ -97,7 +98,8 @@ def resolve_transfer(config,task):
 
     ensure_models(config['model_url'],lambda phase,note:emit(phase=phase,note=note))
     conversation=Conversation(
-        'Read the human instruction. Use describe_transfer to identify its requested actions. '
+        'Read the human instruction. Use the python tool once with a literal dictionary: '
+        "print({'targets': ['red cup', 'wooden spoon'], 'destination': 'open blue bin'}). "
         'A transfer means picking tabletop objects and putting them into one visible open receptacle. '
         'Copy the requested pickup order and translate visually distinctive object descriptions into English '
         'for SAM3. Keep color and shape. A reset before or after the transfer is supported. '
@@ -105,11 +107,7 @@ def resolve_transfer(config,task):
         'other kinds of motion, or mixed tasks that this skill cannot execute. Never invent objects or destinations.'
     )
     conversation.user(task)
-    tool={'type':'function','function':{
-        'name':'describe_transfer','description':'Report the requested objects and their open receptacle.',
-        'parameters':{'type':'object','properties':{
-            'targets':{'type':'array','items':{'type':'string'}},
-            'destination':{'type':'string'}},'required':['targets','destination']}}}
+    tool=next(tool for tool in TOOLS if tool['function']['name']=='python')
     with httpx.Client(timeout=60,trust_env=False) as api:
         response=api.post(config['model_url']+'/v1/chat/completions',json={
             'model':config['model'],'messages':conversation.wire(),'tools':[tool],
@@ -117,11 +115,21 @@ def resolve_transfer(config,task):
     message=response['choices'][0]['message']
     for call in message.get('tool_calls') or []:
         function=call['function']
-        if function['name']!='describe_transfer':
+        if function['name']!='python':
             continue
-        plan=function['arguments']
-        if isinstance(plan,str):
-            plan=json.loads(plan)
+        try:
+            arguments=function['arguments']
+            if isinstance(arguments,str):
+                arguments=json.loads(arguments)
+            node=ast.parse(arguments['code'].strip(),mode='eval').body
+            if (not isinstance(node,ast.Call) or not isinstance(node.func,ast.Name)
+                    or node.func.id!='print' or len(node.args)!=1 or node.keywords):
+                continue
+            plan=ast.literal_eval(node.args[0])
+        except (KeyError,TypeError,ValueError,SyntaxError):
+            continue
+        if not isinstance(plan,dict):
+            continue
         targets=plan.get('targets')
         destination=plan.get('destination')
         if (isinstance(targets,list) and 1<=len(targets)<=8 and isinstance(destination,str)
@@ -575,6 +583,8 @@ class PickPlace(Hover):
         contact=self.motion_stage in ('grasp','place')
         receipt.update(stage=self.motion_stage,
                        stage_complete=not contact or error_mm<=self.CONTACT_POSITION_TOLERANCE_M*1000)
+        if self.motion_stage=='place':
+            receipt['release_ready']=self.release_ready(state)
         emit(phase='waypoint_receipt',**receipt)
         return receipt
 
@@ -711,6 +721,8 @@ class PickPlace(Hover):
             route=[]
             carry_start=state
             if clearance is not None and origin[2]<clearance+.008:
+                if origin[2]<clearance:
+                    return self.release_retreat(state,self.goal),None
                 raised=origin.copy()
                 raised[2]=max(self.goal[2],clearance+.018)
                 route=self.carry_path(state,raised,clearance_z=clearance)
@@ -792,6 +804,17 @@ class PickPlace(Hover):
         center=np.asarray(center)
         outline=np.asarray(self.container_opening,np.float32)
         origin=np.asarray(state['tcp'])/1000
+        if origin[2]<clearance:
+            if self.gripped_at is None:
+                raise MotionRefused('预检时搬运高度低于容器边缘净空')
+            for height in (max(.19,clearance+.025),clearance+.018):
+                target=np.array([*origin[:2],height])
+                try:
+                    self.release_retreat(state,target)
+                except (RuntimeError,ValueError):
+                    continue
+                return target
+            raise MotionRefused('末端低于搬运净空，当前姿态无法沿容器开口内侧竖直抬高')
         heights=dict.fromkeys((max(.22,rim+.10,clearance+.018),max(.20,clearance+.018),
                               max(.19,clearance+.018),clearance+.018))
         options=[center]
@@ -834,6 +857,18 @@ class PickPlace(Hover):
         # The extra travel margin is for chord deviation during interpolation.
         # At a stationary release there is no chord to account for.
         return inset>=self.RELEASE_INSET_M and tcp[2]>=self.transfer_height()
+
+    def release_retreat(self,state,target):
+        """Lift in place if a stop left the held object low inside the opening."""
+        origin=np.asarray(state['tcp'])/1000
+        outline=np.asarray(self.container_opening,np.float32)
+        inside=cv2.pointPolygonTest(outline,tuple(origin[:2]),True)
+        if (inside<self.RELEASE_INSET_M+.008 or np.linalg.norm(origin[:2]-target[:2])>.002
+                or target[2]<self.transfer_height()+.008):
+            raise MotionRefused('只允许在容器开口内侧竖直抬高以恢复净空')
+        route=self.carry_path(state,target)
+        self.check_carry_height(state,route,origin[2]-.001)
+        return route
 
     def release_pose_receipt(self,state):
         actual=np.asarray(state['tcp'])/1000
@@ -1025,8 +1060,7 @@ class PickPlace(Hover):
                 state=self.robot.state()
                 if stage=='place' and self.gripped_at is not None:
                     # The checked Cartesian path allows up to 8 mm of chord deviation.
-                    if not self.release_ready(state) and (state['tcp'][2]/1000<self.transfer_height()
-                                                         or point[2]<self.transfer_height()+.008):
+                    if not self.release_ready(state) and point[2]<self.transfer_height()+.008:
                         raise MotionRefused('搬运起点高度不足，请先抬升至容器上方净空')
                 self.terminal_pitch=None
                 if not self.closed:
@@ -1191,9 +1225,10 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container'):
         if resume_placement:
             prompt=(f'You are Fast-RUA continuing a real NexArm placement. The {block} is already grasped and lifted. '
                     'Move only to the measured container waypoint. Call this first Python cell:\n'
-                    'p = robot.measure("green container")\nprint(p)\nprint(robot.goto("left", p["place_xyz"]))\n'
-                    'robot.look("all")\nIf the measured place receipt says release_ready and the image is consistent, '
-                    'open with exactly print(robot.gripper("left","open")); robot.look("all"). '
+                    'p = robot.measure("green container")\nprint(p)\n'
+                    'r = robot.goto("left", p["place_xyz"])\nprint(r)\n'
+                    'if r.get("release_ready"):\n    print(robot.gripper("left","open"))\n'
+                    'robot.look("all")\nThe backend verifies the current opening and clearance again before it opens. '
                     'goto accepts exactly two positional arguments. Never return to the grasp, clear or lift waypoint.')
         if args.continue_release:
             prompt='You are Fast-RUA finishing a real NexArm pick/place. Grasp, lift and transfer already executed. Inspect BOTH attached CURRENT camera images. Determine whether the green block held by the gripper is above the green container opening. If it is above the opening, execute exactly: print(robot.gripper("left","open")); robot.look("all"). Inspect fresh images afterward and report whether the block is in the container. Do not move the arm or close again. If the placement is visibly unsafe, finish stuck. This is a real robot, not simulation.'
@@ -1213,9 +1248,10 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container'):
                 'print(robot.goto("left",t["lift_xyz"]))\n'
                 'robot.look("all")\n'
                 f'Inspect fresh images to check that the {block} lifted. If held, use '
-                'p=robot.measure("green container"); print(p); print(robot.goto("left",p["place_xyz"])); '
-                'robot.look("all"). Inspect above the opening before calling robot.gripper("left","open"), '
-                f'then look again. Use robot.measure("{block}") for external SAM3 evidence if needed. '
+                'this second cell:\np=robot.measure("green container")\nprint(p)\n'
+                'r=robot.goto("left",p["place_xyz"])\nprint(r)\nif r.get("release_ready"):\n'
+                '    print(robot.gripper("left","open"))\nrobot.look("all")\n'
+                f'Use robot.measure("{block}") for external SAM3 evidence if needed. '
                 'Report the actual outcome via finish(status="success" or "failed" or "stuck",summary="..."). '
                 'For instructions outside this skill, finish stuck without issuing movement.'
             )
