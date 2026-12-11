@@ -265,7 +265,8 @@ class Console:
                             and s.get("power_ok") and not moving):
                         raise TrajectoryIncomplete(reason)
                     outcome=s.get("fastrua_motion_outcome") or {}
-                    if (reason.startswith("关节运动停稳未到位（") and outcome.get("status")=="not_reached"
+                    if ((reason.startswith("关节运动停稳未到位（") or reason=="关节运动超时（停稳未到位）")
+                            and outcome.get("status")=="not_reached"
                             and outcome.get("settled") and s.get("connected") and s.get("power_ok") and not moving):
                         raise SettledShortfall(reason)
                     raise MotionRefused(reason)

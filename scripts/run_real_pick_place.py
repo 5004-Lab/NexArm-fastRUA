@@ -831,7 +831,9 @@ class PickPlace(Hover):
             return False
         tcp=np.asarray(state['tcp'])/1000
         inset=cv2.pointPolygonTest(np.asarray(self.container_opening,np.float32),tuple(tcp[:2]),True)
-        return inset>=self.RELEASE_INSET_M and tcp[2]>=self.transfer_height()+.008
+        # The extra travel margin is for chord deviation during interpolation.
+        # At a stationary release there is no chord to account for.
+        return inset>=self.RELEASE_INSET_M and tcp[2]>=self.transfer_height()
 
     def release_pose_receipt(self,state):
         actual=np.asarray(state['tcp'])/1000
@@ -1023,7 +1025,8 @@ class PickPlace(Hover):
                 state=self.robot.state()
                 if stage=='place' and self.gripped_at is not None:
                     # The checked Cartesian path allows up to 8 mm of chord deviation.
-                    if state['tcp'][2]/1000<self.transfer_height() or point[2]<self.transfer_height()+.008:
+                    if not self.release_ready(state) and (state['tcp'][2]/1000<self.transfer_height()
+                                                         or point[2]<self.transfer_height()+.008):
                         raise MotionRefused('搬运起点高度不足，请先抬升至容器上方净空')
                 self.terminal_pitch=None
                 if not self.closed:
