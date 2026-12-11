@@ -69,7 +69,7 @@ function gridPlot(ticks, view, width, height) {
   }
 
   let markings = '';
-  let text = '';
+  const labels = [];
   const stageCenter = [width / 2, height / 2];
   for (let i = 0; i < 3; i++) {
     // Select an outer edge of the projected box for each axis.
@@ -92,12 +92,22 @@ function gridPlot(ticks, view, width, height) {
       markings += segment(mark, shift(mark, 4));
       if (index % every === 0) {
         const [x, y] = shift(mark, 11);
-        text += `<text x="${x}" y="${y}" dominant-baseline="central" text-anchor="${edge.normal[0] > .35 ? 'start' : edge.normal[0] < -.35 ? 'end' : 'middle'}">${value}</text>`;
+        labels.push({ x, y, value: String(value), anchor: edge.normal[0] > .35 ? 'start' : edge.normal[0] < -.35 ? 'end' : 'middle' });
       }
     });
-    const [x, y] = shift(edge.middle, 26);
-    text += `<text x="${x}" y="${y}" text-anchor="middle" dominant-baseline="central" font-weight="600">${xyz[i]} (mm)</text>`;
+    const [x, y] = shift(edge.middle, 29);
+    labels.unshift({ x, y, value: xyz[i], anchor: 'middle', title: true });
   }
+  const placed = [];
+  const text = labels.map(({ x, y, value, anchor, title }) => {
+    const size = value.length * 6.5;
+    const left = x - (anchor === 'end' ? size : anchor === 'middle' ? size / 2 : 0);
+    const right = left + size;
+    if (left < 2 || right > width - 2 || y < 7 || y > height - 7 ||
+        placed.some(b => left < b.right + 3 && right + 3 > b.left && Math.abs(y - b.y) < 13)) return '';
+    placed.push({ left, right, y });
+    return `<text x="${x}" y="${y}" text-anchor="${anchor}" dominant-baseline="central"${title ? ' font-weight="600"' : ''}>${value}</text>`;
+  }).join('');
   return { point, graphics: planes + path(guides, colors.grid, .8) + path(box, colors.box, .75) + path(markings, colors.axis, .95) + text };
 }
 
@@ -159,7 +169,7 @@ export function mountTrajectory(panel) {
       label.title = group.receipt ? new Date(group.receipt.submitted_at * 1000).toLocaleString() : '按控制器运动状态分段';
       return label;
     }));
-    report(shown);
+    report(shown, groups);
     repaint();
   }
   new ResizeObserver(repaint).observe(host);

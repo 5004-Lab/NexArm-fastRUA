@@ -239,6 +239,26 @@ def install_motion_dashboard(src):
         ("    telemetry.load(rows, events);",
          "    telemetry.load(rows, events, sessions.find(session => session.id === selected)?.metadata?.clock);"),
     ])
+    edit_module(src / "main.js", "installChartZoom", [
+        ("import { motionReportPanel } from './fastrua-motion-analysis.js';",
+         "import { motionReportPanel } from './fastrua-motion-analysis.js';\n"
+         "import { installChartZoom } from './fastrua-chart-zoom.js';"),
+        ("const telemetry = createTelemetry();", "installChartZoom();\nconst telemetry = createTelemetry();"),
+    ])
+    edit_module(src / "telemetry.js", "jointError", [
+        ("  function add(key, stamp, values, moving) {", "  function add(key, stamp, values, moving, jointError) {"),
+        ("    series.push({ stamp, values, moving });", "    series.push({ stamp, values, moving, jointError });"),
+        ("        add('tcp', revision, tcp, state.moving);",
+         "        const jointError = state.action_angles?.map((value, i) => Number.isFinite(value) && Number.isFinite(angles[i]) ? value - angles[i] : null);\n"
+         "        add('tcp', revision, tcp, state.moving, jointError);"),
+        ("        add('error', revision, state.action_angles?.map((value, i) => value - angles[i]));",
+         "        add('error', revision, jointError);"),
+        ("        add('tcp', stamp, sample.connected ? sample.tcp : null, sample.moving);",
+         "        const jointError = actual && sample.action_angles?.map((value, i) => Number.isFinite(value) && Number.isFinite(actual[i]) ? value - actual[i] : null);\n"
+         "        add('tcp', stamp, sample.connected ? sample.tcp : null, sample.moving, jointError);"),
+        ("        add('error', stamp, actual && sample.action_angles ? sample.action_angles.map((v, i) => v - actual[i]) : null);",
+         "        add('error', stamp, jointError);"),
+    ])
 
 
 def install_layout(console):
@@ -268,7 +288,7 @@ def install_layout(console):
         source = replace_once(source, "import './workbench.css';", "import './workbench.css';\nimport './fastrua-shell.css';\nimport './fastrua-layout.css';")
     for filename, destination in (("shell.css", "fastrua-shell.css"), ("native-layout.css", "fastrua-layout.css"),
                                   ("native-endpoint.js", "fastrua-endpoint.js"), ("native-trajectory.js", "fastrua-trajectory.js"),
-                                  ("native-motion-analysis.js", "fastrua-motion-analysis.js")):
+                                  ("native-motion-analysis.js", "fastrua-motion-analysis.js"), ("native-chart-zoom.js", "fastrua-chart-zoom.js")):
         copyfile(ROOT / "nexarm_fastrua/web" / filename, path.with_name(destination))
     path.write_text(source, encoding="utf-8")
     install_endpoint(path.parent)
