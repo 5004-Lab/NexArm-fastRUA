@@ -15,7 +15,8 @@ from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
                             RemoteKernel,ScenePoseError,container_footprint,load_config,locate,forward,emit,
                             matching_masks)
 from nexarm_fastrua.real_trace import DIRECTORY, picture as trace_picture
-from nexarm_fastrua.console import GRIPPER_OPEN_PULSE,GRIPPER_CLOSE_PULSE,MotionRefused,SettledShortfall
+from nexarm_fastrua.console import (GRIPPER_OPEN_PULSE,GRIPPER_CLOSE_PULSE,MotionRefused,
+                                   SettledShortfall,TrajectoryIncomplete)
 from nexarm_fastrua.bridge_motion import PRECISION_TICKS, TRANSIT_TICKS
 from nexarm_fastrua.grasp_geometry import container_opening
 
@@ -48,6 +49,54 @@ def requested_block(task):
         ('green block',r'绿色?\s*(?:泡沫)?积木|\bgreen (?:foam )?block\b'),
     ) if re.search(pattern,task)]
     return blocks[0] if len(blocks)==1 else None
+
+
+def return_to_initial(robot,*,when,empty=False):
+    state=robot.state()
+    robot.check_joint_readiness(state)
+    actual=np.asarray(state['feedback'])[:,0]
+    target=np.asarray(robot.vendor_model.SETUP['park_positions'])
+    if empty and abs(actual[5]-GRIPPER_OPEN_PULSE)>12:
+        raise MotionRefused('夹爪未确认张开，不能自动回到抓放初始位置')
+    permitted=TRANSIT_TICKS if empty else PRECISION_TICKS
+    residual=int(np.max(np.abs(target[:5]-actual[:5])))
+    if residual<=permitted:
+        emit(phase='park_complete',note='已在预设初始位置。',when=when,
+             actual_xyz=(np.asarray(state['tcp'])/1000).tolist(),residual_counts=residual)
+        return state
+    host=Hover(robot,None,None,[],None,True)
+
+    def tolerance_for(sample,goal):
+        origin=np.asarray(sample['feedback'])[:,0]
+        host.check_joint_segment(origin,goal)
+        if not empty:
+            return PRECISION_TICKS
+        return host.segment_tolerance(np.asarray(list(host.segment_tcp(origin,goal))))
+
+    def progress(index,total,phase):
+        emit(phase='park_started',note=f'回位 {index}/{total} · {phase}',when=when)
+
+    emit(phase='park_started',note='按控制台预设姿态规划回位路径。',when=when)
+    for attempt in range(2):
+        try:
+            state=robot.park(progress=progress,tolerance_for=tolerance_for)
+        except (SettledShortfall,TrajectoryIncomplete) as exc:
+            state=robot.state()
+            robot.check_joint_readiness(state)
+            if attempt or state.get('result')!=str(exc):
+                raise
+        else:
+            residual=state['park_residual_ticks']
+            permitted=state['park_tolerance_ticks']
+            if residual<=permitted:
+                actual=np.asarray(state['feedback'])[:,0]
+                emit(phase='park_complete',note=f'已停稳回位，J1–J5 最大残差 {residual} 计数。',when=when,
+                     actual_xyz=(np.asarray(state['tcp'])/1000).tolist(),target_pulses=target[:5].tolist(),
+                     actual_pulses=actual[:5].tolist(),residual_counts=residual,tolerance_ticks=permitted)
+                return state
+            if attempt:
+                raise MotionRefused(f'回位停稳，残差 {residual} 计数，超过 {permitted} 计数的到位容差')
+        emit(phase='joint_replan',note='按实测关节位置重新规划一次回位。',when=when)
 
 
 def recent_pick_view(block):
@@ -770,11 +819,7 @@ def main():
     if not (args.continue_held or args.resume_grasp) and requested_park(args.task):
         robot=Console(config)
         try:
-            emit(phase='park_started',note='按 NexArm 控制台的预设姿态复位。')
-            state=robot.park()
-            residual=state.get('park_residual_ticks',0)
-            note=f'已停稳，复位目标与实测最多相差 {residual} 个编码器计数。' if residual else '已收到真机回位反馈。'
-            emit(phase='park_complete',note=note,actual_xyz=(np.array(state['tcp'])/1000).tolist())
+            return_to_initial(robot,when='requested')
         except Exception as exc:
             emit(phase='failed',note=str(exc))
             raise
@@ -788,6 +833,8 @@ def main():
         if args.automatic:
             from nexarm_fastrua.model_runtime import ensure_models
             ensure_models(config['model_url'],lambda phase,note:emit(phase=phase,note=note))
+        if args.automatic and not (observe_only or args.resume_grasp or args.continue_held):
+            return_to_initial(robot,when='before_pick',empty=True)
         if args.resume_grasp or args.continue_held or observe_only:
             frame=cameras.capture('head',refresh=True);objects=[]
         else:
@@ -885,6 +932,16 @@ def main():
             emit(phase='observation',label='开始观察任务')
         else:
             emit(phase='pick_place_started',block=block,grasp_xyz=grasp.tolist(),lift_xyz=lift.tolist())
+
+        def finish(verdict):
+            if args.automatic and not host.observe_only:
+                if verdict.get('status')!='success' or not host.released:
+                    emit(phase='model_finish',verdict=verdict,released=host.released)
+                    raise MotionRefused(verdict.get('summary') or '未确认完成抓放')
+                emit(phase='placement_verified',note=verdict.get('summary','积木已放置'),released=True)
+                return_to_initial(robot,when='after_pick',empty=True)
+            emit(phase='model_finish',verdict=verdict,released=host.released)
+
         kernel=RemoteKernel(config['model_url'],host.dispatch)
         with httpx.Client(timeout=180,trust_env=False) as api:
             for turn in range(6):
@@ -895,12 +952,9 @@ def main():
                 for call in calls:
                     f=call['function'];a=json.loads(f['arguments']) if isinstance(f['arguments'],str) else f['arguments']
                     if f['name']=='finish':
-                        if args.automatic and not host.observe_only and a.get('status')=='success' and not host.released:
+                        if a.get('status')=='success' and not host.observe_only and not host.released:
                             a={**a,'status':'failed','summary':'未收到容器上方松爪的到位回执。'}
-                            emit(phase='model_finish',verdict=a,released=False)
-                            raise RuntimeError(a['summary'])
-                        emit(phase='model_finish',verdict=a,released=host.released)
-                        return
+                        return finish(a)
                     before_actions=host.action_count
                     cell=kernel.run(a['code']);emit(phase='python_result',output=cell.output,error=cell.error);conversation.tool(call['id'],cell.output+('\nERROR: '+cell.error if cell.error else ''))
                     if host.released:
@@ -910,14 +964,14 @@ def main():
                             emit(phase='observation',note=f'松爪后的视觉验收暂未完成：{exc}')
                         else:
                             if verified:
-                                emit(phase='model_finish',verdict=verified,released=True)
-                                return
+                                return finish(verified)
                     if cell.error:
                         if host.action_count>before_actions:raise RuntimeError(cell.error)
                         conversation.user('This cell did not perform any physical action. Correct the failed read or call signature using the error. goto signature is robot.goto("left",xyz), no pitch/yaw/roll or third positional argument. Do not repeat a physical grasp or release that already completed; inspect images to decide the next step.')
                 if host.attached:conversation.user('Fresh physical execution images. Check the actual outcome.',host.attached[:]);host.attached.clear()
-                if not calls:return
-            emit(phase='model_finish',verdict={'status':'stuck','summary':'Model turn budget reached; inspect the actual execution record'},released=host.released)
+                if not calls:
+                    return finish({'status':'stuck','summary':'模型未提交任务完成回执。'})
+            return finish({'status':'stuck','summary':'模型轮次用尽，尚未确认任务完成。'})
     except Exception as exc:
         emit(phase='failed',note=str(exc))
         raise

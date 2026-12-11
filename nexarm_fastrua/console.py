@@ -360,11 +360,12 @@ class Console:
         except ValueError as exc:
             raise MotionRefused(f"复位前无法规划路径：{exc}") from exc
 
-    def park(self, plan=None, *, progress=None):
+    def park(self, plan=None, *, progress=None, tolerance_for=None):
         state = self.state()
         if plan is None:
             plan = self.park_plan(state)
         goal = np.asarray(plan["positions"])
+        tolerance = 5
         for index, phase in enumerate(plan["phases"], 1):
             target = np.asarray(phase["positions"], int).copy()
             state = self.state()
@@ -373,14 +374,15 @@ class Console:
             if np.array_equal(target, positions):
                 continue
             angles = self.check_joint_command(state, target)
+            tolerance = tolerance_for(state, target) if tolerance_for is not None else 5
             self._claim_control()
             if progress is not None:
                 progress(index, len(plan["phases"]), phase["name"])
-            self.post("move-joints", {"angles": [*angles[:5], None]})
+            self.post("move-joints", {"angles": [*angles[:5], None], "completion_tolerance_ticks": tolerance})
             state = self.wait_motion(timeout=joint_motion_timeout(np.max(np.abs(target - positions))),target=target)
         actual = np.asarray(state["feedback"])[:, 0]
         final_error = int(np.max(np.abs(goal[:5] - actual[:5])))
-        return dict(state, park_residual_ticks=final_error)
+        return dict(state, park_residual_ticks=final_error, park_tolerance_ticks=tolerance)
 
     def move_jaw(self, state, goal, *, closing=False):
         target = np.asarray(state["feedback"], int)[:, 0].copy()
