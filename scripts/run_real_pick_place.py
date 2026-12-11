@@ -2,6 +2,7 @@
 import json
 import itertools
 import heapq
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
 import argparse
@@ -17,6 +18,7 @@ from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
                             RemoteKernel,ScenePoseError,container_footprint,load_config,locate,forward,inverse,emit,
                             matching_masks,outside_container,segment_target,PICK_LABELS)
 from nexarm_fastrua.real_trace import picture as trace_picture
+from nexarm_fastrua.bridge_motion import PRECISION_TICKS
 from nexarm_fastrua.console import (GRIPPER_OPEN_PULSE,GRIPPER_CLOSE_PULSE,MotionRefused,
                                    SettledShortfall,TrajectoryIncomplete,motion_failure_matches)
 from nexarm_fastrua.grasp_geometry import container_opening, match_receptacle
@@ -70,6 +72,8 @@ GREEN_RECEPTACLE_NAMES={
 COUNTED_OBJECTS=r'([一二两三四0-9]+)\s*(?:个|块)\s*(?:积木|物体|物品)'
 COLOUR_TARGETS={'绿色':'green block','红色':'red cylinder','蓝色':'blue block',
                 '粉色':'pink puck','粉红色':'pink puck'}
+# A named follow-up is separate from the automatic block inventory.
+ITEM_NAMES={**PICK_LABELS,'screwdriver':'螺丝刀'}
 
 
 def ordered_tabletop_group(text):
@@ -173,6 +177,47 @@ def transfer_instruction(task):
                 and re.search(r'放|投|\bput\b|\bplace\b|\bdrop\b',text))
 
 
+def grouped_transfer(config,task):
+    """Keep a counted/ordered group separate from later named transfers."""
+    parts=re.split(r'(?:然后|接着|随后|最后|再)\s*(?=把|将)',task)
+    if len(parts)<2:
+        return None
+    group=requested_batch(parts[0])
+    if group is None:
+        return None
+    following=[]
+    for clause in parts[1:]:
+        if not transfer_instruction(clause):
+            raise ScenePoseError('未能明确识别积木之后的抓放指令')
+        # Common literal requests need no extra model round trip. Keep other
+        # descriptions (including colours and qualifiers) intact for Fast-RUA.
+        literal=re.fullmatch(r'(?:把|将)\s*(?:桌面上?的)?(.+?)\s*放(?:进|入|到)\s*绿色?(?:容器|盒子?)里?[。！!，,；;\s]*',clause)
+        label=next((key for key,name in ITEM_NAMES.items() if literal and name==literal[1]),None)
+        if label:
+            following.append(label)
+            continue
+        transfer=resolve_transfer(config,clause)
+        if not transfer or transfer[1] not in GREEN_RECEPTACLE_NAMES or is_unlabelled_group(transfer[0]):
+            raise ScenePoseError('后续物体或目标容器不明确，请指定放入同一绿色容器的物体')
+        following.extend(transfer[0])
+    return group,following
+
+
+def distinct_inventory(candidates):
+    """Count each physical mask once, independently of SAM3 prompt order."""
+    selected=[]
+    for label,item in sorted(candidates,key=lambda pair:float(pair[1].score),reverse=True):
+        match=next(((name,prior) for name,prior in selected if matching_masks(item.mask,prior.mask)),None)
+        if match is None:
+            selected.append((label,item))
+            continue
+        name,prior=match
+        emit(phase='pick_candidates_filtered',
+             note=f'同一物体重复识别，保留{PICK_LABELS.get(name,name)}，仅抓取一次。',
+             kept=name,score=float(prior.score),duplicate=label,duplicate_score=float(item.score))
+    return selected
+
+
 def tabletop_inventory(robot,targets=None,*,destination='green container',right_to_left=False):
     camera=Cameras(robot,robot.config).capture('external',refresh=True)
     with Sam3Client(robot.config['sam3_url'],timeout_s=15) as sam:
@@ -193,13 +238,12 @@ def tabletop_inventory(robot,targets=None,*,destination='green container',right_
                     trace_picture(camera.rgb,'SAM3 · 桌面物体清单',masks=category,camera='external')
                 outside=[item for item in outside if item.score>=.78
                          or any(matching_masks(item.mask,part.mask) for part in category)]
-            if len(outside)>1:
-                raise ScenePoseError(f'桌面有多个{target_name}，当前任务无法唯一指定')
-            if outside:
-                candidate=outside[0]
-                if any(matching_masks(candidate.mask,prior.mask) for _,prior in candidates):
-                    raise ScenePoseError('多个物体名称匹配了同一个目标，需要明确区分')
-                candidates.append((label,candidate))
+            candidates.extend((label,item) for item in outside)
+    candidates=distinct_inventory(candidates)
+    labels=[label for label,_ in candidates]
+    for label in set(labels):
+        if labels.count(label)>1:
+            raise ScenePoseError(f'桌面有多个{PICK_LABELS.get(label,label)}，当前任务无法唯一指定')
     return [label for label,_ in sorted(candidates,key=lambda item:item[1].box[0]+item[1].box[2],reverse=right_to_left)]
 
 
@@ -207,26 +251,26 @@ def is_unlabelled_group(targets):
     return bool(targets) and all(re.fullmatch(r'(?:.+\s)?(?:block|object|item|piece)\s+#?\d+',label) for label in targets)
 
 
+# Base-frame metres. Automatic observation starts at the stopped tool pose,
+# with this lower overview available only if a local view misses the object.
+LOW_VIEW_M=(.180,0.,.220)
+
+
 def return_to_initial(robot,*,when):
-    state=robot.state()
-    robot.check_joint_readiness(state)
-    actual=np.asarray(state['feedback'])[:,0]
-    target=np.asarray(robot.vendor_model.SETUP['park_positions'])
-    host=Hover(robot,None,None,[],None,True)
-    target=target.copy()
-    target[5]=actual[5]
-
-    def validate_segment(sample,goal):
-        origin=np.asarray(sample['feedback'])[:,0]
-        host.check_joint_segment(origin,goal)
-
-    def progress(index,total,phase):
-        emit(phase='park_started',note=f'回位 {index}/{total} · {phase}',when=when)
-
-    emit(phase='park_started',note='按控制台预设姿态规划回位路径。',when=when)
+    goal=np.array(LOW_VIEW_M)
+    host=PickPlace(robot,None,[],goal,goal,None)
+    host.motion_stage='park'
+    emit(phase='park_started',note='按当前关节反馈规划低位回位路径。',when=when,goal_xyz=goal.tolist())
     for attempt in range(2):
+        state=robot.state()
+        robot.check_joint_readiness(state)
+        origin=np.asarray(state['tcp'])/1000
+        # Keep the jaw opening and roll. Check the whole route before moving,
+        # then check each segment again from the latest encoder readings.
+        route=host.view_route(state,origin,goal,(-55.,-60.,-50.,-65.))
+        target=route[-1][1]
         try:
-            state=robot.park(progress=progress,validate_segment=validate_segment,settle_to_pose=True)
+            state=host.follow_route(state,route)
         except (SettledShortfall,TrajectoryIncomplete) as exc:
             state=robot.state()
             robot.check_joint_readiness(state)
@@ -235,100 +279,50 @@ def return_to_initial(robot,*,when):
             emit(phase='joint_replan',note='按实测关节位置重新规划一次回位。',when=when)
         else:
             break
-    position,orientation=host.pose_error(state,target)
+    _,orientation=host.pose_error(state,target)
     measured=np.asarray(state['feedback'])[:,0]
     host.check_joint_segment(measured,measured)
-    emit(phase='park_complete',note='回位轨迹已执行，机械臂已停稳。',when=when,
-         actual_xyz=(np.asarray(state['tcp'])/1000).tolist(),target_pulses=target[:5].tolist(),
+    actual=np.asarray(state['tcp'])/1000
+    emit(phase='park_complete',note='低位回位轨迹已执行，机械臂已停稳。',when=when,
+         goal_xyz=goal.tolist(),actual_xyz=actual.tolist(),target_pulses=target[:5].tolist(),
          actual_pulses=measured[:5].tolist(),residual_counts=int(np.max(np.abs(target[:5]-measured[:5]))),
-         error_mm=position*1000,orientation_error_deg=orientation)
+         error_mm=float(np.linalg.norm(goal-actual)*1000),orientation_error_deg=orientation)
     return state
 
 
 def locate_for_pick(robot,cameras,config,block,*,automatic,destination='green container'):
+    # No intervening park. Always try the live wrist frame at the last release
+    # pose first. The external camera alone cannot provide a grasp depth.
+    opening=None
     def measure():
-        return locate(robot,cameras,config,block=block,destination=destination,require_grasp=True)
+        nonlocal opening
+        frame=cameras.capture('head',refresh=True)
+        try:
+            return locate(robot,cameras,config,block=block,destination=destination,require_grasp=True,frame=frame)
+        finally:
+            opening=frame.metadata.get('scene_container')
 
     try:
         return measure()
     except ScenePoseError as exc:
-        observation=config.get('observation_pose_pulses')
-        if not automatic or observation is None:
+        if not automatic or not config.get('observation_pose_pulses'):
             raise
         reason=str(exc)
-    if (not isinstance(observation,list) or len(observation)!=5
-            or any(type(pulse) is not int for pulse in observation)):
-        raise ValueError('观测姿态需要五个实测关节编码器值')
     state=robot.state()
+    robot.check_joint_readiness(state)
     origin=np.asarray(state['tcp'])/1000
-    view_height=config['table_z_m']+.125
-    if origin[2]<view_height:
-        goal=origin.copy()
-        goal[2]=view_height
-        retreat=PickPlace(robot,cameras,[],origin,goal,None)
-        try:
-            route=retreat.carry_path(state,goal)
-        except (RuntimeError,ValueError):
-            emit(phase='path_checked',note='垂直退出路径不可用，改为检查已知观测姿态的接近路线。')
-        else:
-            emit(phase='observation_reposition',note=f'{reason}。保持夹爪开度，先垂直退出近景后重新测量。',
-                 goal=goal.tolist(),segments=len(route))
-            retreat.move_for_observation(state,route)
-            try:
-                return measure()
-            except ScenePoseError as exc:
-                reason=str(exc)
-    host=Hover(robot,cameras,None,[],None,True)
-    native=robot.native
-    planned_views=0
-    state=robot.state()
-    measured=np.asarray(state['feedback'])[:,0]
-    target=np.asarray([*observation,measured[5]])
-    if not np.array_equal(target,measured):
-        try:
-            host.check_joint_segment(measured,target)
-        except ValueError:
-            pass
-        else:
-            tcp=forward((target*native.slope+native.intercept)/10,native.parameters)[:3,3]
-            planned_views+=1
-            emit(phase='observation_reposition',note='从标定观测姿态重新拍摄，使用当前 RGB-D 定位。',
-                 view=planned_views,goal=tcp.tolist())
-            host.move_for_observation(state,[(tcp,target)])
-            try:
-                return measure()
-            except ScenePoseError as exc:
-                reason=str(exc)
-    reference=np.asarray(observation)*native.slope[:5]+native.intercept[:5]
-    view_pitch=float(np.sum(reference[1:4])/10)
-    # Tilt the wrist around the calibrated viewing angle. Holding J3 avoids
-    # repeating the loaded shoulder/elbow move that stalled at the park pose.
-    for offset in (-6,-20,8):
-        state=robot.state()
-        measured=np.array(state['feedback'])[:,0]
-        angles=native.angles(state).copy()
-        angles[3]=view_pitch+offset-angles[1]-angles[2]
-        target=measured.copy()
-        target[3]=native.pulses(angles)[3]
-        if target[3]==measured[3]:
-            continue
-        try:
-            host.check_joint_segment(measured,target)
-        except ValueError:
-            continue
-        planned_views+=1
-        emit(phase='observation_reposition',note=f'{reason}。调整腕部视角后重新测量。',
-             view=planned_views,pitch_deg=view_pitch+offset)
-        point=forward((target*native.slope+native.intercept)/10,native.parameters)[:3,3]
-        host.move_for_observation(state,[(point,target)])
-        emit(phase='perception',note=f'SAM3 · {block} · 第 {planned_views} 个自动视角')
+    view=PickPlace(robot,cameras,[],origin,origin,None)
+    if opening:
+        view.remember_container(opening)
+    for index in view.nearby_views('目标'):
+        emit(phase='perception',note=f'SAM3 · {block} · 第 {index} 个就近视角')
         try:
             return measure()
         except ScenePoseError as exc:
             reason=str(exc)
-    if not planned_views:
-        raise ScenePoseError(f'{reason}。当前姿态未找到可执行的腕部观测路径。')
-    raise ScenePoseError(f'已尝试 {planned_views} 个自动视角，仍未取得有效三维位置：{reason}。')
+            if opening:
+                view.remember_container(opening)
+    raise ScenePoseError(f'就近取景后仍未取得有效三维位置：{reason}。')
 
 
 class PickPlace(Hover):
@@ -640,6 +634,7 @@ class PickPlace(Hover):
         pitches=(current_pitch,*self.HOVER_PITCHES)
         for pitch,route in self.ranked_routes(state,origin,self.hover,pitches,failures=failures):
             try:
+                self.check_carry_route(state,route,self.empty_rim_validator())
                 _,at_clear=self.grasp_and_separate(self.planned_state(state,route))
                 lift=self.carry_path(at_clear,self.lift)
                 if self.cached_container is not None and self.container_rim_z is not None:
@@ -755,15 +750,16 @@ class PickPlace(Hover):
             preview=self.hover_preview
             self.hover_preview=None
             route=None
+            validate_segment=self.empty_rim_validator()
             if preview is not None and self.action_count==1:
                 candidate,pitch=preview
-                route=self.recheck_preview(state,candidate)
+                route=self.recheck_preview(state,candidate,validate_segment)
             reused=bool(route)
             if not reused:
                 route,pitch=self.approach_plan(state,origin)
             emit(phase='path_checked',note='接近路径已选择，发出指令前按当前反馈复查。',
                  goal=self.hover.tolist(),pitch_deg=pitch,segments=len(route),preview_reused=reused)
-            return route,None
+            return route,validate_segment
         if self.motion_stage=='grasp' and not self.closed:
             route,_=self.grasp_and_separate(state)
             emit(phase='path_checked',note='按停稳后的实测位姿规划下探。',
@@ -801,42 +797,70 @@ class PickPlace(Hover):
              goal=self.hover.tolist(),grasp_xyz=self.grasp.tolist(),pitch_deg=pitch,segments=len(route),
              planning_s=round(time.monotonic()-started,3))
 
-    def find_container_view(self):
-        """Search checked observation poses while the gripper is still empty."""
-        native=self.robot.native
-        known=self.robot.config.get('observation_pose_pulses')
-        state=self.robot.state()
-        base_angles=native.angles(state)
-        for view in ('lift','known','tilt_up','tilt_down'):
-            state=self.robot.state()
-            self.robot.check_joint_readiness(state)
-            current=np.asarray(state['feedback'])[:,0]
+    def empty_rim_validator(self):
+        if self.container_opening is None or self.container_rim_z is None:
+            return None
+        clearance=self.container_rim_z+self.robot.config.get('minimum_tcp_clearance_m',.01)
+        return lambda start,end:self.check_rim_segment(start,end,clearance)
+
+    def view_route(self,state,origin,goal,pitches):
+        validate=self.empty_rim_validator()
+        for pitch in pitches:
             try:
-                if view=='lift':
-                    route=self.carry_path(state,self.lift)
-                else:
-                    target=current.copy()
-                    if view=='known':
-                        if not isinstance(known,list) or len(known)!=5:
-                            continue
-                        target[:5]=known
-                    else:
-                        angles=native.angles(state).copy()
-                        angles[3]=base_angles[3]+(12 if view=='tilt_up' else -12)
-                        target[3]=native.pulses(angles)[3]
-                    if np.array_equal(target,current):
-                        continue
-                    point=forward((target*native.slope+native.intercept)/10,native.parameters)[:3,3]
-                    self.check_joint_segment(current,target)
-                    route=[(point,target)]
+                route=self.plan_motion(state,origin,goal,pitch)
+                self.check_carry_route(state,route,validate)
+                return route
             except (ValueError,RuntimeError):
                 continue
-            emit(phase='observation_reposition',note='换一个通过路径检查的视角观察容器开口。',
-                 goal=route[-1][0].tolist())
-            self.move_for_observation(state,route)
+        raise MotionRefused('未找到通过碰撞和净空检查的低位取景路径')
+
+    def nearby_views(self,subject):
+        """Yield after each checked move, so a successful frame ends the search."""
+        initial=self.robot.state()
+        self.robot.check_joint_readiness(initial)
+        start=np.asarray(initial['tcp'])/1000
+        table=self.robot.config['table_z_m']
+        # Pull back towards the working area from the actual release position.
+        # At close range first exit vertically before looking across the table.
+        centre=np.asarray(LOW_VIEW_M)
+        near=(start+centre)/2
+        near[2]=np.clip(start[2],table+.19,centre[2])
+        poses=[]
+        if start[2]<table+.125:
+            poses.append((np.array([*start[:2],table+.125]),None))
+        poses.extend([(near,(-65.,-60.,-70.)),
+                      (centre,(-55.,-60.,-50.)),
+                      (centre,(-70.,-75.)),
+                      (centre,(-40.,-45.))])
+        seen=set()
+        index=0
+        for goal,pitches in poses:
+            state=self.robot.state()
+            self.robot.check_joint_readiness(state)
+            origin=np.asarray(state['tcp'])/1000
+            validate=self.empty_rim_validator()
+            try:
+                if pitches is None:
+                    route=self.carry_path(state,goal,validate_segment=validate)
+                else:
+                    route=self.view_route(state,origin,goal,pitches)
+            except (ValueError,RuntimeError):
+                continue
+            pose=tuple(route[-1][1][:5])
+            if pose in seen or pose==tuple(axis[0] for axis in state['feedback'][:5]):
+                continue
+            seen.add(pose)
+            index+=1
+            emit(phase='observation_reposition',note=f'当前视野未覆盖{subject}，就近调整腕部取景。',
+                 view=index,goal=goal.tolist())
+            self.move_for_observation(state,route,validate)
+            yield index
+
+    def find_container_view(self):
+        for _ in self.nearby_views('容器开口'):
             if self.verified_container_opening() is not None:
                 return
-        raise ScenePoseError('已从可执行的视角复测，仍无法确认容器开口的三维位置')
+        raise ScenePoseError('就近取景后仍无法确认容器开口的三维位置')
 
     def verified_container_opening(self):
         """Acquire fresh opening geometry or revalidate a previous measurement."""
@@ -1107,8 +1131,15 @@ class PickPlace(Hover):
         return reached
 
     def prepare_grasp(self,state,*,require_fresh=False):
-        opened=self.set_jaws(state,self.OPEN_PULSE)
-        emit(phase='gripper_prepared',note='悬停位置已执行张开夹爪指令。',actual_pulse=opened['feedback'][5][0])
+        self.robot.check_joint_readiness(state)
+        pulse=state['feedback'][5][0]
+        # Only skip redundant preparation of an already open jaw. A release
+        # over the destination still uses the normal grip() path and receipt.
+        if abs(pulse-self.OPEN_PULSE)<=PRECISION_TICKS:
+            emit(phase='gripper_prepared',note='夹爪已张开，直接复测抓取点。',actual_pulse=pulse,reused=True)
+        else:
+            opened=self.set_jaws(state,self.OPEN_PULSE)
+            emit(phase='gripper_prepared',note='悬停位置已执行张开夹爪指令。',actual_pulse=opened['feedback'][5][0])
         try:
             _,objects,_=locate(self.robot,self.cameras,self.robot.config,block=self.block,
                                destination=self.destination,grasp_refinement=True)
@@ -1283,7 +1314,7 @@ class PickPlace(Hover):
         return super().dispatch(name,args,kwargs)
 
 
-def run_batch(args,config,batch,*,destination='green container'):
+def run_batch(args,config,batch,*,destination='green container',following=()):
     from nexarm_fastrua.model_runtime import ensure_models
     ensure_models(config['model_url'],lambda phase,note:emit(phase=phase,note=note))
     requested,count=batch
@@ -1299,8 +1330,11 @@ def run_batch(args,config,batch,*,destination='green container'):
         if not targets or (count is not None and len(targets)!=count):
             count_note=f'任务要求 {count} 个，' if count is not None else ''
             raise ScenePoseError(f'{count_note}当前识别到 {len(targets)} 个符合条件的物体')
+        # Only the first group is counted and spatially sorted. Later objects
+        # are localized from new RGB-D images at their own turn.
+        targets=[*targets,*following]
         order='' if requested else ('从右到左 · ' if right_to_left else '从左到右 · ')
-        emit(phase='batch_plan',note=order+'依次抓放：'+'、'.join(PICK_LABELS.get(target,target) for target in targets),
+        emit(phase='batch_plan',note=order+'依次抓放：'+'、'.join(ITEM_NAMES.get(target,target) for target in targets),
              targets=targets,destination=destination)
         if held:
             emit(phase='batch_resume',note=f'从仍夹持的{PICK_LABELS.get(held,held)}续跑，后续顺序不变。')
@@ -1309,7 +1343,7 @@ def run_batch(args,config,batch,*,destination='green container'):
     finally:
         robot.close()
     for index,target in enumerate(targets,1):
-        name=PICK_LABELS.get(target,target)
+        name=ITEM_NAMES.get(target,target)
         emit(phase='batch_item',note=f'第 {index}/{len(targets)} 个 · {name}',block=target,index=index,total=len(targets))
         continuing=held is not None and index==1
         item=argparse.Namespace(**{**vars(args),'automatic':True,'task':f'抓起桌面上的{name}，放入 {destination}',
@@ -1344,6 +1378,11 @@ def main():
     batch=None if args.continue_release else requested_batch(args.task)
     block=requested_block(args.task)
     continuing=args.continue_held or args.resume_grasp
+    if args.automatic and args.task and not continuing and transfer_instruction(args.task):
+        grouped=grouped_transfer(config,args.task)
+        if grouped is not None:
+            group,following=grouped
+            return run_batch(args,config,group,following=following)
     if (args.automatic and args.task and not continuing and transfer_instruction(args.task)
             and not (batch is not None and not batch[0])):
         transfer=resolve_transfer(config,args.task)
@@ -1509,16 +1548,20 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container'):
             return verdict
 
         kernel=RemoteKernel(config['model_url'],host.dispatch)
-        if not host.observe_only:
-            prepared=kernel.run('t = robot.task')
-            if prepared.error:
-                raise RuntimeError(f'无法初始化 Fast-RUA 的任务坐标：{prepared.error}')
-        with httpx.Client(timeout=180,trust_env=False) as api:
+        with ThreadPoolExecutor(max_workers=1) as startup, httpx.Client(timeout=180,trust_env=False) as api:
+            # Only read the task during inference. No model-generated cell
+            # can run until both the first decision and setup have finished.
+            setup=None if host.observe_only else startup.submit(kernel.run,'t = robot.task')
             for turn in itertools.count(1):
                 emit(phase='model_request',turn=turn)
                 for number in conversation.trim():
                     conversation.pictures.pop(number,None)
                 response=api.post(config['model_url']+'/v1/chat/completions',json={'model':config['model'],'messages':conversation.wire(),'tools':REAL_TOOLS,'max_tokens':512,'temperature':0}).raise_for_status().json()
+                if setup is not None:
+                    prepared=setup.result()
+                    setup=None
+                    if prepared.error:
+                        raise RuntimeError(f'无法初始化 Fast-RUA 的任务坐标：{prepared.error}')
                 message=response['choices'][0]['message'];calls=message.get('tool_calls') or []
                 emit(phase='model_decision',turn=turn,message=message,timing=response.get('timing'));conversation.assistant(message.get('content') or '',calls)
                 for call in calls:

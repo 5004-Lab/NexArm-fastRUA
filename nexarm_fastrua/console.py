@@ -278,8 +278,10 @@ class Console:
         deadline = time.monotonic() + timeout
         s = {}
         try:
-            # The controller has a pending-command stage before moving becomes true.
-            time.sleep(.25)
+            # The calibrated bridge registers a tracked motion before the POST
+            # returns. Only legacy commands need a pending-command grace period.
+            if not (settle_to_pose and target is not None and self.overlay_signature):
+                time.sleep(.25)
             while time.monotonic() < deadline:
                 s = self.state()
                 moving = s.get("moving") or s.get("settling") or s.get("task")
@@ -337,7 +339,7 @@ class Console:
                         if candidate["revision"] > s["revision"] and not candidate.get("moving") and not candidate.get("settling"):
                             stopped = candidate
                             break
-                        time.sleep(.08)
+                        time.sleep(.025)
                     if stopped is None:
                         raise MotionRefused("夹爪接触后未收到有效的保持反馈")
                     reason = "夹爪接触后保持实测开度，待视觉确认夹持"
@@ -347,7 +349,10 @@ class Console:
                         except (OSError, sqlite3.Error, ValueError) as error:
                             logging.warning("Could not save jaw contact receipt: %s", error)
                     return dict(stopped, jaw_contact=True, result=reason)
-                time.sleep(.1)
+                # Poll more closely only around contact and the final receipt.
+                # Stationarity is still timed from fresh controller samples.
+                finishing = (s.get("fastrua_motion_outcome") or {}).get("status") == "settling"
+                time.sleep(.025 if finishing or contact is not None else .08)
             if target is not None and s.get("feedback") is not None:
                 measured = np.asarray(s["feedback"])[:, 0]
                 axis = int(np.argmax(np.abs(target - measured)))
@@ -444,14 +449,11 @@ class Console:
         angles = self.check_joint_command(state, target)
         self._claim_control()
         contact = JawContact(initial, goal, self.vendor_model.position_for_angle) if closing else None
-        # The installed bridge honors completion_mode on move-joints only.
-        # Leave J1–J5 unspecified so the controller holds its live arm pose.
-        if accept_settled and state.get("fastrua_pose_settling"):
-            self.post("move-joints", {"angles":[None]*5+[angles[5]],"completion_mode":"settled_pose"})
-            timeout=joint_motion_timeout(abs(goal-initial))
-        else:
-            self.post("jog",{"device":6,"angle":angles[5],"speed":GRIPPER_SPEED})
-            timeout=joint_motion_timeout(abs(goal-initial), GRIPPER_SPEED)
+        # Only a single-axis command carries a speed on this controller.
+        # J1–J5 remain at the controller's live pose. The bridge bounds J6
+        # speed and checks the path again at every interpolation step.
+        self.post("jog", {"device": 6, "angle": angles[5], "speed": GRIPPER_SPEED})
+        timeout = joint_motion_timeout(abs(goal-initial), GRIPPER_SPEED)
         try:
             stopped=self.wait_motion(timeout=timeout,target=target,contact=contact,
                                      settle_to_pose=accept_settled,jaw_only=True)
