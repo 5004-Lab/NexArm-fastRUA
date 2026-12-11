@@ -77,8 +77,9 @@ def segment_target(sam,rgb,label,*,min_score=.6):
 
 
 def locate(console,cameras,config,*,block='green block',destination='green container',grasp_refinement=False,
-           require_grasp=False):
-    frame=cameras.capture('head',refresh=True)
+           require_grasp=False,frame=None):
+    if frame is None:
+        frame=cameras.capture('head',refresh=True)
     _,transform=cameras.calibration(frame=frame)
     k=frame.metadata['intrinsics']
     with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
