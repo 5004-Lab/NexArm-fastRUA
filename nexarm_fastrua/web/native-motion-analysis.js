@@ -107,7 +107,9 @@ function niceStep(value) {
 }
 
 function positiveTicks(maximum, minimum) {
-  return axisTicks(0, niceStep(Math.max(minimum, maximum * 1.12) / 4), 4);
+  const top = Math.max(minimum, maximum);
+  const step = niceStep(top / 4);
+  return axisTicks(0, step, Math.ceil(top / step));
 }
 
 function commonSpatialTicks(groups) {
