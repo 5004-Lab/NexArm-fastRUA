@@ -54,9 +54,27 @@
         <tbody id="trials"></tbody>
       </table></div>
     </section>
+    <section class="rl-panel" id="benchmark-panel">
+      <header class="rl-heading"><h2>下游评测 · 成功率与不确定性</h2><a href="https://github.com/roboterax/Fast-RUA/tree/main/examples/eval">Fast-RUA 官方评测入口</a></header>
+      <div class="benchmark-toolbar">
+        <label>评测平台 <select id="benchmark-platform"></select></label>
+        <label class="benchmark-import">导入官方 result.json <input id="benchmark-import" type="file" accept=".json,.jsonl" multiple></label>
+        <button type="button" id="benchmark-svg">SVG ↓</button><button type="button" id="benchmark-csv">CSV ↓</button>
+      </div>
+      <p class="benchmark-note" id="benchmark-platform-note"></p>
+      <svg id="benchmark-chart" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="模型成功率及 Wilson 置信区间"></svg>
+      <p class="benchmark-note" id="benchmark-note" role="status"></p>
+      <p class="benchmark-note" id="benchmark-error" role="alert" hidden></p>
+    </section>
     <section class="rl-panel">
       <header class="rl-heading"><h2>权重训练</h2><a href="https://github.com/roboterax/Fast-RUA/tree/main/rl">上游 GRPO 配方</a></header>
       <p id="training" class="rl-status">读取 GPU 与训练组件…</p>
+      <div class="rl-table"><table aria-label="5090 D v2 单卡训练方案">
+        <thead><tr><th>方案</th><th>5090 D v2 · 24 GB</th></tr></thead>
+        <tbody><tr><th scope="row">4B LoRA / QLoRA 监督微调</th><td>可尝试，先留出显存并验证小样本反向传播</td></tr>
+        <tr><th scope="row">4B 小规模在线强化学习</th><td>可实验，使用短轨迹、少量并发和 LoRA，先验证显存峰值</td></tr>
+        <tr><th scope="row">论文 27B 在线 GRPO</th><td>按原配方需要独立训练节点与采样节点</td></tr></tbody>
+      </table></div>
     </section>
   </main>
 </body>

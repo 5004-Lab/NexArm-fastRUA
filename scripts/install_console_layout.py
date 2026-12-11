@@ -217,6 +217,28 @@ def install_motion_dashboard(src):
         ("      plots.forEach(plot => plot());", "      plots.forEach(plot => plot());\n"
          "      updateTrajectory(history.tcp, displaySeconds, historyVersion, archiveMode);"),
     ])
+    edit_module(src / "main.js", "${motionReportPanel}", [
+        ("import { trajectoryPanel } from './fastrua-trajectory.js';",
+         "import { trajectoryPanel } from './fastrua-trajectory.js';\n"
+         "import { motionReportPanel } from './fastrua-motion-analysis.js';"),
+        ("    ${jointRangeTable()}\n  </div>", "    ${jointRangeTable()}\n  </div>\n  ${motionReportPanel}"),
+    ])
+    edit_module(src / "telemetry.js", "archiveClock", [
+        ("  let archiveMode = false;", "  let archiveMode = false;\n  let archiveClock;"),
+        ("  function add(key, stamp, values) {", "  function add(key, stamp, values, moving) {"),
+        ("    series.push({ stamp, values });", "    series.push({ stamp, values, moving });"),
+        ("updateTrajectory(history.tcp, displaySeconds, historyVersion, archiveMode);",
+         "updateTrajectory(history.tcp, historyVersion, archiveMode, archiveClock);"),
+        ("        add('tcp', revision, tcp);", "        add('tcp', revision, tcp, state.moving);"),
+        ("    load(samples, events = []) {\n      archiveMode = true;",
+         "    load(samples, events = [], clock) {\n      archiveMode = true;\n      archiveClock = clock;"),
+        ("        add('tcp', stamp, sample.connected ? sample.tcp : null);",
+         "        add('tcp', stamp, sample.connected ? sample.tcp : null, sample.moving);"),
+    ])
+    edit_module(src / "history.js", "?.metadata?.clock", [
+        ("    telemetry.load(rows, events);",
+         "    telemetry.load(rows, events, sessions.find(session => session.id === selected)?.metadata?.clock);"),
+    ])
 
 
 def install_layout(console):
@@ -245,7 +267,8 @@ def install_layout(console):
     if "import './fastrua-layout.css';" not in source:
         source = replace_once(source, "import './workbench.css';", "import './workbench.css';\nimport './fastrua-shell.css';\nimport './fastrua-layout.css';")
     for filename, destination in (("shell.css", "fastrua-shell.css"), ("native-layout.css", "fastrua-layout.css"),
-                                  ("native-endpoint.js", "fastrua-endpoint.js"), ("native-trajectory.js", "fastrua-trajectory.js")):
+                                  ("native-endpoint.js", "fastrua-endpoint.js"), ("native-trajectory.js", "fastrua-trajectory.js"),
+                                  ("native-motion-analysis.js", "fastrua-motion-analysis.js")):
         copyfile(ROOT / "nexarm_fastrua/web" / filename, path.with_name(destination))
     path.write_text(source, encoding="utf-8")
     install_endpoint(path.parent)

@@ -1,43 +1,26 @@
-import { plotSamples } from './telemetry-series.js';
+import { motionReceipts } from './fastrua-endpoint.js';
+import { motionGroups, mountMotionReport, saveFile, tracePath, workspaceAxes } from './fastrua-motion-analysis.js';
 
 export const trajectoryPanel = `<figure class="panel scientific-chart trajectory-panel">
   <figcaption class="panel-header">
     <h2>末端三维轨迹</h2>
-    <div class="trajectory-tools"><button type="button" data-trajectory-reset>重置视角</button><button type="button" data-trajectory-export class="figure-export">SVG ↓</button></div>
+    <div class="trajectory-tools"><select data-trajectory-motion aria-label="筛选运动轨迹"><option value="">最近 8 次</option></select><button type="button" data-trajectory-reset>重置</button><button type="button" data-trajectory-export class="figure-export">SVG ↓</button></div>
   </figcaption>
   <div class="figure-surface trajectory-surface" tabindex="0" role="group" aria-label="末端实测轨迹，以基座为原点，单位毫米。拖动或方向键旋转，Ctrl 加滚轮缩放。">
     <svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="末端实测三维轨迹"></svg>
     <span class="trajectory-empty">等待末端实测记录</span>
   </div>
-  <div class="figure-note trajectory-note"><span>基座坐标 · 拖动旋转 · Ctrl + 滚轮缩放</span><output data-trajectory-summary></output></div>
+  <div class="figure-note trajectory-note"><div data-trajectory-legend></div><output data-trajectory-summary></output></div>
 </figure>`;
 
 const xyz = ['X', 'Y', 'Z'];
 const corners = Array.from({ length: 8 }, (_, mask) => xyz.map((_, axis) => (mask >> axis) & 1));
 const defaultView = { azimuth: -37.5, elevation: 30, zoom: 1 };
-const colors = { box: '#687179', axis: '#24282c', grid: '#dbdfe3', background: '#fff', line: '#0072bd', finish: '#d95319' };
+const colors = { box: '#687179', axis: '#24282c', grid: '#dbdfe3', background: '#fff' };
 const isPoint = point => point?.length === 3 && point.every(Number.isFinite);
 const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
 const dot = (a, b) => a.reduce((sum, value, i) => sum + value * b[i], 0);
 const decimal = value => Number(value.toFixed(2));
-
-function dimension(points, axis) {
-  let low = Infinity;
-  let high = -Infinity;
-  for (const point of points) {
-    low = Math.min(low, point[axis]);
-    high = Math.max(high, point[axis]);
-  }
-  const margin = Math.max(5, (high - low) * .08);
-  low -= margin;
-  high += margin;
-  const interval = (high - low) / 3;
-  const scale = 10 ** Math.floor(Math.log10(interval));
-  const step = scale * [1, 2, 2.5, 5, 10].find(factor => scale * factor >= interval);
-  const minimum = Math.floor(low / step) * step;
-  const pieces = Math.ceil(high / step) - Math.floor(low / step);
-  return Array.from({ length: pieces + 1 }, (_, i) => decimal(minimum + step * i));
-}
 
 function projection(bounds, view, width, height) {
   const azimuth = view.azimuth * Math.PI / 180;
@@ -57,7 +40,7 @@ function projection(bounds, view, width, height) {
 
 const segment = (from, to) => `M${from.join(',')}L${to.join(',')}`;
 const path = (shape, color, width) => `<path d="${shape}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linejoin="round"/>`;
-const circle = ([x, y], radius, color, label) => `<circle cx="${x}" cy="${y}" r="${radius}" fill="${color}" stroke="#fff" stroke-width="1"><title>${label}</title></circle>`;
+const circle = ([x, y], radius, color, label, stroke = '#fff') => `<circle cx="${x}" cy="${y}" r="${radius}" fill="${color}" stroke="${stroke}" stroke-width="1"><title>${label}</title></circle>`;
 
 function gridPlot(ticks, view, width, height) {
   const bounds = ticks.map(values => [values[0], values.at(-1)]);
@@ -123,11 +106,14 @@ export function mountTrajectory(panel) {
   const svg = host.querySelector('svg');
   const empty = panel.querySelector('.trajectory-empty');
   const summary = panel.querySelector('[data-trajectory-summary]');
+  const legend = panel.querySelector('[data-trajectory-legend]');
+  const filter = panel.querySelector('[data-trajectory-motion]');
   const download = panel.querySelector('[data-trajectory-export]');
+  const report = mountMotionReport(document.querySelector('.motion-report'));
   let view = { ...defaultView };
-  let samples = [];
-  let ticks;
-  let points = [];
+  let groups = [];
+  let end;
+  let lastView;
   let key;
   let frame;
   let drag;
@@ -135,41 +121,56 @@ export function mountTrajectory(panel) {
   function draw() {
     frame = undefined;
     const { clientWidth: width, clientHeight: height } = host;
-    if (width < 110 || height < 100 || !points.length) return;
-    const { point, graphics } = gridPlot(ticks, view, width, height);
-    let outline = '';
-    let joining = false;
-    for (const sample of samples) {
-      if (!isPoint(sample.values)) {
-        joining = false;
-        continue;
-      }
-      outline += (joining && !sample.breakBefore ? 'L' : 'M') + point(sample.values).join(',');
-      joining = true;
-    }
+    if (width < 110 || height < 100) return;
+    const { point, graphics } = gridPlot(workspaceAxes, view, width, height);
+    const shown = visibleGroups();
+    const traces = shown.map(group => {
+      const start = group.display.find(sample => isPoint(sample.values)).values;
+      const finish = group.display.findLast(sample => isPoint(sample.values)).values;
+      const mark = point(finish);
+      return `<g data-motion="${group.title}">${path(tracePath(group.display, point), group.color, 1.8)}
+        ${circle(point(start), 2.8, '#fff', `${group.title} · 起点`, group.color)}
+        ${circle(mark, 3.5, group.color, `${group.title} · 末点`)}
+        <text x="${mark[0] + 5}" y="${mark[1] - 5}" fill="${group.color}">${group.title}</text></g>`;
+    }).join('');
+    const origin = point([0, 0, 0]);
     svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
     svg.innerHTML = `<rect width="${width}" height="${height}" fill="${colors.background}"/>
       <g font-family="Arial, sans-serif" font-size="11" fill="${colors.axis}">
-      ${graphics}${path(outline, colors.line, 1.7)}
-      ${circle(point(points[0]), 3.7, colors.line, `起点 · ${points[0].join(' / ')} mm`)}
-      ${circle(point(points.at(-1)), 4.3, colors.finish, `末点 · ${points.at(-1).join(' / ')} mm`)}
+      ${graphics}
+      <circle cx="${origin[0]}" cy="${origin[1]}" r="2" fill="#24282c"/><text x="${origin[0] + 5}" y="${origin[1] + 11}">O</text>
+      ${traces}
+      ${end && !filter.value ? circle(point(end), 3, colors.axis, `当前样本 · ${end.join(' / ')} mm`) : ''}
       </g>`;
   }
 
   function repaint() {
     frame ??= requestAnimationFrame(draw);
   }
+  function visibleGroups() {
+    return filter.value ? groups.filter(group => group.id === filter.value) : groups;
+  }
+  function updateSelection() {
+    const shown = visibleGroups();
+    legend.replaceChildren(...shown.map(group => {
+      const label = document.createElement('span');
+      label.style.color = group.color;
+      label.textContent = group.title;
+      label.title = group.receipt ? new Date(group.receipt.submitted_at * 1000).toLocaleString() : '按控制器运动状态分段';
+      return label;
+    }));
+    report(shown);
+    repaint();
+  }
   new ResizeObserver(repaint).observe(host);
 
+  filter.onchange = updateSelection;
   panel.querySelector('[data-trajectory-reset]').onclick = () => { view = { ...defaultView }; repaint(); };
   download.onclick = () => {
-    const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml;charset=utf-8' }));
-    const file = Object.assign(document.createElement('a'), { href: url, download: 'TCP-trajectory.svg' });
-    file.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    saveFile(new XMLSerializer().serializeToString(svg), 'image/svg+xml;charset=utf-8', 'TCP-trajectory.svg');
   };
   host.addEventListener('pointerdown', event => {
-    if (!points.length || event.button !== 0) return;
+    if (event.button !== 0) return;
     drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
     host.setPointerCapture(event.pointerId);
   });
@@ -183,7 +184,7 @@ export function mountTrajectory(panel) {
   });
   host.addEventListener('lostpointercapture', () => { drag = null; });
   host.addEventListener('wheel', event => {
-    if (!event.ctrlKey || !points.length) return;
+    if (!event.ctrlKey) return;
     event.preventDefault();
     view.zoom = clamp(view.zoom * Math.exp(-event.deltaY * .002), .55, 2.5);
     repaint();
@@ -191,31 +192,35 @@ export function mountTrajectory(panel) {
   const arrows = { ArrowLeft: [-8, 0], ArrowRight: [8, 0], ArrowUp: [0, 8], ArrowDown: [0, -8] };
   host.addEventListener('keydown', event => {
     const delta = arrows[event.key];
-    if (!delta || !points.length) return;
+    if (!delta) return;
     event.preventDefault();
     view.azimuth += delta[0];
     view.elevation = clamp(view.elevation + delta[1], -85, 85);
     repaint();
   });
 
-  return (history, seconds, revision, archive) => {
+  function update(history, revision, archive, clock) {
+    lastView = [history, revision, archive, clock];
     const tail = history.at(-1)?.stamp;
-    const nextKey = `${tail}:${history.length}:${revision}:${seconds}:${archive}`;
+    const nextKey = `${tail}:${history.length}:${revision}:${archive}`;
     if (key === nextKey) return;
     key = nextKey;
-    const start = seconds ? tail - seconds : -Infinity;
-    samples = plotSamples(history.filter(sample => sample.stamp >= start), 3, 1600, 155);
-    points = samples.map(sample => sample.values).filter(isPoint);
-    empty.hidden = Boolean(points.length);
-    download.disabled = !points.length;
-    if (!points.length) {
-      svg.replaceChildren();
-      summary.textContent = '';
-      return;
+    end = history.findLast(sample => isPoint(sample.values))?.values;
+    groups = motionGroups(history, clock, motionReceipts);
+    const selected = filter.value;
+    const optionIds = ['', ...groups.map(group => group.id)];
+    if ([...filter.options].some((option, i) => option.value !== optionIds[i]) || filter.options.length !== optionIds.length) {
+      filter.replaceChildren(new Option('最近 8 次', ''), ...groups.map(group => new Option(group.title, group.id)));
+      if (optionIds.includes(selected)) filter.value = selected;
     }
-    ticks = xyz.map((_, i) => dimension(points, i));
-    const end = points.at(-1);
-    summary.textContent = `${archive ? '记录' : '实时'} · 末点 ${end.map(v => v.toFixed(1)).join(' / ')} mm`;
-    repaint();
-  };
+    empty.hidden = Boolean(end);
+    download.disabled = !end;
+    summary.textContent = end ? `${archive ? '记录' : '实时'} · ${groups.length} 条 · 基座 (mm)` : '基座 (mm)';
+    updateSelection();
+  }
+  document.addEventListener('nexarm-motion-receipts', () => {
+    key = undefined;
+    if (lastView) update(...lastView);
+  });
+  return update;
 }
