@@ -76,7 +76,8 @@ def segment_target(sam,rgb,label,*,min_score=.6):
     return sam.segment(rgb,text=alternate,min_score=min_score)
 
 
-def locate(console,cameras,config,*,block='green block',destination='green container',grasp_refinement=False):
+def locate(console,cameras,config,*,block='green block',destination='green container',grasp_refinement=False,
+           require_grasp=False):
     frame=cameras.capture('head',refresh=True)
     _,transform=cameras.calibration(frame=frame)
     k=frame.metadata['intrinsics']
@@ -154,6 +155,11 @@ def locate(console,cameras,config,*,block='green block',destination='green conta
         raise ScenePoseError(f'D405 定位与桌面高度不一致（目标高出桌面约 {height*1000:.0f} mm）')
     objects=on_table
     selected=max(objects,key=lambda o:o['top_z'])
+    if require_grasp and not any(item['grasp'] is not None for item in objects):
+        height=(selected['top_z']-table_z)*1000
+        emit(phase='perception',note=f'当前视角测得目标相对桌面高 {height:.1f} mm，尚未取得有效夹持截面。',
+             block=block,height_mm=height)
+        raise ScenePoseError('当前视角的原生深度不足以确认夹持截面')
     if any(item['grasp'] is not None for item in objects):
         feedback=frame.metadata.get('robot_feedback')
         if feedback:

@@ -266,8 +266,11 @@ def recent_container_geometry(destination):
 
 
 def locate_for_pick(robot,cameras,config,block,*,automatic,destination='green container'):
+    def measure():
+        return locate(robot,cameras,config,block=block,destination=destination,require_grasp=True)
+
     try:
-        return locate(robot,cameras,config,block=block,destination=destination)
+        return measure()
     except ScenePoseError as exc:
         observation=config.get('observation_pose_pulses')
         if not automatic or observation is None:
@@ -293,7 +296,7 @@ def locate_for_pick(robot,cameras,config,block,*,automatic,destination='green co
             retreat.follow_route(state,route,None)
             cameras.invalidate()
             try:
-                return locate(robot,cameras,config,block=block,destination=destination)
+                return measure()
             except ScenePoseError as exc:
                 reason=str(exc)
     host=Hover(robot,cameras,None,[],None,True)
@@ -332,7 +335,7 @@ def locate_for_pick(robot,cameras,config,block,*,automatic,destination='green co
                  actual_xyz=(np.asarray(state['tcp'])/1000).tolist())
         cameras.invalidate()
         try:
-            return locate(robot,cameras,config,block=block,destination=destination)
+            return measure()
         except ScenePoseError as exc:
             reason=str(exc)
     reference=np.asarray(observation)*native.slope[:5]+native.intercept[:5]
@@ -359,7 +362,7 @@ def locate_for_pick(robot,cameras,config,block,*,automatic,destination='green co
         cameras.invalidate()
         emit(phase='perception',note=f'SAM3 · {block} · 第 {planned_views} 个自动视角')
         try:
-            return locate(robot,cameras,config,block=block,destination=destination)
+            return measure()
         except ScenePoseError as exc:
             reason=str(exc)
     if not planned_views:
