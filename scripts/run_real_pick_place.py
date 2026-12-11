@@ -119,7 +119,17 @@ def locate_for_pick(robot,cameras,config,block,*,automatic):
         planned_views+=1
         emit(phase='observation_reposition',note='回到曾取得有效观测的姿态，再用实时 RGB-D 重新定位。',
              view=planned_views,goal=tcp.tolist())
-        host.execute_segment(state,target)
+        try:
+            host.execute_segment(state,target)
+        except SettledShortfall as exc:
+            # A view only needs fresh usable depth. Keep the joint arrival
+            # receipt as a shortfall and measure at the current stopped pose.
+            state=robot.state()
+            robot.check_joint_readiness(state)
+            if state.get('result')!=str(exc):
+                raise
+            emit(phase='perception',note='观测关节已停稳，先从实测位置重新取景。',
+                 actual_xyz=(np.asarray(state['tcp'])/1000).tolist())
         cameras.invalidate()
         try:
             return locate(robot,cameras,config,block=block)
