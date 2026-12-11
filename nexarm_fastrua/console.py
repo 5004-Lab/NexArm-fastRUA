@@ -268,6 +268,9 @@ class Console:
                 if not moving:
                     if not str(s.get("result", "")).startswith(_STOPPED_RESULTS):
                         raise MotionRefused(f"Controller result: {s['result']}")
+                    if (s.get("fastrua_bridge_completion") == "encoder_arrival"
+                            and not (s.get("fastrua_motion_outcome") or {}).get("arrived")):
+                        raise MotionRefused("控制器未确认关节到位")
                     return s
                 if contact is not None and contact(s):
                     # The vendor stop holds measured encoder positions before
@@ -319,7 +322,7 @@ class Console:
     def check_joint_command(self, state, target):
         """Validate the commanded interpolation of all six joints from live feedback."""
         self.check_joint_readiness(state)
-        if self.overlay_signature and state.get("fastrua_bridge_completion") != "encoder_stationary":
+        if self.overlay_signature and state.get("fastrua_bridge_completion") not in ("encoder_stationary", "encoder_arrival"):
             raise MotionRefused("真机控制器尚未加载新版 NexArm 运动模块")
         target = np.asarray(target)
         if target.shape != (6,) or not np.issubdtype(target.dtype, np.integer) or np.any((target < 0) | (target > 4095)):

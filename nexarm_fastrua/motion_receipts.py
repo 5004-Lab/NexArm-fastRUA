@@ -165,6 +165,8 @@ def outcome(record, state):
     age = time.time() - record["accepted_at"]
     if not state.get("connected"):
         return ("interrupted", result or "六轴反馈中断") if age > .5 else (None, None)
+    if "未到位" in result:
+        return "interrupted", result
     if ("已停稳" in result or result.endswith("运动完成") or result in ("电脑在线运行结束", "板载动作组已结束")):
         return "settled", result
     if any(word in result for word in ("已停止", "中断", "超时", "失效", "控制已锁定", "跟踪偏差")):

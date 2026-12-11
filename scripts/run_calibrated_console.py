@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import sys
+import time
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
@@ -42,7 +43,15 @@ def main():
         result['fastrua_control_model_signature']=signature
         result['fastrua_native_geometry_signature']=native.signature
         result['fastrua_calibrated_model']=metadata
-        result['fastrua_bridge_completion']='encoder_stationary'
+        result['fastrua_bridge_completion']='encoder_arrival'
+        result['fastrua_motion_outcome']=getattr(self,'fastrua_arrival',None)
+        result['fastrua_drive_status']={
+            'source':'NexArm USB CommProtocol',
+            'board_voltage_v':result['voltage'],
+            'board_voltage_age_s':round(time.monotonic()-self.last_voltage,1) if result['voltage'] is not None else None,
+            'torque_enable_commands':result['torque'],
+            'axis_current_ma':None,
+        }
         return result
     server.Controller.snapshot=snapshot
     sys.argv=[sys.argv[0]]+sys.argv[3:]
