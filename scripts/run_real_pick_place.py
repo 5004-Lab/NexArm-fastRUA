@@ -90,15 +90,19 @@ def locate_for_pick(robot,cameras,config,block,*,automatic):
         goal=origin.copy()
         goal[2]=view_height
         retreat=PickPlace(robot,cameras,[],origin,goal,None)
-        route=retreat.carry_path(state,goal)
-        emit(phase='observation_reposition',note=f'{reason}。保持夹爪开度，先垂直退出近景后重新测量。',
-             goal=goal.tolist(),segments=len(route))
-        retreat.follow_route(state,route,None)
-        cameras.invalidate()
         try:
-            return locate(robot,cameras,config,block=block)
-        except ScenePoseError as exc:
-            reason=str(exc)
+            route=retreat.carry_path(state,goal)
+        except (RuntimeError,ValueError):
+            emit(phase='path_checked',note='垂直退出路径不可用，改为检查已知观测姿态的接近路线。')
+        else:
+            emit(phase='observation_reposition',note=f'{reason}。保持夹爪开度，先垂直退出近景后重新测量。',
+                 goal=goal.tolist(),segments=len(route))
+            retreat.follow_route(state,route,None)
+            cameras.invalidate()
+            try:
+                return locate(robot,cameras,config,block=block)
+            except ScenePoseError as exc:
+                reason=str(exc)
     host=Hover(robot,cameras,None,[],None,True)
     native=robot.native
     planned_views=0
