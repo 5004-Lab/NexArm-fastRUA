@@ -30,9 +30,9 @@ def block_grasp(points, table_z, clearance):
     lower, upper = np.percentile(points, (5, 95), axis=0)
     top = float(upper[2])
     height = top - table_z
-    # Sink the jaw center below the top without directing the fingertips
-    # through the table. Thin or tilted blocks naturally use a lower target.
-    bite = float(np.clip(.3 * height, .006, .018))
+    # Engage thin parts near the middle of their measured height. Cap the
+    # depth of engagement for taller parts and retain the table clearance.
+    bite = float(np.clip(.45 * height, .006, .018))
     floor=table_z+clearance
     upper_grasp=top-.004
     if upper_grasp-floor<.006:
