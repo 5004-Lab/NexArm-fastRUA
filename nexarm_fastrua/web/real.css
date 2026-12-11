@@ -40,6 +40,8 @@
 .nav-group, .side-bottom { font-size: 12px; }
 .side-bottom { margin-top: auto; }
 .side-bottom span { display: block; }
+.real-panel-actions { display: flex; align-items: center; gap: 12px; }
+.real-panel-actions .calibration-link { color: #21614b; text-decoration: none; white-space: nowrap; }
 
 .side-nav > a:not(.side-brand) {
   padding: 10px 8px;

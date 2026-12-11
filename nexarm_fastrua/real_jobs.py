@@ -17,6 +17,7 @@ DATA=ROOT/'.runs/real'
 class RealJobs:
     def __init__(self):
         self.lock=threading.Lock();self.process=None;self.job=None
+        self.calibration_action=None
         saved=sorted(DATA.glob('*/job.json'),key=lambda p:p.stat().st_mtime)
         if saved:
             self.job=json.loads(saved[-1].read_text())
@@ -65,7 +66,8 @@ class RealJobs:
             if not path.is_file():raise ValueError('Run not found')
             result=json.loads(path.read_text())
         robot=self.robot()
-        result.update(robot=robot,job_active=job_active,start_blocker=self.start_blocker(robot,job_active),
+        blocker='标定工作台正在使用机械臂' if self.calibration_action else self.start_blocker(robot,job_active)
+        result.update(robot=robot,job_active=job_active,start_blocker=blocker,
                       model='Fast-RUA-4B-SFT',vision='SAM3',hardware_motion=True)
         connection=HTTPConnection('127.0.0.1',8765,timeout=2)
         try:
@@ -94,6 +96,8 @@ class RealJobs:
         task=task.strip()
         if len(task)>800:raise ValueError('任务请控制在 800 字以内')
         with self.lock:
+            if self.calibration_action:
+                raise ValueError('标定工作台正在使用机械臂')
             active=self.process is not None and self.process.poll() is None
             blocker=self.start_blocker({} if active else self.robot(),active)
             if blocker:raise ValueError(blocker)

@@ -17,7 +17,7 @@ def object_points(columns, rows, square_m):
     return points
 
 
-def estimate_pose(corners, columns, rows, square_m, intrinsics):
+def estimate_pose(corners, columns, rows, square_m, intrinsics, *, max_validation_px=1.5):
     points = object_points(columns, rows, square_m)
     pixels = np.asarray(corners, np.float64).reshape(-1, 2)
     if pixels.shape != (len(points), 2) or not np.isfinite(pixels).all():
@@ -34,7 +34,7 @@ def estimate_pose(corners, columns, rows, square_m, intrinsics):
         raise ValueError("Chessboard PnP failed or is behind the camera")
     projected, _ = cv2.projectPoints(points, rvec, tvec, matrix, distortion)
     err = np.linalg.norm(projected.reshape(-1, 2)-pixels, axis=1)
-    if err[validation].max() > 1.5:
+    if max_validation_px is not None and err[validation].max() > max_validation_px:
         raise ValueError(f"Held-out chessboard reprojection error too large: {err[validation].max():.2f}px")
     rotation, _ = cv2.Rodrigues(rvec)
     transform = np.eye(4)
@@ -44,24 +44,42 @@ def estimate_pose(corners, columns, rows, square_m, intrinsics):
             "pixels": pixels.tolist(), "validation_indices": np.flatnonzero(validation).tolist()}
 
 
+def board_corners(rgb, columns, rows):
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    found, corners = cv2.findChessboardCornersSB(gray, (columns, rows), flags=cv2.CALIB_CB_EXHAUSTIVE | cv2.CALIB_CB_ACCURACY)
+    if not found:
+        raise ValueError("未找到完整棋盘。请核对内角点数量，保持棋盘清晰且无遮挡。")
+    # Consistent corner indexing for the unmarked board used at this station.
+    if corners[0, 0].sum() > corners[-1, 0].sum():
+        corners = corners[::-1].copy()
+    return corners
+
+
+def draw_board(rgb, corners, columns, rows):
+    preview = rgb.copy()
+    cv2.drawChessboardCorners(preview, (columns, rows), corners, True)
+    pixels = np.rint(corners.reshape(-1, 2)).astype(int)
+    for i, (x, y) in enumerate(pixels):
+        cv2.putText(preview, str(i), (x+3, y-3), cv2.FONT_HERSHEY_SIMPLEX, .35, (255, 0, 0), 1, cv2.LINE_AA)
+    origin = tuple(pixels[0])
+    cv2.arrowedLine(preview, origin, tuple(pixels[columns-1]), (255, 0, 0), 2)
+    cv2.arrowedLine(preview, origin, tuple(pixels[(rows-1)*columns]), (0, 180, 0), 2)
+    return Image.fromarray(preview)
+
+
 def capture_board(frame, output, *, columns, rows, square_mm, save_failure=True):
     if not frame.metadata.get("rgb_depth_registered"):
         raise ValueError("Chessboard pose requires rectified color intrinsics and registered native depth")
     output = Path(output)
-    gray = cv2.cvtColor(frame.rgb, cv2.COLOR_RGB2GRAY)
-    found, corners = cv2.findChessboardCornersSB(gray, (columns, rows), flags=cv2.CALIB_CB_EXHAUSTIVE | cv2.CALIB_CB_ACCURACY)
-    if not found and not save_failure:
-        raise ValueError("Full chessboard not found; keep all corners visible and unoccluded")
+    if not save_failure:
+        corners = board_corners(frame.rgb, columns, rows)
     output.mkdir(parents=True, exist_ok=False)
     Image.fromarray(frame.rgb).save(output/"rgb.jpg")
     np.save(output/"depth_m.npy", frame.depth)
     (output/"camera_metadata.json").write_text(json.dumps(frame.metadata, indent=2), encoding="utf-8")
-    if not found:
-        raise ValueError("Full chessboard not found; check inner-corner counts, focus, lighting and full visibility")
-    # This odd-by-odd printed board is invariant under 180 degrees. Keep a consistent
-    # image orientation for the small-angle calibration sequence; still validate held-out poses.
-    if corners[0,0].sum() > corners[-1,0].sum():
-        corners = corners[::-1].copy()
+    if save_failure:
+        corners = board_corners(frame.rgb, columns, rows)
+    draw_board(frame.rgb, corners, columns, rows).save(output/"corners.jpg")
     result = estimate_pose(corners, columns, rows, square_mm/1000, frame.metadata["intrinsics"])
     result.update(serial=frame.metadata["serial"], resolution=[frame.rgb.shape[1], frame.rgb.shape[0]],
                   square_mm=square_mm, inner_corners=[columns, rows], frame="board_to_camera_optical",
@@ -79,14 +97,5 @@ def capture_board(frame, output, *, columns, rows, square_mm, save_failure=True)
         camera_points.append([(u-k["ppx"])*z/k["fx"], (v-k["ppy"])*z/k["fy"], z])
         valid_ids.append(i)
     result.update(valid_depth_corner_ids=valid_ids, camera_depth_points_m=camera_points)
-    preview = frame.rgb.copy()
-    cv2.drawChessboardCorners(preview, (columns, rows), corners, True)
-    pixels = np.rint(corners.reshape(-1, 2)).astype(int)
-    for i, (x, y) in enumerate(pixels):
-        cv2.putText(preview, str(i), (x+3, y-3), cv2.FONT_HERSHEY_SIMPLEX, .35, (255, 0, 0), 1, cv2.LINE_AA)
-    origin = tuple(pixels[0])
-    cv2.arrowedLine(preview, origin, tuple(pixels[columns-1]), (255, 0, 0), 2)
-    cv2.arrowedLine(preview, origin, tuple(pixels[(rows-1)*columns]), (0, 180, 0), 2)
-    Image.fromarray(preview).save(output/"corners.jpg")
     (output/"board_pose.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result

@@ -7,15 +7,57 @@ from urllib.parse import urlsplit,parse_qs
 import time
 import gzip
 from io import BytesIO
+from shutil import copyfileobj
+from tempfile import TemporaryFile
+from zipfile import ZipFile
+from . import calibration_dashboard as calibration
 from .real_jobs import RealJobs,media_path
 
 WEB=Path(__file__).parent/'web'
+CAL_URL='/fastrua/api/real/calibration/'
+CAL_PAGE='/fastrua/real/calibration/'
 
 
 def application(base,host,port,sim_port=18881):
     token=secrets.token_urlsafe(32)
     real=RealJobs()
+    dashboard=calibration.CalibrationDashboard(real)
     class Handler(base):
+        def calibration_get(self,path,query):
+            identifier=query.get('id',[None])[0]
+            if path=='status':
+                return self.reply(200,dashboard.status(identifier))
+            folder=calibration.session_folder(identifier)
+            if path=='image':
+                data=calibration.evidence(folder,query.get('name',[''])[0]).read_bytes()
+                self.send_response(200)
+                self.send_header('Content-Type','image/jpeg')
+                self.send_header('Content-Length',str(len(data)))
+                self.end_headers()
+                if self.command!='HEAD':self.wfile.write(data)
+                return
+            if path=='report':
+                name=query.get('name',[''])[0]
+                if not name.startswith('report-') or not name.endswith('.json') or not name[7:-5].isdigit():
+                    return self.reply(404,{'error':'计算记录不存在'})
+                return self.reply(200,calibration.read(folder/name))
+            if path=='export':
+                with TemporaryFile() as output:
+                    with ZipFile(output,'w') as archive:
+                        for item in sorted(folder.rglob('*')):
+                            if item.is_file() and item.suffix in ('.json','.jpg','.npy'):
+                                archive.write(item,item.relative_to(folder))
+                    self.send_response(200)
+                    self.send_header('Content-Type','application/zip')
+                    self.send_header('Content-Disposition',f'attachment; filename="NexArm-calibration-{identifier}.zip"')
+                    self.send_header('Content-Length',str(output.tell()))
+                    self.end_headers()
+                    if self.command!='HEAD':
+                        output.seek(0)
+                        copyfileobj(output,self.wfile)
+                return
+            return self.reply(404,{'error':'未知的标定资源'})
+
         def real_camera(self,view):
             route={'head':'/api/camera/realsense','external':'/api/camera/external','wrist':'/api/camera','depth':'/api/depth'}.get(view)
             if not route:return self.reply(404,{'error':'Unknown camera'})
@@ -76,6 +118,9 @@ def application(base,host,port,sim_port=18881):
                 return super().do_GET()
             if not self.authorized():return
             if path=='/fastrua/api/session':return self.reply(200,{'key':token})
+            if path.startswith(CAL_URL):
+                try:return self.calibration_get(path[len(CAL_URL):],parse_qs(urlsplit(self.path).query))
+                except calibration.EXPECTED_ERRORS as error:return self.reply(404,{'error':str(error)})
             if path.startswith('/fastrua/api/real/'):
                 query=parse_qs(urlsplit(self.path).query)
                 try:
@@ -90,7 +135,8 @@ def application(base,host,port,sim_port=18881):
                 return self.reply(404,{'error':'Unknown real-robot endpoint'})
             if path.startswith('/fastrua/api/sim/'):
                 return self.simulation_relay(self.path[len('/fastrua'):])
-            filename={'/fastrua/':'index.html','/fastrua/app.js':'app.js','/fastrua/style.css':'style.css','/fastrua/real/':'real.html','/fastrua/real.js':'real.js','/fastrua/real.css':'real.css'}.get(path)
+            filename={'/fastrua/':'index.html','/fastrua/app.js':'app.js','/fastrua/style.css':'style.css','/fastrua/real/':'real.html','/fastrua/real.js':'real.js','/fastrua/real.css':'real.css',
+                      CAL_PAGE:'calibration.html',CAL_PAGE+'calibration.js':'calibration.js',CAL_PAGE+'calibration.css':'calibration.css'}.get(path)
             if not filename:return self.reply(404,{'error':'资源不存在'})
             data=(WEB/filename).read_bytes();self.send_response(200)
             self.send_header('Content-Type',{'html':'text/html; charset=utf-8','js':'text/javascript; charset=utf-8','css':'text/css; charset=utf-8'}[filename.rsplit('.',1)[-1]])
@@ -104,7 +150,15 @@ def application(base,host,port,sim_port=18881):
                 return super().do_POST()
             if not self.authorized():return
             if self.headers.get('Origin')!=f'http://{host}:{port}' or not secrets.compare_digest(self.headers.get('X-Sim-Key',''),token):
-                return self.reply(403,{'error':'请从仿真页面操作'})
+                return self.reply(403,{'error':'请从当前工作台页面操作'})
+            if self.path.startswith(CAL_URL):
+                try:
+                    size=int(self.headers.get('Content-Length','0'))
+                    if not 0<size<=4096:return self.reply(400,{'error':'请求大小无效'})
+                    body=json.loads(self.rfile.read(size))
+                    if not isinstance(body,dict):raise ValueError('请求内容无效')
+                    return self.reply(200,dashboard.operate(self.path[len(CAL_URL):],body))
+                except calibration.EXPECTED_ERRORS as error:return self.reply(409,{'error':str(error)})
             if self.path in ('/fastrua/api/real/start','/fastrua/api/real/stop'):
                 size=int(self.headers.get('Content-Length','0'))
                 if not 0<size<=4096:return self.reply(400,{'error':'请求大小无效'})

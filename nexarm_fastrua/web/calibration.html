@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>NexArm 标定工作台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="calibration.css">
+  <script src="calibration.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div><a href="/fastrua/real/">← 真机执行</a><h1>NexArm 标定工作台</h1></div>
+    <span id="robot-status" class="tag">连接中</span>
+  </header>
+  <main>
+    <nav id="modes" class="modes" aria-label="标定类型">
+      <button type="button" data-mode="wrist" aria-pressed="true">腕部手眼 · 眼在手上</button>
+      <button type="button" data-mode="external" aria-pressed="false">外部相机 · 眼在手外</button>
+      <button type="button" data-mode="rgbd" aria-pressed="false">D405 · RGB-D</button>
+    </nav>
+    <div class="workspace">
+      <div class="column">
+        <section class="panel">
+          <div class="panel-head"><h2>相机与棋盘</h2><span id="camera-label" class="subtle"></span></div>
+          <div class="images">
+            <figure><figcaption><span id="live-label">实时画面</span><button type="button" id="view-toggle" hidden>查看深度</button></figcaption><div class="image"><img id="live" alt="标定相机实时画面"></div></figure>
+            <figure><figcaption id="preview-label">采集画面</figcaption><div class="image"><img id="preview" alt="采集图像与棋盘角点" hidden><span id="preview-empty">采集后可查看棋盘角点和编号</span></div></figure>
+          </div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>采集记录 <span id="count" class="subtle"></span></h2><a id="export" hidden>下载图像、数据和报告 ↓</a></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>样本</th><th>采集时间</th><th>状态</th><th>采集质量</th><th>操作</th></tr></thead>
+            <tbody id="samples"></tbody>
+          </table><p class="empty" id="samples-empty">当前没有采集记录。</p></div>
+          <details id="sample-detail" hidden><summary>选中样本的关节反馈</summary><pre id="sample-details"></pre></details>
+        </section>
+        <section class="panel"><div class="panel-head"><h2>姿态操作记录</h2></div><div class="motions" id="motions"><p class="empty">等待点动。</p></div></section>
+      </div>
+      <div class="column">
+        <section class="panel">
+          <div class="panel-head"><h2>标定会话</h2></div>
+          <div class="panel-body">
+            <p id="setup-hint" class="hint"></p>
+            <label class="session-label">历史会话<select id="session"><option value="">选择会话</option></select></label>
+            <form id="new-session" class="board-form">
+              <label>内角点列数<input id="columns" type="number" required min="3" max="30" value="6"></label>
+              <label>内角点行数<input id="rows" type="number" required min="3" max="30" value="8"></label>
+              <label>实测格长（mm）<input id="square" type="number" required min="1" max="100" step="any" value="24"></label>
+              <button type="submit" id="create">新建会话</button>
+            </form>
+            <p id="session-info" class="subtle"></p>
+          </div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>机械臂姿态</h2><span id="tcp" class="subtle">TCP —</span></div>
+          <div class="panel-body arm">
+            <div class="arm-tools"><label>点动步长 <select id="step"><option value="1">1°</option><option value="2" selected>2°</option><option value="5">5°</option></select></label><button type="button" class="danger" id="stop" disabled>停止点动</button></div>
+            <div id="joints"></div>
+            <p class="hint" id="motion-hint">点动按钮会立即移动相应关节。</p>
+          </div>
+        </section>
+        <section class="panel" id="verification">
+          <div class="panel-head"><h2>求解与精度验证</h2><span id="verdict" class="tag">待采集</span></div>
+          <div class="panel-body">
+            <div class="workflow"><button class="primary" id="capture" type="button" disabled>采集样本</button><button id="solve" type="button" disabled>计算并验证</button></div>
+            <p id="feedback" class="hint" role="status" aria-live="polite"></p>
+            <ul id="metrics" class="metrics"></ul>
+            <ol id="calculation-steps" class="calc-steps"></ol>
+            <p id="scope" class="subtle" hidden></p>
+            <details id="report-detail" hidden><summary>变换矩阵与逐样本误差</summary><pre id="report-json"></pre></details>
+            <details id="report-history" hidden><summary>历史计算报告</summary><ul id="reports"></ul></details>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

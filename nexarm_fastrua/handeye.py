@@ -58,7 +58,7 @@ def refine_training_poses(robot,camera,points,train,x,reference):
     return unpack(fit.x[:6]),unpack(fit.x[6:]),condition
 
 
-def solve_for_link(records, link, max_error_mm=5):
+def solve_for_link(records, link, max_error_mm=5, *, strict=True):
     if len(records) < 12:
         raise ValueError("Collect at least 12 distinct stationary poses; recommend 16-20")
     identities = {(r["serial"], tuple(r["resolution"]), r["square_mm"], tuple(r["inner_corners"]), r["kinematics_sha256"],r.get("geometry_sha256")) for r in records}
@@ -93,18 +93,22 @@ def solve_for_link(records, link, max_error_mm=5):
     fit_rms = float(np.sqrt(np.mean(errors[~heldout]**2)))
     validation_max = float(errors[heldout].max())
     rotation_max = max(rotation_deg(reference, boards[i]) for i in np.flatnonzero(heldout))
-    if fit_rms > max_error_mm or validation_max > max_error_mm or rotation_max > 2:
+    verified = fit_rms <= max_error_mm and validation_max <= max_error_mm and rotation_max <= 2
+    if strict and not verified:
         raise ValueError(f"Hand-eye validation failed for {link}: fit {fit_rms:.2f}mm, validation {validation_max:.2f}mm, rotation {rotation_max:.2f}deg; board must stay fixed")
     first = records[0]
     return {"frame":"camera_optical_to_nexarm_mount", "mount":"wrist", "mount_link":link,
             "units":"m", "serial":first["serial"], "resolution":first["resolution"],
             "kinematics_sha256":first["kinematics_sha256"], "T_mount_camera":x.tolist(),
             "geometry_sha256":first.get("geometry_sha256"),
-            "T_base_board_reference":reference.tolist(), "verified":True,
+            "T_base_board_reference":reference.tolist(), "verified":verified,
             "fit_rms_mm":fit_rms, "validation_max_mm":validation_max,
             "validation_rotation_max_deg":rotation_max, "fit_poses":int((~heldout).sum()),
             "validation_poses":int(heldout.sum()), "square_mm":first["square_mm"],
             "inner_corners":first["inner_corners"], "rotation_excitation_rad":excitation.tolist(),
+            "pose_errors":[{"validation":bool(heldout[i]), "rms_mm":float(np.sqrt(np.mean(error**2))),
+                            "max_mm":float(error.max()), "rotation_deg":rotation_deg(reference, boards[i])}
+                           for i,error in enumerate(errors)],
             "method":"OpenCV CALIB_HAND_EYE_PARK; independent held-out board point consistency",
             "training_only_se3_refinement":refined,"refinement_jacobian_condition":condition,
             "scope":"Kinematics/PnP consistency; still requires independent physical TCP/target checks"}
