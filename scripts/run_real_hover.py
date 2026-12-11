@@ -19,6 +19,7 @@ from nexarm_fastrua import enable_upstream
 from nexarm_fastrua.cli import load_config
 from nexarm_fastrua.console import Console, MotionRefused
 from nexarm_fastrua.cameras import Cameras
+from nexarm_fastrua.grasp_geometry import block_grasp
 from nexarm_fastrua.native_kinematics import inverse,forward
 from nexarm_fastrua.remote_kernel import RemoteKernel
 from nexarm_fastrua.real_trace import emit,picture as trace_picture
@@ -84,7 +85,9 @@ def locate(console,cameras,config,*,block='green block'):
         top=float(np.percentile(points[:,2],90))
         upper=points[points[:,2]>=top-.004]
         center=np.median(upper,axis=0)
-        objects.append({'center':center.tolist(),'top_z':top,'score':float(mask.score),'pixel_box':list(map(int,mask.box))})
+        grasp=block_grasp(points,config['table_z_m'],config.get('minimum_tcp_clearance_m',.01))
+        objects.append({'center':center.tolist(),'top_z':top,'grasp':grasp,
+                        'score':float(mask.score),'pixel_box':list(map(int,mask.box))})
     if not objects:
         target='蓝色积木' if block=='blue block' else '绿色积木'
         if outside_masks:
@@ -261,7 +264,28 @@ class Hover:
             return {"reached":True,"actual_xyz":origin.tolist(),"error_mm":float(np.linalg.norm(self.goal-origin)*1000)}
         route,clearance_z=self.movement_plan(state,origin)
         emit(phase='path_checked',goal=self.goal.tolist(),segments=len(route))
-        for leg,(point,pulses) in enumerate(route,1):
+        state=self.follow_route(state,route,clearance_z)
+        actual=np.array(state["tcp"])/1000
+        error_mm=float(np.linalg.norm(self.goal-actual)*1000)
+        if error_mm>15:
+            state=r.state()
+            actual=np.array(state["tcp"])/1000
+            error_mm=float(np.linalg.norm(self.goal-actual)*1000)
+            correction=self.arrival_correction(state,error_mm) if error_mm>15 else None
+            if correction:
+                state=self.follow_route(*correction,start_leg=len(route)+1)
+                actual=np.array(state["tcp"])/1000
+                error_mm=float(np.linalg.norm(self.goal-actual)*1000)
+        if error_mm>15:
+            raise MotionRefused(f"机械臂已停稳，末端距目标 {error_mm:.1f} mm")
+        return {"reached":True,"actual_xyz":actual.tolist(),"error_mm":error_mm}
+
+    def arrival_correction(self,state,error_mm):
+        return None
+
+    def follow_route(self,state,route,clearance_z,start_leg=1):
+        r=self.robot
+        for leg,(point,pulses) in enumerate(route,start_leg):
             state=r.state()
             r.check_joint_readiness(state)
             actual=np.array(state['tcp'])/1000
@@ -288,11 +312,7 @@ class Hover:
                      error_mm=float(np.linalg.norm(actual-segment_point)*1000),
                      target_pulses=command.tolist(),
                      actual_pulses=[axis[0] for axis in state['feedback']])
-        actual=np.array(state["tcp"])/1000
-        error_mm=float(np.linalg.norm(self.goal-actual)*1000)
-        if error_mm>15:
-            raise MotionRefused(f"机械臂已停稳，末端距目标 {error_mm:.1f} mm")
-        return {"reached":True,"actual_xyz":actual.tolist(),"error_mm":error_mm}
+        return state
 
 
 def main():

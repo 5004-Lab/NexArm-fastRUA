@@ -44,7 +44,16 @@
       <aside class="execution" aria-label="真机执行记录">
         <div class="section-title"><h2>执行过程</h2><span id="outcome">尚未运行</span></div>
         <div class="phase-rail"><span data-phase="initializing">初始化</span><span data-phase="thinking">决策</span><span data-phase="perception">感知</span><span data-phase="motion">执行</span><span data-phase="completed">结果</span></div>
-        <div class="code-hud" hidden><div class="hud-title"><b id="hud-turn">TURN —</b><span id="hud-status">等待模型</span></div><div id="hud-summary"></div><pre id="hud-code"></pre></div>
+        <div class="code-hud" hidden>
+          <div class="hud-title"><b id="hud-turn">TURN —</b><span id="hud-status">等待模型</span></div>
+          <div id="hud-summary"></div>
+          <div class="hud-actions" aria-label="Python 执行记录">
+            <button id="hud-show-code" type="button" aria-pressed="true">代码</button>
+            <button id="hud-show-output" type="button" aria-pressed="false" disabled>打印输出</button>
+          </div>
+          <pre id="hud-code"></pre>
+          <pre id="hud-output" hidden></pre>
+        </div>
         <div id="timeline" class="timeline"><div class="timeline-empty">等待运行</div></div>
         <details class="raw"><summary>原始日志与错误详情</summary><pre id="log">等待任务。</pre></details>
         <details class="snapshots"><summary>模型观测与 SAM3 记录 <span id="picture-count">0 张</span></summary><div id="gallery"></div></details>

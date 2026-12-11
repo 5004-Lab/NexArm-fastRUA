@@ -96,10 +96,14 @@ class PickPlace(Hover):
     HOVER_PITCHES=(-65.,-70.,-75.,-80.,-85.,-90.,-95.)
     TABLE_SEPARATION_M=.040
     WAYPOINT_TOLERANCE_M=.015
+    OPEN_PULSE=1191
+    CLOSE_PULSE=2350
 
     def __init__(self,robot,cameras,objects,grasp,lift,conversation):
         super().__init__(robot,cameras,grasp,objects,conversation,True)
         self.grasp,self.lift=grasp,lift
+        self.requested_grasp=grasp.copy()
+        self.refine_at_hover=False
         # Lift the same grasp point vertically. The part's lowest point
         # initially rests at the table, so the rise is clearance plus
         # the permitted Cartesian tracking error.
@@ -132,12 +136,33 @@ class PickPlace(Hover):
         xyz=forward(angles/10,native.parameters)[:3,3]
         return {**state,'feedback':np.c_[target,angles].tolist(),'tcp':(xyz*1000).tolist()}
 
+    def fixed_elbow_pitches(self,state,goal):
+        """Solve the reduced planar arm with the measured elbow held fixed."""
+        native=self.robot.native
+        p=native.parameters
+        pulse=state['feedback'][2][0]
+        elbow=np.radians((pulse*native.slope[2]+native.intercept[2])/10)
+        upper=complex(p[1],-p[2])+complex(p[3],-p[4])*np.exp(1j*elbow)
+        wrist=complex(p[5],-p[6])
+        target=complex(np.linalg.norm(goal[:2])*1000,goal[2]*1000-p[0])
+        cosine=(abs(target)**2-abs(upper)**2-abs(wrist)**2)/(2*abs(upper)*abs(wrist))
+        if not -1<=cosine<=1:
+            return ()
+        pitches=[]
+        for bend in (-np.arccos(cosine),np.arccos(cosine)):
+            pitch=np.degrees(np.angle(target)-np.angle(abs(upper)+abs(wrist)*np.exp(1j*bend))+bend-np.angle(wrist))
+            pitch=(pitch+180)%360-180
+            if -95<=pitch<=-25:
+                pitches.append(float(pitch))
+        return pitches
+
     def travel_pitch(self,state,goal,pitches=None):
         """Choose a feasible posture with less shoulder and elbow travel."""
         origin=np.asarray(state['tcp'])/1000
-        if pitches is None:
+        carrying=pitches is None
+        if carrying:
             current_pitch=float(self.robot.native.angles(state)[1:4].sum())
-            pitches=(current_pitch,*range(-90,-34,5))
+            pitches=(*self.fixed_elbow_pitches(state,goal),current_pitch,*range(-90,-34,5))
         best=None
         for pitch in pitches:
             try:
@@ -145,11 +170,26 @@ class PickPlace(Hover):
             except (RuntimeError,ValueError):
                 continue
             score=self.route_cost(state,route)
+            if carrying:
+                score+=2*abs(route[-1][1][2]-state['feedback'][2][0])
             if best is None or score<best[0]:
                 best=(score,pitch,route)
         if best is None:
             raise RuntimeError('当前关节姿态无法规划经过碰撞检查的搬运路线')
         return best[1],best[2]
+
+    def arrival_correction(self,state,error_mm):
+        goal=self.goal
+        transport=np.linalg.norm(goal-self.lift)<.002 or (self.place is not None and np.linalg.norm(goal-self.place)<.002)
+        if not transport or error_mm>2*self.WAYPOINT_TOLERANCE_M*1000:
+            return None
+        try:
+            pitch,route=self.travel_pitch(state,goal)
+        except (RuntimeError,ValueError):
+            return None
+        emit(phase='arrival_correction',note=f'停稳残差 {error_mm:.1f} mm，按最新编码器反馈规划一次到位修正。',
+             goal=goal.tolist(),pitch_deg=pitch,segments=len(route))
+        return state,route,None
 
     def grasp_and_separate(self,state):
         """Select grasp and departure together before descending to the object."""
@@ -252,6 +292,39 @@ class PickPlace(Hover):
         emit(phase='container_measured',place_xyz=self.place.tolist(),score=float(mask.score))
         return {'place_xyz':self.place.tolist(),'native_depth_points':len(p),'note':'Release above the container opening; do not insert into it'}
 
+    def set_jaws(self,state,goal):
+        r=self.robot
+        target=np.array(state['feedback'])[:,0]
+        target[5]=goal
+        angles=r.check_joint_command(state,target)
+        self.ensure_control(state)
+        r.post('move-joints',{'angles':[None]*5+[angles[5]]})
+        return r.wait_motion(timeout=18)
+
+    def prepare_grasp(self,state):
+        actual=np.asarray(state['tcp'])/1000
+        if np.linalg.norm(actual-self.hover)>.03:
+            raise RuntimeError('请先执行悬停路点，再张开夹爪并下探。')
+        if state['feedback'][5][0]>self.OPEN_PULSE+12:
+            opened=self.set_jaws(state,self.OPEN_PULSE)
+            if opened['feedback'][5][0]>self.OPEN_PULSE+12:
+                raise RuntimeError('夹爪张开幅度未到位，已停止下探。')
+            emit(phase='gripper_prepared',note='悬停位置夹爪已张开。',actual_pulse=opened['feedback'][5][0])
+        try:
+            _,objects,_=locate(self.robot,self.cameras,self.robot.config,block=self.block)
+        except ScenePoseError as exc:
+            emit(phase='grasp_measured',note=f'悬停复测时腕部视野受限，采用初始 RGB-D 抓取点。{exc}',
+                 goal=self.grasp.tolist())
+            return
+        nearby=[item['grasp'] for item in objects if item['grasp'] is not None
+                and np.linalg.norm(np.asarray(item['grasp']['grasp_xyz'])[:2]-self.requested_grasp[:2])<=.035]
+        if not nearby:
+            raise ScenePoseError('悬停复测未能匹配原目标的有效抓取截面。')
+        selected=min(nearby,key=lambda item:np.linalg.norm(np.asarray(item['grasp_xyz'])-self.requested_grasp))
+        self.grasp=np.asarray(selected['grasp_xyz'])
+        emit(phase='grasp_measured',note='按悬停复测的木块截面更新夹持点。',
+             goal=self.grasp.tolist(),tilt_deg=selected['tilt_deg'],depth_samples=selected['grasp_samples'])
+
     def grip(self,opening):
         close=opening=='close'
         if opening not in ('open','close'):raise RuntimeError('Use open or close')
@@ -259,14 +332,8 @@ class PickPlace(Hover):
         actual=np.array(state['tcp'])/1000
         if close and np.linalg.norm(actual-self.grasp)>.03:raise RuntimeError('Reach the measured grasp pose before closing')
         if not close and (self.place is None or np.linalg.norm(actual-self.place)>.03):raise RuntimeError('Reach above the measured container before releasing')
-        r=self.robot
-        goal=2350 if close else 1191
-        target=np.array(state['feedback'])[:,0]
-        target[5]=goal
-        angles=r.check_joint_command(state,target)
-        self.ensure_control(state)
-        r.post('move-joints',{'angles':[None]*5+[angles[5]]})
-        reached=r.wait_motion(timeout=15)
+        goal=self.CLOSE_PULSE if close else self.OPEN_PULSE
+        reached=self.set_jaws(state,goal)
         self.closed=close;self.released=not close
         if close:
             self.gripped_at=np.array(reached['tcp'])/1000
@@ -289,7 +356,7 @@ class PickPlace(Hover):
         if name=='task':
             if self.observe_only:return {'instruction':self.instruction,'stage':'observation','motion_available':False}
             if self.place_only:return {'instruction':'The green block is held high. Measure the green container, move above its opening, inspect the real view, and release.','stage':'place','holding_sensor':False}
-            return {'instruction':self.instruction,'block':self.block,'hover_xyz':self.hover.tolist(),'grasp_xyz':self.grasp.tolist(),'clear_xyz':self.clear.tolist(),'lift_xyz':self.lift.tolist(),'position_uncertainty_mm':15,'holding_sensor':False}
+            return {'instruction':self.instruction,'block':self.block,'hover_xyz':self.hover.tolist(),'grasp_xyz':self.requested_grasp.tolist(),'clear_xyz':self.clear.tolist(),'lift_xyz':self.lift.tolist(),'position_uncertainty_mm':15,'holding_sensor':False}
         if name=='measure':
             target=args[0]
             if target=='green container' and not self.observe_only:return self.container()
@@ -308,7 +375,7 @@ class PickPlace(Hover):
             return self.grip(args[1])
         if name=='goto':
             point=np.asarray(args[1],float)
-            allowed=[self.hover,self.grasp,self.clear,self.lift]+([self.place] if self.place is not None else [])
+            allowed=[self.hover,self.requested_grasp,self.clear,self.lift]+([self.place] if self.place is not None else [])
             if not any(np.linalg.norm(point-p)<.002 for p in allowed):raise RuntimeError('Use one of the measured task waypoints')
             self.goal=point
             is_carry=np.linalg.norm(point-self.lift)<.002 or (self.place is not None and np.linalg.norm(point-self.place)<.002)
@@ -316,7 +383,12 @@ class PickPlace(Hover):
                 self.terminal_pitch,_=self.travel_pitch(self.robot.state(),point)
                 emit(phase='carry_planned',note='从实际关节姿态选择肩肘转动较少的搬运轨迹。',
                      goal=point.tolist(),pitch_deg=self.terminal_pitch)
-            elif np.linalg.norm(point-self.grasp)<.002:
+            elif np.linalg.norm(point-self.requested_grasp)<.002:
+                if self.refine_at_hover and not self.closed and not kwargs.get('dry_run'):
+                    self.action_count+=1
+                    self.prepare_grasp(self.robot.state())
+                self.goal=self.grasp
+                args=(args[0],self.grasp.tolist())
                 self.terminal_pitch,_=self.grasp_and_separate(self.robot.state())
             elif np.linalg.norm(point-self.clear)<.002:
                 if self.gripped_at is not None:
@@ -370,9 +442,15 @@ def main():
         # Onsite confirmation fixes the aligned XY. The tall block leaves ample
         # table clearance while the fingers engage its upper part.
         grasp=np.array(args.resume_grasp) if args.resume_grasp else current.copy()
-        if objects:grasp[2]=max(.030,max(o['top_z'] for o in objects)-.015)
-        if args.automatic and objects:
-            selected=max(objects,key=lambda o:o['top_z']);grasp[:2]=selected['center'][:2]
+        if objects:
+            candidates=[o for o in objects if o['grasp'] is not None]
+            if not candidates:
+                raise ScenePoseError('识别到积木，但未测得高于桌面净空的有效抓取截面。')
+            selected=max(candidates,key=lambda o:o['top_z'])
+            measured=np.asarray(selected['grasp']['grasp_xyz'])
+            grasp[2]=measured[2]
+            if args.automatic:
+                grasp[:2]=measured[:2]
         container=frame.metadata.get('scene_container')
         lift=grasp.copy()
         lift[2]=max(.22,grasp[2]+.12,container['top_z']+.14 if container else .22)
@@ -421,6 +499,7 @@ def main():
         if args.task:host.instruction=args.task
         if block:host.block=block
         host.closed=args.continue_held
+        host.refine_at_hover=bool(args.automatic and objects)
         host.observe_only=args.verify_only or observe_only
         host.place_only=args.continue_place
         host.resume_place_goal=args.place_goal
