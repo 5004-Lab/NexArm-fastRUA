@@ -44,6 +44,7 @@ def main():
         result['fastrua_native_geometry_signature']=native.signature
         result['fastrua_calibrated_model']=metadata
         result['fastrua_bridge_completion']='encoder_arrival'
+        result['fastrua_pose_settling']=True
         result['fastrua_motion_outcome']=getattr(self,'fastrua_arrival',None)
         result['fastrua_drive_status']={
             'source':'NexArm USB CommProtocol',

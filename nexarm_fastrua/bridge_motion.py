@@ -25,13 +25,20 @@ def install_bridge_motion(server):
             self.lock = threading.RLock()
 
         def act(self, action, client, data):
-            if action == "move-joints" and type(data.get("completion_tolerance_ticks")) is int and data["completion_tolerance_ticks"] == TRANSIT_TICKS:
-                # The vendor handler checks ownership, power and the path. Keep
-                # its validation and apply the transit tolerance before the
-                # serial loop can start the checked move.
+            settled_pose = action == "move-joints" and data.get("completion_mode") == "settled_pose"
+            ticks = data.get("completion_tolerance_ticks") if action == "move-joints" else None
+            transit = type(ticks) is int and ticks == TRANSIT_TICKS
+            if action == "move-joints" and (settled_pose or transit):
+                # The vendor still validates ownership, power and the joint
+                # path. Only the completion contract is selected by the caller.
                 with self.lock:
                     answer = super().act(action, client, {**data, "completion_tolerance_ticks": PRECISION_TICKS})
-                    self.motion["tolerance_ticks"] = TRANSIT_TICKS
+                    if self.motion is None:
+                        return answer
+                    if settled_pose:
+                        self.motion["completion_mode"] = "settled_pose"
+                    elif transit:
+                        self.motion["tolerance_ticks"] = TRANSIT_TICKS
                     self.report_arrival(self.motion, self.positions(), "tracking")
                     return answer
             if action == "disarm":
@@ -68,7 +75,7 @@ def install_bridge_motion(server):
                 "drive_target": motion["drive_target"],
                 "residual": [a - b for a, b in zip(actual, motion["target"])],
                 "active_axes": [i + 1 for i in motion["active_axes"]],
-                "tolerance_ticks": motion["tolerance_ticks"],
+                "tolerance_ticks": None if motion.get("completion_mode") == "settled_pose" else motion["tolerance_ticks"],
                 "corrections": motion["corrections"],
                 "leg": motion["phase_index"] + 1, "legs": len(motion["phases"]),
             }
@@ -139,8 +146,9 @@ def install_bridge_motion(server):
                 return
 
             goal, start = motion["target"], motion["origin"]
+            settle_to_pose = motion.get("completion_mode") == "settled_pose"
             if not motion["corrections"] and motion["command"] is None and actual == list(goal):
-                self.finish_leg(link, now, actual)
+                self.finish_leg(link, now, actual, settle_to_pose=settle_to_pose)
                 return
             if not self.prepare_bridge(link, now):
                 return
@@ -166,6 +174,9 @@ def install_bridge_motion(server):
                     else:
                         dwell = self.last_feedback - sample[0]
                         settled = dwell >= STATIONARY_SECONDS
+                        if settled and settle_to_pose:
+                            self.finish_leg(link, now, actual, settle_to_pose=True)
+                            return
                         arrived = all(abs(actual[i] - goal[i]) <= motion["tolerance_ticks"] for i in motion["active_axes"])
                         if settled and arrived:
                             self.finish_leg(link, now, actual)
@@ -254,7 +265,7 @@ def install_bridge_motion(server):
                 motion["torque_ready_at"] = now
             return now >= motion["torque_ready_at"]
 
-        def finish_leg(self, link, now, actual):
+        def finish_leg(self, link, now, actual, *, settle_to_pose=False):
             motion = self.motion
             goal = motion["target"]
             next_index = motion["phase_index"] + 1
@@ -275,14 +286,16 @@ def install_bridge_motion(server):
             self.motion = None
             self.in_flight_until = now
             self.moving.clear()
-            self.report_arrival(motion, actual, "arrived", settled=True)
-            if motion["drive_target"] != list(goal):
+            status = "settled_pose" if settle_to_pose else "arrived"
+            self.report_arrival(motion, actual, status, settled=True)
+            if not settle_to_pose and motion["drive_target"] != list(goal):
                 self.fastrua_hold = {**motion, "hold_drift_at": None}
             details = f"实测编码器 {actual}，目标 {goal}"
             if motion["xyz"] is not None:
                 distance = math.dist(server.kinematics.tcp(actual), motion["xyz"])
                 details = f"末端距目标 {distance:.1f} mm，{details}"
-            self.message(f"{motion['label']}已停稳且到位，{details}")
+            completion = "已停稳，等待位姿验收" if settle_to_pose else "已停稳且到位"
+            self.message(f"{motion['label']}{completion}，{details}")
 
         def tick(self, link, now):
             super().tick(link, now)

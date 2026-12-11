@@ -301,14 +301,16 @@ class Hover:
         command=command.copy()
         command[5]=current[5]
         angles=robot.check_joint_command(state,command)
-        tolerance=self.segment_tolerance(np.asarray(list(self.segment_tcp(current,command))))
+        settle_to_pose=state.get('fastrua_pose_settling',False)
+        tolerance=None if settle_to_pose else self.segment_tolerance(np.asarray(list(self.segment_tcp(current,command))))
+        completion={'completion_mode':'settled_pose'} if settle_to_pose else {'completion_tolerance_ticks':tolerance}
         if not robot.owned or not state['armed']:
             self.ensure_control(state)
-        robot.post("move-joints",{"angles":[*angles[:5],None],"completion_tolerance_ticks":tolerance})
+        robot.post("move-joints",{"angles":[*angles[:5],None],**completion})
         emit(phase='motion_command',stage=getattr(self,'motion_stage',None) or 'observation',
              tolerance_ticks=tolerance,target_pulses=command.tolist())
         timeout=joint_motion_timeout(np.max(np.abs(command-current)))
-        return robot.wait_motion(timeout=timeout,target=command)
+        return robot.wait_motion(timeout=timeout,target=command,settle_to_pose=settle_to_pose)
 
     def move(self, *, accept_nearby=True):
         r=self.robot
@@ -399,6 +401,9 @@ class Hover:
                 self.check_joint_segment(current,command,*reference,clearance_z=clearance_z)
                 try:
                     state=self.execute_segment(state,command)
+                    outcome=state.get('fastrua_motion_outcome') or {}
+                    if outcome.get('status')=='settled_pose' and not self.settled_waypoint(state,command,segment_point,clearance_z):
+                        raise SettledShortfall(state['result'])
                 except SettledShortfall as exc:
                     state=r.state()
                     r.check_joint_readiness(state)

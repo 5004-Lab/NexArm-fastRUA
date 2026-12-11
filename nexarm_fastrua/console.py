@@ -242,7 +242,7 @@ class Console:
             raise MotionRefused("Episode motion budget exhausted")
         self.motion_calls += 1
 
-    def wait_motion(self, timeout=40, *, target=None, contact=None):
+    def wait_motion(self, timeout=40, *, target=None, contact=None, settle_to_pose=False):
         deadline = time.monotonic() + timeout
         s = {}
         try:
@@ -276,8 +276,12 @@ class Console:
                 if not moving:
                     if not str(s.get("result", "")).startswith(_STOPPED_RESULTS):
                         raise MotionRefused(f"Controller result: {s['result']}")
+                    outcome = s.get("fastrua_motion_outcome") or {}
+                    if (settle_to_pose and outcome.get("status") == "settled_pose" and outcome.get("settled")
+                            and target is not None and outcome.get("target") == list(target)):
+                        return s
                     if (s.get("fastrua_bridge_completion") == "encoder_arrival"
-                            and not (s.get("fastrua_motion_outcome") or {}).get("arrived")):
+                            and not outcome.get("arrived")):
                         raise MotionRefused("控制器未确认关节到位")
                     return s
                 if contact is not None and contact(s):
@@ -360,7 +364,7 @@ class Console:
         except ValueError as exc:
             raise MotionRefused(f"复位前无法规划路径：{exc}") from exc
 
-    def park(self, plan=None, *, progress=None, tolerance_for=None):
+    def park(self, plan=None, *, progress=None, tolerance_for=None, accept_pose=None):
         state = self.state()
         if plan is None:
             plan = self.park_plan(state)
@@ -375,11 +379,16 @@ class Console:
                 continue
             angles = self.check_joint_command(state, target)
             tolerance = tolerance_for(state, target) if tolerance_for is not None else 5
+            settle_to_pose = accept_pose is not None and state.get("fastrua_pose_settling", False)
             self._claim_control()
             if progress is not None:
                 progress(index, len(plan["phases"]), phase["name"])
-            self.post("move-joints", {"angles": [*angles[:5], None], "completion_tolerance_ticks": tolerance})
-            state = self.wait_motion(timeout=joint_motion_timeout(np.max(np.abs(target - positions))),target=target)
+            completion = {"completion_mode": "settled_pose"} if settle_to_pose else {"completion_tolerance_ticks": tolerance}
+            self.post("move-joints", {"angles": [*angles[:5], None], **completion})
+            state = self.wait_motion(timeout=joint_motion_timeout(np.max(np.abs(target - positions))),
+                                     target=target, settle_to_pose=settle_to_pose)
+            if settle_to_pose and not accept_pose(state, target):
+                raise SettledShortfall(state["result"])
         actual = np.asarray(state["feedback"])[:, 0]
         final_error = int(np.max(np.abs(goal[:5] - actual[:5])))
         return dict(state, park_residual_ticks=final_error, park_tolerance_ticks=tolerance)

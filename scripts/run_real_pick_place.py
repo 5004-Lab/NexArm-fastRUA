@@ -201,10 +201,14 @@ def return_to_initial(robot,*,when,empty=False):
     def progress(index,total,phase):
         emit(phase='park_started',note=f'回位 {index}/{total} · {phase}',when=when)
 
+    def accept_pose(sample,goal):
+        position,orientation=host.pose_error(sample,goal)
+        return position<=.008 and orientation<=4
+
     emit(phase='park_started',note='按控制台预设姿态规划回位路径。',when=when)
     for attempt in range(2):
         try:
-            state=robot.park(progress=progress,tolerance_for=tolerance_for)
+            state=robot.park(progress=progress,tolerance_for=tolerance_for,accept_pose=accept_pose)
         except (SettledShortfall,TrajectoryIncomplete) as exc:
             state=robot.state()
             robot.check_joint_readiness(state)
@@ -704,7 +708,14 @@ class PickPlace(Hover):
         if self.motion_stage in ('clear','lift','place') and self.closed:
             pitches=self.PICK_PITCHES if self.motion_stage=='clear' else None
             clearance=self.transfer_height() if self.motion_stage=='place' and self.gripped_at is not None else None
-            route=self.carry_path(state,self.goal,pitches,clearance_z=clearance)
+            route=[]
+            carry_start=state
+            if clearance is not None and origin[2]<clearance+.008:
+                raised=origin.copy()
+                raised[2]=max(self.goal[2],clearance+.018)
+                route=self.carry_path(state,raised,clearance_z=clearance)
+                carry_start=self.planned_state(state,route)
+            route.extend(self.carry_path(carry_start,self.goal,pitches,clearance_z=clearance))
             elbow=[int(target[2]) for _,target in route]
             emit(phase='carry_planned',note='按实测姿态选择通过路径检查的搬运路线。',
                  goal=self.goal.tolist(),j3_pulses=elbow,segments=len(route))
@@ -1012,7 +1023,7 @@ class PickPlace(Hover):
                 state=self.robot.state()
                 if stage=='place' and self.gripped_at is not None:
                     # The checked Cartesian path allows up to 8 mm of chord deviation.
-                    if min(state['tcp'][2]/1000,point[2])<self.transfer_height()+.008:
+                    if state['tcp'][2]/1000<self.transfer_height() or point[2]<self.transfer_height()+.008:
                         raise MotionRefused('搬运起点高度不足，请先抬升至容器上方净空')
                 self.terminal_pitch=None
                 if not self.closed:
@@ -1081,7 +1092,9 @@ def run_batch(args,config,batch,*,destination='green container'):
         emit(phase='batch_item',note=f'第 {index}/{len(targets)} 个 · {name}',block=target,index=index,total=len(targets))
         continuing=held is not None and index==1
         item=argparse.Namespace(**{**vars(args),'automatic':True,'task':f'抓起桌面上的{name}，放入 {destination}',
-                                   'continue_held':continuing,'resume_grasp':args.resume_grasp if continuing else None})
+                                   'continue_held':continuing,'resume_grasp':args.resume_grasp if continuing else None,
+                                   'continue_place':continuing and args.continue_place,
+                                   'place_goal':args.place_goal if continuing else None})
         run_pick(item,config,target,auto_home=False,destination=destination)
     robot=Console(config)
     try:
@@ -1107,7 +1120,7 @@ def main():
         finally:
             robot.close()
         return
-    batch=None if args.continue_place or args.continue_release else requested_batch(args.task)
+    batch=None if args.continue_release else requested_batch(args.task)
     if batch is not None:
         try:
             return run_batch(args,config,batch)
@@ -1176,7 +1189,8 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container'):
             prompt=(f'You are Fast-RUA continuing a real NexArm placement. The {block} is already grasped and lifted. '
                     'Move only to the measured container waypoint. Call this first Python cell:\n'
                     'p = robot.measure("green container")\nprint(p)\nprint(robot.goto("left", p["place_xyz"]))\n'
-                    'robot.look("all")\nThen verify the view above the opening, open the gripper and look again. '
+                    'robot.look("all")\nIf the measured place receipt says release_ready and the image is consistent, '
+                    'open with exactly print(robot.gripper("left","open")); robot.look("all"). '
                     'goto accepts exactly two positional arguments. Never return to the grasp, clear or lift waypoint.')
         if args.continue_release:
             prompt='You are Fast-RUA finishing a real NexArm pick/place. Grasp, lift and transfer already executed. Inspect BOTH attached CURRENT camera images. Determine whether the green block held by the gripper is above the green container opening. If it is above the opening, execute exactly: print(robot.gripper("left","open")); robot.look("all"). Inspect fresh images afterward and report whether the block is in the container. Do not move the arm or close again. If the placement is visibly unsafe, finish stuck. This is a real robot, not simulation.'
@@ -1290,9 +1304,20 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container'):
                                 return finish(verified)
                     if cell.error:
                         if host.action_count>before_actions:raise RuntimeError(cell.error)
-                        next_call=f' The object is already lifted. Use p = robot.measure({destination!r}); robot.goto("left", p["place_xyz"]); robot.look("all").' if host.place_only and not host.released else ''
-                        conversation.user('This cell did not perform any physical action. Correct the failed read or call signature using the error. Start with t = robot.task if the task coordinates are missing. goto signature is robot.goto("left",xyz), no pitch/yaw/roll or third positional argument. Do not repeat a physical grasp or release that already completed; inspect images to decide the next step.'+next_call)
-                if host.attached:conversation.user('Fresh physical execution images. Check the actual outcome.',host.attached[:]);host.attached.clear()
+                        conversation.user('This cell performed no physical action. Correct the failed read or call '
+                                          'signature. Use t = robot.task and robot.goto("left",xyz). '
+                                          'Open with robot.gripper("left","open") and close with '
+                                          'robot.gripper("left","close"). Inspect the latest images.')
+                if host.attached:
+                    next_step='Fresh physical execution images. Check the actual outcome.'
+                    if host.closed and host.place is not None:
+                        actual=robot.state()
+                        if host.release_ready(actual):
+                            next_step+=' Live pose confirms release_ready at the measured opening. If the view agrees, use print(robot.gripper("left","open")); robot.look("all").'
+                        elif host.motion_stage=='place':
+                            next_step+=f' Re-measure {destination!r} and move to its returned place_xyz before opening.'
+                    conversation.user(next_step,host.attached[:])
+                    host.attached.clear()
                 if not calls:
                     return finish({'status':'stuck','summary':'模型未提交任务完成回执。'})
             return finish({'status':'stuck','summary':'模型轮次用尽，尚未确认任务完成。'})
