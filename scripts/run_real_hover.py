@@ -76,6 +76,17 @@ def segment_target(sam,rgb,label,*,min_score=.6):
     return sam.segment(rgb,text=alternate,min_score=min_score)
 
 
+def match_target_colour(rgb,masks,external_rgb,external_mask):
+    reference=cv2.cvtColor(external_rgb,cv2.COLOR_RGB2LAB)[:,:,1:]
+    lab=cv2.cvtColor(rgb,cv2.COLOR_RGB2LAB)[:,:,1:]
+    colour=np.median(reference[external_mask],axis=0)
+    ranked=sorted(((float(np.linalg.norm(np.median(lab[item.mask],axis=0)-colour)),item)
+                   for item in masks),key=lambda pair:pair[0])
+    if ranked[0][0]<=23 and ranked[1][0]-ranked[0][0]>=12:
+        return [ranked[0][1]]
+    return masks
+
+
 def locate(console,cameras,config,*,block='green block',destination='green container',grasp_refinement=False,
            require_grasp=False,frame=None):
     if frame is None:
@@ -114,6 +125,17 @@ def locate(console,cameras,config,*,block='green block',destination='green conta
             if opening:
                 frame.metadata['scene_container']=opening
     outside_masks=outside_container(masks,container_footprint(containers))
+    if len(outside_masks)>1 and not grasp_refinement:
+        external=cameras.capture('external')
+        with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
+            candidates=segment_target(sam,external.rgb,block)
+            ext_bins=sam.segment(external.rgb,text=destination,min_score=.6)
+        external_masks=outside_container(candidates,container_footprint(ext_bins))
+        if len(external_masks)==1:
+            matched=match_target_colour(frame.rgb,outside_masks,external.rgb,external_masks[0].mask)
+            if len(matched)==1:
+                emit(phase='perception',note='按外部相机中同一目标的颜色排除腕部视角的误分割。',block=block)
+                outside_masks=matched
     if len(outside_masks)<len(masks):
         emit(phase='pick_candidates_filtered',
              note=f'按完整容器轮廓排除 {len(masks)-len(outside_masks)} 个容器内的候选目标')

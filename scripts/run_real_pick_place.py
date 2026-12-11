@@ -63,6 +63,12 @@ TARGET_PATTERNS={
     'pink puck':r'粉色\s*(?:圆柱(?:体)?|圆块|圆盘|积木)|\bpink (?:puck|cylinder|block)\b',
 }
 
+GREEN_RECEPTACLE_NAMES={
+    'green container','open green container','green box','open green box','green bin',
+    'open green bin','green receptacle',
+}
+COUNTED_OBJECTS=r'([一二两三四0-9]+)\s*(?:个|块)\s*(?:积木|物体|物品)'
+
 
 def requested_targets(task):
     hits=[(match.start(),label) for label,pattern in TARGET_PATTERNS.items()
@@ -72,7 +78,7 @@ def requested_targets(task):
 
 def is_pick_place(task):
     text=task.lower()
-    if not re.search(r'绿色?\s*容器|\bgreen container\b',text) or not re.search(r'放|投|\bplace\b|\bput\b|\bdrop\b',text):
+    if not re.search(r'绿色?\s*(?:容器|盒子|盒)|\bgreen (?:container|box|bin)\b',text) or not re.search(r'放|投|\bplace\b|\bput\b|\bdrop\b',text):
         return False
     if re.search(r'^\s*(?:请\s*)?(?:观察|查看|看一下|确认|check if\b)',text) or re.search(
             r'(?:是否|有没有)\s*(?:已经)?放|(?:不要|别)\s*(?:抓|夹|拿|放|把)|\bdo not (?:pick|grasp|place|put|drop)\b',text):
@@ -80,7 +86,8 @@ def is_pick_place(task):
     if re.search(r'抓|夹|拿|\bpick\b|\bgrasp\b',text):
         return True
     delivery=re.search(r'(?:把|将)[^。！？\n]*(?:放进|放入|放到|投入)|依次(?:放进|放入|放到)|\b(?:put|place|drop)\b',text)
-    return bool(delivery and requested_targets(task))
+    return bool(delivery and (requested_targets(task) or re.search(COUNTED_OBJECTS,text)
+                              or re.search(r'剩余|其余|全部|所有|逐个',text)))
 
 
 def requested_block(task):
@@ -95,7 +102,7 @@ def requested_batch(task):
     if not task or not is_pick_place(task):
         return None
     targets=requested_targets(task)
-    match=re.search(r'([一二两三四0-9]+)\s*(?:个|块)\s*(?:积木|物体|物品)',task)
+    match=re.search(COUNTED_OBJECTS,task)
     digits={'一':1,'二':2,'两':2,'三':3,'四':4}
     count=None if match is None else (int(match.group(1)) if match.group(1).isdigit() else digits.get(match.group(1)))
     if len(targets)>1 or (count is not None and count>1) or re.search(r'剩余|其余|全部|所有|逐个',task):
@@ -111,6 +118,7 @@ def resolve_transfer(config,task):
     conversation=Conversation(
         'You are a text-only translator. Extract the requested tabletop source objects and single open destination. '
         'Keep order, color and shape. Provide only English JSON with keys targets and destination. '
+        'For an unnamed group, repeat its category with an ordinal, such as block 1, block 2. '
         'For unclear references, observations, prohibitions or unsupported actions, return empty targets '
         'and an empty destination. Reset before or after a transfer is supported. Do not move anything.')
     conversation.user('把蓝色杯子放进红色盒子')
@@ -147,19 +155,24 @@ def transfer_instruction(task):
                 and re.search(r'放|投|\bput\b|\bplace\b|\bdrop\b',text))
 
 
-def tabletop_inventory(robot,targets=None,*,destination='green container'):
+def tabletop_inventory(robot,targets=None,*,destination='green container',right_to_left=False):
     camera=Cameras(robot,robot.config).capture('external',refresh=True)
     with Sam3Client(robot.config['sam3_url'],timeout_s=15) as sam:
         bins=sam.segment(camera.rgb,text=destination,min_score=.6)
         footprint=container_footprint(bins)
         if footprint is None:
             raise ScenePoseError('外部相机未确认目标容器，无法核对剩余物体')
+        category=outside_container(segment_target(sam,camera.rgb,'block'),footprint) if targets is None else None
+        if category is not None:
+            trace_picture(camera.rgb,'SAM3 · 桌面物体清单',masks=category,camera='external')
         candidates=[]
         for label in targets or PICK_LABELS:
             masks=segment_target(sam,camera.rgb,label)
             outside=outside_container(masks,footprint)
             target_name=PICK_LABELS.get(label,label)
             trace_picture(camera.rgb,f'SAM3 · 容器外 · {target_name}',masks=outside,camera='external')
+            if category is not None:
+                outside=[item for item in outside if any(matching_masks(item.mask,part.mask) for part in category)]
             if len(outside)>1:
                 raise ScenePoseError(f'桌面有多个{target_name}，当前任务无法唯一指定')
             if outside:
@@ -167,7 +180,11 @@ def tabletop_inventory(robot,targets=None,*,destination='green container'):
                 if any(matching_masks(candidate.mask,prior.mask) for _,prior in candidates):
                     raise ScenePoseError('多个物体名称匹配了同一个目标，需要明确区分')
                 candidates.append((label,candidate))
-    return [label for label,_ in sorted(candidates,key=lambda item:(item[1].box[0]+item[1].box[2])/2)]
+    return [label for label,_ in sorted(candidates,key=lambda item:item[1].box[0]+item[1].box[2],reverse=right_to_left)]
+
+
+def is_unlabelled_group(targets):
+    return bool(targets) and all(re.fullmatch(r'(?:.+\s)?(?:block|object|item|piece)\s+#?\d+',label) for label in targets)
 
 
 def return_to_initial(robot,*,when,empty=False):
@@ -369,8 +386,11 @@ def locate_for_pick(robot,cameras,config,block,*,automatic,destination='green co
                 emit(phase='scene_memory',note='移到上次目标位置上方取景。',target=block,goal=point.tolist())
                 try:
                     host.follow_route(state,route,None)
-                except SettledShortfall:
-                    robot.check_joint_readiness(robot.state())
+                except SettledShortfall as exc:
+                    actual=robot.state()
+                    robot.check_joint_readiness(actual)
+                    if actual.get('result')!=str(exc):
+                        raise
                 cameras.invalidate()
                 try:
                     return measure()
@@ -800,7 +820,7 @@ class PickPlace(Hover):
                     sources.append((Path(self.container_reference),opening))
             for reference,opening in [*sources,*list(recent_container_geometry(self.destination))[:3]]:
                 rgb=np.asarray(Image.open(reference).convert('RGB')) if isinstance(reference,Path) else reference
-                before=sam.segment(rgb,text='green container',min_score=.6)
+                before=sam.segment(rgb,text=self.destination,min_score=.6)
                 if not before:
                     continue
                 previous_mask=max(before,key=lambda m:m.score).mask
@@ -1120,7 +1140,8 @@ class PickPlace(Hover):
             alias={'pink cylinder':'pink puck','red block':'red cylinder'}.get(target)
             if alias==self.block and target!=self.destination:
                 target=alias
-            if target==self.destination and not self.observe_only:return self.container()
+            if target==self.destination and not (self.observe_only or self.released):
+                return self.container()
             if self.observe_only or target in (self.block,self.destination) or target in PICK_LABELS:
                 if not target or len(target)>120:
                     raise ValueError('Provide an object description of up to 120 characters')
@@ -1202,11 +1223,13 @@ def run_batch(args,config,batch,*,destination='green container'):
             robot.check_joint_readiness(robot.state())
             if abs(robot.state()['feedback'][5][0]-GRIPPER_OPEN_PULSE)<=12:
                 raise MotionRefused('夹爪已张开，不能从持物阶段续跑')
-        targets=requested or tabletop_inventory(robot,destination=destination)
+        right_to_left=bool(re.search(r'从右往左|由右到左|right.to.left',args.task or '',re.I))
+        targets=requested or tabletop_inventory(robot,destination=destination,right_to_left=right_to_left)
         if not targets or (count is not None and len(targets)!=count):
             count_note=f'任务要求 {count} 个，' if count is not None else ''
             raise ScenePoseError(f'{count_note}当前识别到 {len(targets)} 个符合条件的物体')
-        emit(phase='batch_plan',note='依次抓放：'+'、'.join(PICK_LABELS.get(target,target) for target in targets),
+        order='' if requested else ('从右到左 · ' if right_to_left else '从左到右 · ')
+        emit(phase='batch_plan',note=order+'依次抓放：'+'、'.join(PICK_LABELS.get(target,target) for target in targets),
              targets=targets,destination=destination)
         if held:
             emit(phase='batch_resume',note=f'从仍夹持的{PICK_LABELS.get(held,held)}续跑，后续顺序不变。')
@@ -1281,9 +1304,11 @@ def main():
             message='Fast-RUA 解析的物体数量与指令不一致，未开始运动。'
             emit(phase='failed',note=message)
             raise MotionRefused(message)
-        if destination in ('green container','open green container'):
+        if destination in GREEN_RECEPTACLE_NAMES:
             destination='green container'
         if len(targets)>1:
+            if is_unlabelled_group(targets):
+                return run_batch(args,config,([],len(targets)),destination=destination)
             return run_batch(args,config,(targets,len(targets)),destination=destination)
         return run_pick(args,config,targets[0],destination=destination)
     if batch is not None:
@@ -1330,7 +1355,7 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
             candidates=[o for o in objects if o['grasp'] is not None]
             if not candidates:
                 raise ScenePoseError('识别到目标，但未测得高于桌面净空的有效抓取截面。')
-            if len(candidates)>1 and (block not in PICK_LABELS or destination!='green container'):
+            if len(candidates)>1:
                 raise ScenePoseError('目标描述匹配了多个可抓物体，需要能唯一定位的描述。')
             selected=max(candidates,key=lambda o:o['top_z'])
             memory.observe(block,selected,frame)

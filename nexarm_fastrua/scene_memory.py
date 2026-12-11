@@ -60,9 +60,12 @@ class SceneMemory:
 
     def observe(self, label, item, frame):
         feedback = frame.metadata.get('robot_feedback')
+        previous = self.objects.get(label, {})
+        first = previous.get('initial_position_m') if previous.get('state') == 'on_table' else None
         record = {
             'label': label, 'state': 'on_table', 'last_seen_at': time.time(),
             'position_m': item['center'], 'source': 'D405 and SAM3',
+            'initial_position_m': first if first is not None else item['center'],
             'view_pulses': [axis[0] for axis in feedback[:5]] if feedback else None,
         }
         self.objects[label] = record
@@ -73,14 +76,14 @@ class SceneMemory:
         previous = self.objects.get(label, {'label': label})
         # The old tabletop position becomes history once a grasp changes the scene.
         record = {'label': label, 'state': state, 'last_seen_at': previous.get('last_seen_at'),
-                  'destination': destination}
+                  'destination': destination, 'initial_position_m': previous.get('initial_position_m')}
         self.objects[label] = record
         self._write()
         emit(phase='scene_memory', note='更新目标状态，旧桌面坐标已失效。', target=record)
 
     def position(self, label):
         record = self.objects.get(label, {})
-        if record.get('state') == 'on_table' and time.time()-record['last_seen_at'] < 1800:
+        if record.get('state') == 'on_table' and 0 <= time.time()-record['last_seen_at'] < 1800:
             return record
         return None
 
