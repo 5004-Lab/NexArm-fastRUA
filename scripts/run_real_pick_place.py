@@ -419,6 +419,11 @@ class PickPlace(Hover):
 
     def move(self):
         try:
+            if self.motion_stage=='place' and self.container_opening is not None:
+                state=self.robot.state()
+                self.robot.check_joint_readiness(state)
+                if self.release_ready(state):
+                    return self.release_pose_receipt(state)
             return super().move(accept_nearby=self.motion_stage not in ('grasp','clear','lift','place'))
         except SettledShortfall as exc:
             if not self.closed or self.motion_stage not in ('clear','lift','place'):
@@ -428,6 +433,8 @@ class PickPlace(Hover):
             if state.get('result')!=str(exc):
                 raise
             failed=state['fastrua_motion_outcome']
+            if self.motion_stage=='place' and self.release_ready(state):
+                return self.release_pose_receipt(state)
             if self.motion_stage!='clear' and self.lifted_distance(state)<self.TABLE_SEPARATION_M:
                 raise
             route,clearance=self.movement_plan(state,np.asarray(state['tcp'])/1000)
@@ -435,7 +442,14 @@ class PickPlace(Hover):
                 raise
             emit(phase='arrival_correction',note='关节已停稳，按实测姿态改用另一条通过检查的搬运路径。',
                  residual_counts=failed['residual'],goal=self.goal.tolist(),segments=len(route))
-            state=self.follow_route(state,route,clearance)
+            try:
+                state=self.follow_route(state,route,clearance)
+            except SettledShortfall as retry:
+                state=self.robot.state()
+                self.robot.check_joint_readiness(state)
+                if self.motion_stage=='place' and state.get('result')==str(retry) and self.release_ready(state):
+                    return self.release_pose_receipt(state)
+                raise
             return self.motion_result(state,float(np.linalg.norm(self.goal-np.asarray(state['tcp'])/1000)*1000))
 
     def movement_plan(self,state,origin):
@@ -490,6 +504,8 @@ class PickPlace(Hover):
         if grasp is None:
             grasp=self.grasp
         clearance=self.transfer_height(grasp)
+        if self.gripped_at is not None and self.release_ready(state):
+            return np.asarray(state['tcp'])/1000
         rim=self.container_rim_z if self.container_rim_z is not None else self.robot.config['table_z_m']
         # Try the center first. Move inward from the corners before considering
         # another point so that a nearby reachable spot is still over the opening.
@@ -506,6 +522,21 @@ class PickPlace(Hover):
                     continue
                 return target
         raise MotionRefused('容器开口内未找到满足净空和关节行程的放置位置')
+
+    def release_ready(self,state):
+        if self.container_opening is None or self.gripped_at is None:
+            return False
+        tcp=np.asarray(state['tcp'])/1000
+        inset=cv2.pointPolygonTest(np.asarray(self.container_opening,np.float32),tuple(tcp[:2]),True)
+        return inset>=.025 and tcp[2]>=self.transfer_height()+.008
+
+    def release_pose_receipt(self,state):
+        actual=np.asarray(state['tcp'])/1000
+        error_mm=float(np.linalg.norm(self.goal-actual)*1000)
+        result=self.motion_receipt(state,error_mm)
+        result.update(stage='place',stage_complete=True,release_ready=True)
+        emit(phase='waypoint_receipt',note='实测末端位于已测容器开口的落料区内，等待实拍确认松爪。',**result)
+        return result
 
     def container(self):
         if self.release_only:
@@ -531,7 +562,8 @@ class PickPlace(Hover):
         self.container_rim_z=opening['top_z']
         self.container_opening=opening['opening_xy']
         self.place=self.reachable_release(self.robot.state(),opening['center'][:2])
-        emit(phase='container_measured',place_xyz=self.place.tolist(),score=float(mask.score))
+        emit(phase='container_measured',place_xyz=self.place.tolist(),score=float(mask.score),
+             opening_xy=self.container_opening,rim_z=self.container_rim_z)
         return {'place_xyz':self.place.tolist(),'native_depth_points':len(p),'note':'Release above the container opening; do not insert into it'}
 
     def set_jaws(self,state,goal,*,closing=False):
@@ -574,7 +606,12 @@ class PickPlace(Hover):
         state=self.robot.state()
         actual=np.array(state['tcp'])/1000
         if close and np.linalg.norm(actual-self.grasp)>self.CONTACT_POSITION_TOLERANCE_M:raise RuntimeError('Reach the measured grasp pose before closing')
-        if not close and (self.place is None or np.linalg.norm(actual-self.place)>self.CONTACT_POSITION_TOLERANCE_M):raise RuntimeError('Reach above the measured container before releasing')
+        if not close:
+            if self.container_opening is not None:
+                if not self.release_ready(state):
+                    raise MotionRefused('实际夹爪位置未进入容器开口的松爪区域')
+            elif self.place is None or np.linalg.norm(actual-self.place)>self.CONTACT_POSITION_TOLERANCE_M:
+                raise RuntimeError('Reach above the measured container before releasing')
         goal=self.CLOSE_PULSE if close else self.OPEN_PULSE
         reached=self.set_jaws(state,goal,closing=close)
         pulse=reached['feedback'][5][0]
