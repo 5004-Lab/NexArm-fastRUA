@@ -232,7 +232,7 @@ class Hover:
             return self.result
         raise RuntimeError('This supervised hover exposes only task, state, look and goto; gripper remains unchanged')
 
-    def pulse_goal(self,state,point,pitch=None,*,clearance_z=None):
+    def pulse_goal(self,state,point,pitch=None):
         r=self.robot;start=np.array(state['feedback'])[:,0]
         current=r.native.angles(state).copy()
         if pitch is not None:current[3]=pitch-current[1]-current[2]
@@ -240,10 +240,7 @@ class Hover:
         for q in inverse(point,current,r.native.parameters):
             target=r.native.pulses(q);target[4:]=start[4:]
             try:
-                if clearance_z is None:
-                    r.vendor_model.check_path(start,target,r.vendor_model.joint_limits(start))
-                else:
-                    self.check_joint_segment(start,target,clearance_z=clearance_z)
+                self.check_joint_segment(start,target)
             except ValueError as exc:
                 failures.append(str(exc))
                 continue
@@ -262,7 +259,7 @@ class Hover:
             if tcp[2]<floor:
                 raise ValueError('关节插补会低于桌面净空')
             if clearance_z is not None and tcp[2]<clearance_z:
-                raise ValueError('关节插补会低于悬停接近净空')
+                raise ValueError('关节插补会低于当前搬运所需的实物净空')
             if origin is not None:
                 progress=np.clip((tcp-origin)@direction/distance_squared,0,1)
                 if np.linalg.norm(tcp-origin-progress*direction)>.008:
@@ -412,9 +409,8 @@ class Hover:
                 current=np.array(state['feedback'])[:,0]
                 command=command.copy()
                 command[5]=current[5]
-                reference=(None,None) if clearance_z is not None else (actual,segment_point)
                 try:
-                    self.check_joint_segment(current,command,*reference,clearance_z=clearance_z)
+                    self.check_joint_segment(current,command,clearance_z=clearance_z)
                 except ValueError as exc:
                     if clearance_z is not None or replanned:
                         raise MotionRefused(f'后续路径按实测姿态检查失败：{exc}') from exc

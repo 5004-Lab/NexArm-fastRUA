@@ -46,6 +46,34 @@ def test_route_continues_from_feedback_after_15_mm_shortfall(monkeypatch):
     assert receipt["error_mm"] == pytest.approx(15.6, abs=.1)
 
 
+def test_pick_hover_passes_measured_pose_below_nominal_height_to_descent(monkeypatch):
+    initial = {"tcp": [122.3, 70.0, 183.9], "feedback": [[1700, 0]] * 6}
+    stopped = {"tcp": [125.5, 72.4, 127.8], "feedback": [[1690, 0]] * 6}
+    robot = SimpleNamespace(state=lambda: initial, check_joint_readiness=lambda state: None)
+    host = PickPlace(robot, None, [], np.array([.1364, .0796, .0236]), np.array([.1364, .0796, .22]), None)
+    hover_route = [(host.hover, np.array([1704, 2204, 1504, 2400, 2042, 1191]))]
+    monkeypatch.setattr(host, "approach_plan", lambda state, origin: (hover_route, -75))
+
+    def follow(state, route, clearance):
+        assert route is hover_route
+        assert clearance is None
+        return stopped
+
+    monkeypatch.setattr(host, "follow_route", follow)
+    host.motion_stage = "hover"
+    host.goal = host.hover
+    assert host.move()["actual_xyz"] == pytest.approx([.1255, .0724, .1278])
+    assert stopped["tcp"][2] < host.hover[2] * 1000 - 5
+
+    def descend(state):
+        assert state is stopped
+        return [], None
+
+    monkeypatch.setattr(host, "grasp_and_separate", descend)
+    host.motion_stage = "grasp"
+    assert host.movement_plan(stopped, np.asarray(stopped["tcp"]) / 1000) == ([], None)
+
+
 def test_observation_keeps_safe_stopped_pose_after_waypoint_shortfall(monkeypatch):
     stopped = {
         "tcp": [101.4, 64.8, 186.9],
@@ -101,7 +129,7 @@ def test_pick_preview_requires_container_measurement_at_actual_view(monkeypatch,
         operations.append("approach")
         assert state is stopped
         assert np.allclose(origin, [.1014, .0648, .1869])
-        return [], None, -75
+        return [], -75
 
     monkeypatch.setattr(host, "verified_container_opening", measure)
     monkeypatch.setattr(host, "find_container_view", observe)
