@@ -73,6 +73,15 @@ def locate(console,cameras,config,*,block='green block',grasp_refinement=False):
     # evidence for a container pose or for a block inside the container.
     conflicting=[item for item in containers if any(matching_masks(item.mask,part.mask) for part in masks)]
     if conflicting:
+        with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
+            parts=sam.segment(frame.rgb,text=block.replace(' block',' foam block'),min_score=.6)
+            bins=sam.segment(frame.rgb,text='open green square metal tin',min_score=.6)
+        if parts and bins and not any(matching_masks(part.mask,bin_.mask) for part in parts for bin_ in bins):
+            masks,containers=parts,bins
+            trace_picture(frame.rgb,f'SAM3 · {block} · 复核',masks=masks)
+            trace_picture(frame.rgb,'SAM3 · 开口金属容器 · 复核',masks=containers)
+            conflicting=[]
+    if conflicting:
         masks=[part for part in masks if not any(matching_masks(item.mask,part.mask) for item in conflicting)]
         containers=[item for item in containers if not any(item is conflict for conflict in conflicting)]
         emit(phase='perception',note='积木与容器提示返回重合分割，需用不同视角重新确认。')
@@ -126,6 +135,10 @@ def locate(console,cameras,config,*,block='green block',grasp_refinement=False):
         raise ScenePoseError(f'D405 定位与桌面高度不一致（目标高出桌面约 {height*1000:.0f} mm）')
     objects=on_table
     selected=max(objects,key=lambda o:o['top_z'])
+    if any(item['grasp'] is not None for item in objects):
+        feedback=frame.metadata.get('robot_feedback')
+        if feedback:
+            emit(phase='target_localized',block=block,view_pulses=[row[0] for row in feedback[:5]])
     goal=np.array(selected['center']);goal[2]=selected['top_z']+.10
     return frame,objects,goal
 

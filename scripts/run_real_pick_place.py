@@ -13,7 +13,7 @@ import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
                             RemoteKernel,ScenePoseError,container_footprint,load_config,locate,forward,emit)
-from nexarm_fastrua.real_trace import picture as trace_picture
+from nexarm_fastrua.real_trace import DIRECTORY, picture as trace_picture
 from nexarm_fastrua.console import GRIPPER_OPEN_PULSE,GRIPPER_CLOSE_PULSE,MotionRefused,SettledShortfall
 
 
@@ -47,6 +47,28 @@ def requested_block(task):
     return blocks[0] if len(blocks)==1 else None
 
 
+def recent_pick_view(block):
+    if DIRECTORY is None:
+        return None
+    previous=sorted(DIRECTORY.parent.glob('*/events.jsonl'),reverse=True)
+    for path in (p for p in previous[:12] if p.parent!=DIRECTORY):
+        try:
+            events=[json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
+        except (OSError,ValueError):
+            continue
+        recent=None
+        for event in events:
+            if event.get('block',block)!=block:
+                break
+            if event['phase']=='physical_waypoint':
+                recent=event.get('actual_pulses')
+            if event['phase']=='target_localized':
+                return event['view_pulses']
+            if recent and event['phase']=='grasp_measured' and 'depth_samples' in event:
+                return recent[:5]
+    return None
+
+
 def locate_for_pick(robot,cameras,config,block,*,automatic):
     try:
         return locate(robot,cameras,config,block=block)
@@ -76,9 +98,35 @@ def locate_for_pick(robot,cameras,config,block,*,automatic):
             reason=str(exc)
     host=Hover(robot,cameras,None,[],None,True)
     native=robot.native
+    planned_views=0
+    learned=recent_pick_view(block)
+    for candidate in (learned,observation):
+        if candidate is None or (candidate is observation and candidate==learned):
+            continue
+        state=robot.state()
+        measured=np.asarray(state['feedback'])[:,0]
+        if measured[5]>GRIPPER_OPEN_PULSE+12:
+            break
+        target=np.asarray([*candidate,measured[5]])
+        if np.max(np.abs(target-measured))<=5:
+            continue
+        tcp=forward((target*native.slope+native.intercept)/10,native.parameters)[:3,3]
+        clearance=min(state['tcp'][2]/1000,tcp[2])-.008
+        try:
+            host.check_joint_segment(measured,target,clearance_z=clearance)
+        except ValueError:
+            continue
+        planned_views+=1
+        emit(phase='observation_reposition',note='回到曾取得有效观测的姿态，再用实时 RGB-D 重新定位。',
+             view=planned_views,goal=tcp.tolist())
+        host.execute_segment(state,target)
+        cameras.invalidate()
+        try:
+            return locate(robot,cameras,config,block=block)
+        except ScenePoseError as exc:
+            reason=str(exc)
     reference=np.asarray(observation)*native.slope[:5]+native.intercept[:5]
     view_pitch=float(np.sum(reference[1:4])/10)
-    planned_views=0
     # Tilt the wrist around the calibrated viewing angle. Holding J3 avoids
     # repeating the loaded shoulder/elbow move that stalled at the park pose.
     for offset in (-6,-20,8):
