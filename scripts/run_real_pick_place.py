@@ -502,7 +502,7 @@ class PickPlace(Hover):
                 raise MotionRefused('当前姿态没有可保持肘角的直线路径')
         return self.join_motion_samples(samples)
 
-    def travel_pitch(self,state,goal,pitches=None,*,clearance_z=None):
+    def travel_pitch(self,state,goal,pitches=None,*,validate_segment=None):
         """Choose a feasible posture with less shoulder and elbow travel."""
         origin=np.asarray(state['tcp'])/1000
         carrying=pitches is None
@@ -513,7 +513,7 @@ class PickPlace(Hover):
         for pitch in pitches:
             try:
                 route=self.plan_motion(state,origin,goal,pitch)
-                self.check_carry_height(state,route,clearance_z)
+                self.check_carry_route(state,route,validate_segment)
             except (RuntimeError,ValueError):
                 continue
             score=self.route_cost(state,route)
@@ -525,25 +525,25 @@ class PickPlace(Hover):
             raise RuntimeError('当前关节姿态无法规划经过碰撞检查的搬运路线')
         return best[1],best[2]
 
-    def check_carry_height(self,state,route,clearance_z):
-        if clearance_z is None:
+    def check_carry_route(self,state,route,validate_segment):
+        if validate_segment is None:
             return
         source=np.asarray(state['feedback'])[:,0]
         for _,target in route:
-            self.check_joint_segment(source,target,clearance_z=clearance_z)
+            validate_segment(source,target)
             source=target
 
-    def carry_path(self,state,goal,pitches=None,*,clearance_z=None):
+    def carry_path(self,state,goal,pitches=None,*,validate_segment=None):
         origin=np.asarray(state['tcp'])/1000
         try:
             route=self.fixed_elbow_path(state,origin,goal)
-            self.check_carry_height(state,route,clearance_z)
+            self.check_carry_route(state,route,validate_segment)
             pitch=float(self.robot.native.angles(self.planned_state(state,route))[1:4].sum())
             if pitches is None or min(pitches)<=pitch<=max(pitches):
                 return route
         except (MotionRefused,ValueError):
             pass
-        return self.travel_pitch(state,goal,pitches,clearance_z=clearance_z)[1]
+        return self.travel_pitch(state,goal,pitches,validate_segment=validate_segment)[1]
 
     def lifted_distance(self,state):
         reference=self.gripped_at if self.gripped_at is not None else self.grasp
@@ -561,12 +561,7 @@ class PickPlace(Hover):
         if self.motion_stage=='grasp':
             self.grasp_completed=True
         if self.motion_stage=='clear':
-            rise=self.lifted_distance(state)
-            if rise<self.TABLE_SEPARATION_M:
-                raise MotionRefused(f'实际抬高 {rise*1000:.1f} mm，离桌净空不足以继续搬运')
-            receipt.update(lifted_mm=round(rise*1000,1),minimum_lift_mm=self.TABLE_SEPARATION_M*1000)
-        elif self.motion_stage=='lift' and self.gripped_at is not None and state['tcp'][2]/1000<self.transfer_height():
-            raise MotionRefused('实际抬升高度不足以越过容器边缘')
+            receipt.update(lifted_mm=round(self.lifted_distance(state)*1000,1))
         receipt.update(stage=self.motion_stage,stage_complete=True)
         if self.motion_stage=='place':
             self.place_completed=self.release_ready(state)
@@ -685,8 +680,6 @@ class PickPlace(Hover):
                 receipt=self.usable_stopped_pose(state)
                 if receipt is not None:
                     return receipt
-                if self.motion_stage=='place':
-                    self.restore_transfer_height(state)
             return super().move()
         except (SettledShortfall,TrajectoryIncomplete) as exc:
             if self.motion_stage=='grasp' and not self.closed:
@@ -701,18 +694,16 @@ class PickPlace(Hover):
             receipt=self.usable_stopped_pose(state)
             if receipt is not None:
                 return receipt
-            if self.motion_stage!='clear' and self.lifted_distance(state)<self.TABLE_SEPARATION_M:
-                raise
             if self.motion_stage=='place':
                 state=self.restore_transfer_height(state)
                 self.goal=self.reachable_release(state,self.cached_container)
-            route,clearance=self.movement_plan(state,np.asarray(state['tcp'])/1000)
+            route,validate_segment=self.movement_plan(state,np.asarray(state['tcp'])/1000)
             if np.array_equal(route[0][1][:5],failed['target'][:5]):
                 raise
             emit(phase='arrival_correction',note='关节已停稳，按实测姿态改用另一条通过检查的搬运路径。',
                  residual_counts=failed['residual'],goal=self.goal.tolist(),segments=len(route))
             try:
-                state=self.follow_route(state,route,clearance)
+                state=self.follow_route(state,route,validate_segment)
             except (SettledShortfall,TrajectoryIncomplete) as retry:
                 state=self.robot.state()
                 self.robot.check_joint_readiness(state)
@@ -776,12 +767,12 @@ class PickPlace(Hover):
             return route,None
         if self.motion_stage in ('clear','lift','place') and self.closed:
             pitches=self.PICK_PITCHES if self.motion_stage=='clear' else None
-            clearance=self.transfer_height() if self.motion_stage=='place' and self.gripped_at is not None else None
-            route=self.carry_path(state,self.goal,pitches,clearance_z=clearance)
+            validate_segment=self.rim_validator(self.gripped_at)
+            route=self.carry_path(state,self.goal,pitches,validate_segment=validate_segment)
             elbow=[int(target[2]) for _,target in route]
             emit(phase='carry_planned',note='按实测姿态选择通过路径检查的搬运路线。',
                  goal=self.goal.tolist(),j3_pulses=elbow,segments=len(route))
-            return route,clearance
+            return route,validate_segment
         return super().movement_plan(state,origin)
 
     def preview_pick(self,state):
@@ -900,11 +891,7 @@ class PickPlace(Hover):
         rim=self.container_rim_z if self.container_rim_z is not None else self.robot.config['table_z_m']
         center=np.asarray(center)
         outline=np.asarray(self.container_opening,np.float32)
-        origin=np.asarray(state['tcp'])/1000
-        if origin[2]<clearance:
-            if self.gripped_at is None:
-                raise MotionRefused('预检时搬运高度低于容器边缘净空')
-            state=self.planned_state(state,self.release_retreat(state,clearance))
+        validate_segment=self.rim_validator(grasp)
         heights=dict.fromkeys((max(.22,rim+.10,clearance+.018),max(.20,clearance+.018),
                               max(.19,clearance+.018),clearance+.018))
         options=[center]
@@ -919,7 +906,7 @@ class PickPlace(Hover):
             for z in heights:
                 target=np.array([*xy,z])
                 try:
-                    route=self.carry_path(state,target,clearance_z=clearance)
+                    route=self.carry_path(state,target,validate_segment=validate_segment)
                 except (RuntimeError,ValueError):
                     continue
                 elbow_travel=abs(int(route[-1][1][2])-state['feedback'][2][0])
@@ -943,24 +930,28 @@ class PickPlace(Hover):
             target=np.array([*origin[:2],height])
             try:
                 route=self.carry_path(state,target)
-                self.check_carry_height(state,route,origin[2]-.001)
-                source=np.asarray(state['feedback'])[:,0]
-                for _,pulses in route:
-                    self.check_rim_retreat(source,pulses,clearance)
-                    source=pulses
+                self.check_carry_route(state,route,lambda start,target:self.check_rim_segment(start,target,clearance))
                 return route
             except (RuntimeError,ValueError):
                 continue
         raise MotionRefused('从实测位置未找到能避开容器边缘的抬升轨迹')
 
-    def check_rim_retreat(self,start,target,clearance):
+    def rim_validator(self,grasp):
+        if self.container_opening is None or grasp is None:
+            return None
+        clearance=self.transfer_height(grasp)
+        return lambda start,target:self.check_rim_segment(start,target,clearance)
+
+    def check_rim_segment(self,start,target,clearance):
         outline=np.asarray(self.container_opening,np.float32)
         points=self.segment_tcp(start,target)
-        origin=next(points)
-        inside=cv2.pointPolygonTest(outline,tuple(origin[:2]),False)>=0
+        previous=next(points)
+        inside=cv2.pointPolygonTest(outline,tuple(previous[:2]),False)>=0
         for point in points:
-            if point[2]<clearance and (cv2.pointPolygonTest(outline,tuple(point[:2]),False)>=0)!=inside:
-                raise ValueError('抬升到实物净空前会掠过容器边缘')
+            next_inside=cv2.pointPolygonTest(outline,tuple(point[:2]),False)>=0
+            if next_inside!=inside and min(previous[2],point[2])<clearance:
+                raise ValueError('搬运路径会碰到实测容器边沿')
+            previous,inside=point,next_inside
 
     def restore_transfer_height(self,state):
         clearance=self.transfer_height()
@@ -969,10 +960,7 @@ class PickPlace(Hover):
         route=self.release_retreat(state,clearance)
         emit(phase='arrival_correction',note='从实测位置抬高，恢复越过容器边沿所需净空。',
              actual_xyz=(np.asarray(state['tcp'])/1000).tolist(),goal=route[-1][0].tolist())
-        state=self.follow_route(state,route,None,validate_segment=lambda a,b:self.check_rim_retreat(a,b,clearance))
-        if state['tcp'][2]/1000<clearance:
-            raise MotionRefused('抬高后实测高度仍不足以越过容器边缘')
-        return state
+        return self.follow_route(state,route,self.rim_validator(self.gripped_at))
 
     def release_pose_receipt(self,state):
         self.place_completed=True
@@ -1004,10 +992,7 @@ class PickPlace(Hover):
         state=self.robot.state()
         self.robot.check_joint_readiness(state)
         native=self.robot.native
-        origin=np.asarray(state['tcp'])/1000
-        clearance=self.transfer_height()
-        if self.lifted_distance(state)<self.TABLE_SEPARATION_M or origin[2]<clearance:
-            raise ScenePoseError('持物高度不足，无法安全调整容器观察视角')
+        validate_segment=self.rim_validator(self.gripped_at)
         start_angles=native.angles(state).copy()
         center=self.cached_container
         if center is None:
@@ -1022,14 +1007,16 @@ class PickPlace(Hover):
             target=pulses.copy()
             target[0]=native.pulses(angles)[0]
             try:
-                self.check_joint_segment(pulses,target,clearance_z=clearance)
+                self.check_joint_segment(pulses,target)
+                if validate_segment is not None:
+                    validate_segment(pulses,target)
             except ValueError:
                 continue
             point=forward((target*native.slope+native.intercept)/10,native.parameters)[:3,3]
             emit(phase='observation_reposition',note='机械臂遮挡容器，保持抬升高度调整观察视角。',
                  goal=point.tolist())
             self.action_count+=1
-            self.move_for_observation(state,[(point,target)],clearance)
+            self.move_for_observation(state,[(point,target)],validate_segment)
             evidence=self.verified_container_opening()
             if evidence is not None:
                 return evidence

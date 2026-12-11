@@ -82,9 +82,9 @@ def test_release_prefers_opening_center_before_joint_travel(monkeypatch):
                              "opening_xy": [[.24, .02], [.36, .02], [.36, .10], [.24, .10]]})
     attempts = []
 
-    def carry(state, target, *, clearance_z):
+    def carry(state, target, *, validate_segment):
         attempts.append(target)
-        assert clearance_z == pytest.approx(.112)
+        assert callable(validate_segment)
         return [(target, np.full(6, 10))]
 
     monkeypatch.setattr(host, "carry_path", carry)
@@ -101,7 +101,6 @@ def test_retraction_can_lift_from_outside_without_crossing_the_rim(monkeypatch, 
     host.remember_container({"center": [.30, .06], "top_z": .078,
                              "opening_xy": [[.24, .02], [.36, .02], [.36, .10], [.24, .10]]})
     monkeypatch.setattr(host, "carry_path", lambda state, target: [(target, np.full(6, 10))])
-    monkeypatch.setattr(host, "check_carry_height", lambda *args: None)
     x = .25 if crosses_rim else .23
     monkeypatch.setattr(host, "segment_tcp", lambda *args: iter([np.array([.23, .06, .12]), np.array([x, .06, .121])]))
     if crosses_rim:
@@ -128,9 +127,9 @@ def test_observation_keeps_safe_stopped_pose_after_waypoint_shortfall(monkeypatc
 
     monkeypatch.setattr(host, "follow_route", shortfall)
     monkeypatch.setattr(host, "check_joint_segment", lambda a, b, **kw: checked.append((a.tolist(), b.tolist(), kw)))
-    assert host.move_for_observation({}, [], .16) is stopped
+    assert host.move_for_observation({}, []) is stopped
     assert checked == [([1676, 2517, 1424, 2346, 2042, 1191], [1676, 2517, 1424, 2346, 2042, 1191],
-                        {"clearance_z": .16})]
+                        {})]
     assert invalidated == [True]
 
     def power_fault(*args):

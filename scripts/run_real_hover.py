@@ -247,7 +247,7 @@ class Hover:
             return target
         raise MotionRefused('原生逆解无法通过路径检查：'+'；'.join(dict.fromkeys(failures)))
 
-    def check_joint_segment(self, start, target, origin=None, goal=None, *, clearance_z=None):
+    def check_joint_segment(self, start, target, origin=None, goal=None):
         """Check the smooth joint interpolation the installed controller executes."""
         robot=self.robot
         robot.vendor_model.check_path(start,target,robot.vendor_model.joint_limits(start))
@@ -258,8 +258,6 @@ class Hover:
         for tcp in self.segment_tcp(start,target):
             if tcp[2]<floor:
                 raise ValueError('关节插补会低于桌面净空')
-            if clearance_z is not None and tcp[2]<clearance_z:
-                raise ValueError('关节插补会低于当前搬运所需的实物净空')
             if origin is not None:
                 progress=np.clip((tcp-origin)@direction/distance_squared,0,1)
                 if np.linalg.norm(tcp-origin-progress*direction)>.008:
@@ -357,9 +355,9 @@ class Hover:
         state=r.state()
         r.check_joint_readiness(state)
         origin=np.array(state["tcp"])/1000
-        route,clearance_z=self.movement_plan(state,origin)
+        route,validate_segment=self.movement_plan(state,origin)
         emit(phase='path_checked',goal=self.goal.tolist(),segments=len(route))
-        state=self.follow_route(state,route,clearance_z)
+        state=self.follow_route(state,route,validate_segment)
         actual=np.array(state["tcp"])/1000
         error_mm=float(np.linalg.norm(self.goal-actual)*1000)
         return self.motion_result(state,error_mm)
@@ -379,24 +377,24 @@ class Hover:
         angle=np.degrees(np.arccos(np.clip((np.trace(relative)-1)/2,-1,1)))
         return float(np.linalg.norm(actual[:3,3]-goal[:3,3])),float(angle)
 
-    def move_for_observation(self,state,route,clearance_z=None):
+    def move_for_observation(self,state,route,validate_segment=None):
         """Use a safe stopped pose as a new camera viewpoint."""
         try:
-            state=self.follow_route(state,route,clearance_z)
+            state=self.follow_route(state,route,validate_segment)
         except (SettledShortfall,TrajectoryIncomplete) as exc:
             state=self.robot.state()
             self.robot.check_joint_readiness(state)
             if not motion_failure_matches(state,exc):
                 raise
             measured=np.asarray(state['feedback'])[:,0]
-            self.check_joint_segment(measured,measured,clearance_z=clearance_z)
+            self.check_joint_segment(measured,measured)
             emit(phase='observation_reposition',note='机械臂已停稳，用当前实测位姿重新取景。',
                  actual_xyz=(np.asarray(state['tcp'])/1000).tolist(),
                  residual_counts=(state.get('fastrua_motion_outcome') or {}).get('residual'))
         self.cameras.invalidate()
         return state
 
-    def follow_route(self,state,route,clearance_z,*,validate_segment=None):
+    def follow_route(self,state,route,validate_segment=None):
         r=self.robot
         for leg,(point,pulses) in enumerate(route,1):
             segments=[(point,pulses)]
@@ -410,11 +408,11 @@ class Hover:
                 command=command.copy()
                 command[5]=current[5]
                 try:
-                    self.check_joint_segment(current,command,clearance_z=clearance_z)
+                    self.check_joint_segment(current,command)
                     if validate_segment is not None:
                         validate_segment(current,command)
                 except ValueError as exc:
-                    if clearance_z is not None or replanned:
+                    if replanned:
                         raise MotionRefused(f'后续路径按实测姿态检查失败：{exc}') from exc
                     pitch=float(((pulses*r.native.slope+r.native.intercept)/10)[1:4].sum())
                     segments=self.plan_motion(state,actual,point,pitch)
@@ -424,7 +422,7 @@ class Hover:
                 state=self.execute_segment(state,command)
                 r.check_joint_readiness(state)
                 measured=np.asarray(state['feedback'])[:,0]
-                self.check_joint_segment(measured,measured,clearance_z=clearance_z)
+                self.check_joint_segment(measured,measured)
                 actual=np.array(state['tcp'])/1000
                 outcome=state.get('fastrua_motion_outcome') or {}
                 emit(phase='physical_waypoint',leg=leg,goal_xyz=segment_point.tolist(),actual_xyz=actual.tolist(),
