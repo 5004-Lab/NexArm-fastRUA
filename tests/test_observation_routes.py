@@ -8,6 +8,44 @@ from scripts.run_real_hover import Hover
 from scripts.run_real_pick_place import PickPlace, ScenePoseError
 
 
+def test_route_continues_from_feedback_after_15_mm_shortfall(monkeypatch):
+    goal_xyz = np.array([.12632, .08676, .13292])
+    second_xyz = np.array([.138, .078, .08])
+    start = np.array([1710, 2200, 1470, 2300, 2042, 1191])
+    target = np.array([1660, 2204, 1472, 2370, 2042, 1191])
+    measured = np.array([1660, 2204, 1434, 2370, 2042, 1191])
+    second_target = np.array([1712, 1900, 1450, 2277, 2042, 1191])
+    initial = {"feedback": [[pulse, 0] for pulse in start], "tcp": [140, 70, 160]}
+    stopped = {
+        "feedback": [[pulse, 0] for pulse in measured],
+        "tcp": [116.9, 78.8, 123.3],
+        "fastrua_pose_validation_pending": True,
+    }
+    final = {"feedback": [[pulse, 0] for pulse in second_target], "tcp": (second_xyz * 1000).tolist()}
+    samples = iter([initial, stopped])
+    robot = SimpleNamespace(state=lambda: next(samples), check_joint_readiness=lambda state: None)
+    host = Hover(robot, None, goal_xyz, [], None, True)
+    checked = []
+    commands = []
+
+    def check(source, destination, *args, **kwargs):
+        checked.append((source.tolist(), destination.tolist()))
+
+    def execute(state, command):
+        commands.append((state, command.tolist()))
+        return stopped if state is initial else final
+
+    monkeypatch.setattr(host, "check_joint_segment", check)
+    monkeypatch.setattr(host, "execute_segment", execute)
+    assert host.follow_route(initial, [(goal_xyz, target), (second_xyz, second_target)], None) is final
+    assert commands == [(initial, target.tolist()), (stopped, second_target.tolist())]
+    assert (measured.tolist(), measured.tolist()) in checked
+    assert (measured.tolist(), second_target.tolist()) in checked
+    receipt = host.motion_result(stopped, np.linalg.norm(stopped["tcp"] - goal_xyz * 1000))
+    assert receipt["settled"]
+    assert receipt["error_mm"] == pytest.approx(15.6, abs=.1)
+
+
 def test_observation_keeps_safe_stopped_pose_after_waypoint_shortfall(monkeypatch):
     stopped = {
         "tcp": [101.4, 64.8, 186.9],

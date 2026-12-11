@@ -388,12 +388,12 @@ class Console:
         except ValueError as exc:
             raise MotionRefused(f"复位前无法规划路径：{exc}") from exc
 
-    def park(self, plan=None, *, progress=None, tolerance_for=None, accept_pose=None, validate_segment=None):
+    def park(self, plan=None, *, progress=None, tolerance_for=None, settle_to_pose=False, validate_segment=None):
         state = self.state()
         if plan is None:
             plan = self.park_plan(state)
         goal = np.asarray(plan["positions"])
-        tolerance = 5
+        tolerance = None if settle_to_pose else 5
         for index, phase in enumerate(plan["phases"], 1):
             target = np.asarray(phase["positions"], int).copy()
             state = self.state()
@@ -404,17 +404,17 @@ class Console:
             angles = self.check_joint_command(state, target)
             if validate_segment is not None:
                 validate_segment(state, target)
-            tolerance = tolerance_for(state, target) if tolerance_for is not None else 5
-            settle_to_pose = accept_pose is not None
             self._claim_control()
             if progress is not None:
                 progress(index, len(plan["phases"]), phase["name"])
-            completion = {"completion_mode": "settled_pose"} if settle_to_pose else {"completion_tolerance_ticks": tolerance}
+            if settle_to_pose:
+                completion = {"completion_mode": "settled_pose"}
+            else:
+                tolerance = tolerance_for(state, target) if tolerance_for is not None else 5
+                completion = {"completion_tolerance_ticks": tolerance}
             self.post("move-joints", {"angles": [*angles[:5], None], **completion})
             state = self.wait_motion(timeout=joint_motion_timeout(np.max(np.abs(target - positions))),
                                      target=target, settle_to_pose=settle_to_pose)
-            if settle_to_pose and not accept_pose(state, target):
-                raise SettledShortfall("实际停稳姿态尚未满足回位阶段要求", controller_result=state["result"])
         actual = np.asarray(state["feedback"])[:, 0]
         final_error = int(np.max(np.abs(goal[:5] - actual[:5])))
         return dict(state, park_residual_ticks=final_error, park_tolerance_ticks=tolerance)

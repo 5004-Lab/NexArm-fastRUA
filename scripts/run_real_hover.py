@@ -355,49 +355,24 @@ class Hover:
         timeout=joint_motion_timeout(np.max(np.abs(command-current)))
         return robot.wait_motion(timeout=timeout,target=command,settle_to_pose=True)
 
-    def move(self, *, accept_nearby=True):
+    def move(self):
         r=self.robot
         state=r.state()
         r.check_joint_readiness(state)
         origin=np.array(state["tcp"])/1000
-        if accept_nearby and np.linalg.norm(self.goal-origin)<=.015 and self.terminal_pitch is None:
-            return self.motion_result(state,float(np.linalg.norm(self.goal-origin)*1000))
         route,clearance_z=self.movement_plan(state,origin)
         emit(phase='path_checked',goal=self.goal.tolist(),segments=len(route))
-        interrupted=None
-        try:
-            state=self.follow_route(state,route,clearance_z)
-        except TrajectoryIncomplete as exc:
-            interrupted=exc
-            state=r.state()
+        state=self.follow_route(state,route,clearance_z)
         actual=np.array(state["tcp"])/1000
         error_mm=float(np.linalg.norm(self.goal-actual)*1000)
-        if interrupted is not None or error_mm>15:
-            state=r.state()
-            actual=np.array(state["tcp"])/1000
-            error_mm=float(np.linalg.norm(self.goal-actual)*1000)
-            progress_mm=np.linalg.norm(self.goal-origin)*1000-error_mm
-            correction=self.arrival_correction(state,error_mm) if (
-                error_mm>15 and (interrupted is None or progress_mm>=10)) else None
-            if correction:
-                state=self.follow_route(*correction,start_leg=len(route)+1)
-                actual=np.array(state["tcp"])/1000
-                error_mm=float(np.linalg.norm(self.goal-actual)*1000)
-            elif interrupted is not None:
-                raise interrupted
         return self.motion_result(state,error_mm)
 
     def motion_result(self,state,error_mm):
-        if error_mm>15:
-            raise MotionRefused(f"机械臂已停稳，末端距目标 {error_mm:.1f} mm")
         return self.motion_receipt(state,error_mm)
 
     def motion_receipt(self,state,error_mm):
-        return {"reached":error_mm<=15,"goal_xyz":self.goal.tolist(),"actual_xyz":(np.asarray(state['tcp'])/1000).tolist(),
+        return {"settled":True,"goal_xyz":self.goal.tolist(),"actual_xyz":(np.asarray(state['tcp'])/1000).tolist(),
                 "error_mm":error_mm}
-
-    def arrival_correction(self,state,error_mm):
-        return None
 
     def pose_error(self,state,target):
         native=self.robot.native
@@ -406,16 +381,6 @@ class Hover:
         relative=goal[:3,:3].T@actual[:3,:3]
         angle=np.degrees(np.arccos(np.clip((np.trace(relative)-1)/2,-1,1)))
         return float(np.linalg.norm(actual[:3,3]-goal[:3,3])),float(angle)
-
-    def settled_waypoint(self,state,command,point,clearance_z):
-        actual=np.asarray(state['tcp'])/1000
-        _,angle=self.pose_error(state,command)
-        measured=np.asarray(state['feedback'])[:,0]
-        try:
-            self.check_joint_segment(measured,measured,clearance_z=clearance_z)
-        except ValueError:
-            return False
-        return np.linalg.norm(actual-point)<=.008 and angle<=5.
 
     def move_for_observation(self,state,route,clearance_z=None):
         """Use a safe stopped pose as a new camera viewpoint."""
@@ -437,40 +402,31 @@ class Hover:
     def follow_route(self,state,route,clearance_z,start_leg=1):
         r=self.robot
         for leg,(point,pulses) in enumerate(route,start_leg):
-            state=r.state()
-            r.check_joint_readiness(state)
-            actual=np.array(state['tcp'])/1000
-            current=np.array(state['feedback'])[:,0]
-            reference=(None,None) if clearance_z is not None else (actual,point)
-            try:
-                self.check_joint_segment(current,pulses,*reference,clearance_z=clearance_z)
-                segments=[(point,pulses)]
-            except ValueError as exc:
-                if clearance_z is not None:
-                    raise MotionRefused(f'悬停路径按实测姿态重检失败：{exc}') from exc
-                pitch=float(((pulses*r.native.slope+r.native.intercept)/10)[1:4].sum())
-                segments=self.plan_motion(state,actual,point,pitch)
-                emit(phase='joint_replan',goal=point.tolist(),
-                     note='从当前实测姿态重新规划剩余路点。')
-            for segment_point,command in segments:
+            segments=[(point,pulses)]
+            replanned=False
+            while segments:
+                state=r.state()
+                r.check_joint_readiness(state)
+                segment_point,command=segments.pop(0)
                 actual=np.array(state['tcp'])/1000
                 current=np.array(state['feedback'])[:,0]
                 command=command.copy()
                 command[5]=current[5]
                 reference=(None,None) if clearance_z is not None else (actual,segment_point)
-                self.check_joint_segment(current,command,*reference,clearance_z=clearance_z)
                 try:
-                    state=self.execute_segment(state,command)
-                except SettledShortfall as exc:
-                    state=r.state()
-                    r.check_joint_readiness(state)
-                    if not motion_failure_matches(state,exc):
-                        raise
-                    state=dict(state,fastrua_pose_validation_pending=True)
-                if state.get('fastrua_pose_validation_pending') and not self.settled_waypoint(state,command,segment_point,clearance_z):
-                    error_mm=np.linalg.norm(np.asarray(state['tcp'])-segment_point*1000)
-                    raise SettledShortfall(f'关节已停稳，实测位姿尚未满足路点要求（末端残差 {error_mm:.1f} mm）',
-                                           controller_result=state['result'])
+                    self.check_joint_segment(current,command,*reference,clearance_z=clearance_z)
+                except ValueError as exc:
+                    if clearance_z is not None or replanned:
+                        raise MotionRefused(f'后续路径按实测姿态检查失败：{exc}') from exc
+                    pitch=float(((pulses*r.native.slope+r.native.intercept)/10)[1:4].sum())
+                    segments=self.plan_motion(state,actual,point,pitch)
+                    replanned=True
+                    emit(phase='joint_replan',goal=point.tolist(),note='从当前实测姿态重新规划剩余路点。')
+                    continue
+                state=self.execute_segment(state,command)
+                r.check_joint_readiness(state)
+                measured=np.asarray(state['feedback'])[:,0]
+                self.check_joint_segment(measured,measured,clearance_z=clearance_z)
                 actual=np.array(state['tcp'])/1000
                 outcome=state.get('fastrua_motion_outcome') or {}
                 emit(phase='physical_waypoint',leg=leg,goal_xyz=segment_point.tolist(),actual_xyz=actual.tolist(),

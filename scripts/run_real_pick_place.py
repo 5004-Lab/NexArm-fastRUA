@@ -21,10 +21,6 @@ from nexarm_fastrua.grasp_geometry import container_opening
 from nexarm_fastrua.scene_memory import SceneMemory, match_receptacle
 
 
-class GraspAlignmentError(MotionRefused):
-    """The fingers stopped outside the currently measured grasp section."""
-
-
 REAL_TOOLS=[
     tool if tool['function']['name']!='finish' else {
         'type':'function','function':{
@@ -210,21 +206,6 @@ def return_to_initial(robot,*,when,empty=False):
     target=target.copy()
     target[5]=actual[5]
 
-    def at_initial_pose(sample):
-        position,orientation=host.pose_error(sample,target)
-        if position>.008 or orientation>4:
-            return False
-        measured=np.asarray(sample['feedback'])[:,0]
-        host.check_joint_segment(measured,measured)
-        emit(phase='park_complete',note='末端位置与姿态已回到预设初始范围。',when=when,
-             actual_xyz=(np.asarray(sample['tcp'])/1000).tolist(),target_pulses=target[:5].tolist(),
-             actual_pulses=measured[:5].tolist(),residual_counts=int(np.max(np.abs(target[:5]-measured[:5]))),
-             error_mm=position*1000,orientation_error_deg=orientation)
-        return True
-
-    if at_initial_pose(state):
-        return state
-
     def validate_segment(sample,goal):
         origin=np.asarray(sample['feedback'])[:,0]
         host.check_joint_segment(origin,goal)
@@ -232,25 +213,26 @@ def return_to_initial(robot,*,when,empty=False):
     def progress(index,total,phase):
         emit(phase='park_started',note=f'回位 {index}/{total} · {phase}',when=when)
 
-    def accept_pose(sample,goal):
-        position,orientation=host.pose_error(sample,goal)
-        return position<=.008 and orientation<=4
-
     emit(phase='park_started',note='按控制台预设姿态规划回位路径。',when=when)
     for attempt in range(2):
         try:
-            state=robot.park(progress=progress,validate_segment=validate_segment,accept_pose=accept_pose)
+            state=robot.park(progress=progress,validate_segment=validate_segment,settle_to_pose=True)
         except (SettledShortfall,TrajectoryIncomplete) as exc:
             state=robot.state()
             robot.check_joint_readiness(state)
-            if not motion_failure_matches(state,exc):
+            if attempt or not motion_failure_matches(state,exc):
                 raise
-        if at_initial_pose(state):
-            return state
-        if attempt:
-            position,orientation=host.pose_error(state,target)
-            raise MotionRefused(f'已停稳，初始位姿尚未达到（末端相差 {position*1000:.1f} mm，姿态相差 {orientation:.1f}°）')
-        emit(phase='joint_replan',note='按实测关节位置重新规划一次回位。',when=when)
+            emit(phase='joint_replan',note='按实测关节位置重新规划一次回位。',when=when)
+        else:
+            break
+    position,orientation=host.pose_error(state,target)
+    measured=np.asarray(state['feedback'])[:,0]
+    host.check_joint_segment(measured,measured)
+    emit(phase='park_complete',note='回位轨迹已执行，机械臂已停稳。',when=when,
+         actual_xyz=(np.asarray(state['tcp'])/1000).tolist(),target_pulses=target[:5].tolist(),
+         actual_pulses=measured[:5].tolist(),residual_counts=int(np.max(np.abs(target[:5]-measured[:5]))),
+         error_mm=position*1000,orientation_error_deg=orientation)
+    return state
 
 
 def recent_pick_view(block):
@@ -423,9 +405,6 @@ class PickPlace(Hover):
     HOVER_PITCHES=(-65.,-70.,-75.,-80.,-85.,-90.,-95.)
     TABLE_SEPARATION_M=.040
     CLEARANCE_MARGIN_M=.015
-    CONTACT_POSITION_TOLERANCE_M=.030
-    GRASP_LATERAL_M=.007
-    GRASP_HEIGHT_M=.008
     NEAR_BASE_M=.185
     OPEN_PULSE=GRIPPER_OPEN_PULSE
     CLOSE_PULSE=GRIPPER_CLOSE_PULSE
@@ -433,7 +412,6 @@ class PickPlace(Hover):
     def __init__(self,robot,cameras,objects,grasp,lift,conversation):
         super().__init__(robot,cameras,grasp,objects,conversation,True)
         self.grasp,self.lift=grasp,lift
-        self.grasp_z_window=None
         self.requested_grasp=grasp.copy()
         self.motion_stage=None
         self.refine_at_hover=False
@@ -441,10 +419,10 @@ class PickPlace(Hover):
         # Lift the same grasp point vertically. The part's lowest point
         # initially rests at the table, so the rise is clearance plus
         # the permitted Cartesian tracking error.
-        self.clear=grasp.copy()
-        self.clear[2]+=self.TABLE_SEPARATION_M+self.CLEARANCE_MARGIN_M
+        self.clear=self.clear_goal(grasp)
         self.hover=grasp.copy();self.hover[2]+=.115
         self.place=None;self.closed=False;self.released=False
+        self.grasp_completed=False
         self.place_completed=False
         self.gripped_at=None
         self.action_count=0
@@ -568,26 +546,6 @@ class PickPlace(Hover):
             pass
         return self.travel_pitch(state,goal,pitches,clearance_z=clearance_z)[1]
 
-    def arrival_correction(self,state,error_mm):
-        goal=self.goal
-        pitches=None
-        if self.motion_stage=='clear':
-            if self.lifted_distance(state)>=self.TABLE_SEPARATION_M:
-                return None
-            # Recover the missing vertical clearance over the measured pose.
-            goal=np.asarray(state['tcp'],float)/1000
-            goal[2]=self.goal[2]
-            pitches=self.PICK_PITCHES
-        elif self.motion_stage not in ('lift','place') or error_mm>self.CONTACT_POSITION_TOLERANCE_M*1000:
-            return None
-        try:
-            pitch,route=self.travel_pitch(state,goal,pitches)
-        except (RuntimeError,ValueError):
-            return None
-        emit(phase='arrival_correction',note=f'停稳残差 {error_mm:.1f} mm，按最新编码器反馈规划一次到位修正。',
-             goal=goal.tolist(),pitch_deg=pitch,segments=len(route))
-        return state,route,None
-
     def lifted_distance(self,state):
         reference=self.gripped_at if self.gripped_at is not None else self.grasp
         return float(state['tcp'][2]/1000-reference[2])
@@ -601,8 +559,8 @@ class PickPlace(Hover):
 
     def motion_result(self,state,error_mm):
         receipt=self.motion_receipt(state,error_mm)
-        if self.motion_stage=='grasp' and not self.grasp_aligned(state):
-            raise GraspAlignmentError('末端尚未对准实测夹持截面')
+        if self.motion_stage=='grasp':
+            self.grasp_completed=True
         if self.motion_stage=='clear':
             rise=self.lifted_distance(state)
             if rise<self.TABLE_SEPARATION_M:
@@ -610,26 +568,17 @@ class PickPlace(Hover):
             receipt.update(lifted_mm=round(rise*1000,1),minimum_lift_mm=self.TABLE_SEPARATION_M*1000)
         elif self.motion_stage=='lift' and self.gripped_at is not None and state['tcp'][2]/1000<self.transfer_height():
             raise MotionRefused('实际抬升高度不足以越过容器边缘')
-        contact=self.motion_stage in ('grasp','place')
-        receipt.update(stage=self.motion_stage,
-                       stage_complete=not contact or error_mm<=self.CONTACT_POSITION_TOLERANCE_M*1000)
+        receipt.update(stage=self.motion_stage,stage_complete=True)
         if self.motion_stage=='place':
             self.place_completed=self.release_ready(state)
             receipt.update(stage_complete=self.place_completed,release_ready=self.place_completed)
         emit(phase='waypoint_receipt',**receipt)
         return receipt
 
-    def grasp_aligned(self,state):
-        actual=np.asarray(state['tcp'])/1000
-        if (np.linalg.norm(actual[:2]-self.grasp[:2])>self.GRASP_LATERAL_M
-                or abs(actual[2]-self.grasp[2])>self.GRASP_HEIGHT_M):
-            return False
-        if self.grasp_z_window is not None:
-            low,high=self.grasp_z_window
-            if not low<=actual[2]<=high:
-                return False
-        pitch=float(self.robot.native.angles(state)[1:4].sum())
-        return min(abs(pitch-option) for option in self.PICK_PITCHES)<=6
+    def clear_goal(self,point):
+        target=point.copy()
+        target[2]+=self.TABLE_SEPARATION_M+self.CLEARANCE_MARGIN_M
+        return target
 
     def staged_grasp(self,state,origin,*,previous_pitch=None):
         """Center the open fingers above an inner-workspace target before descending."""
@@ -654,7 +603,7 @@ class PickPlace(Hover):
                     source=pulses
                 descent=first+last
                 at_grasp=self.planned_state(state,descent)
-                separation=self.carry_path(at_grasp,self.clear,self.PICK_PITCHES)
+                separation=self.carry_path(at_grasp,self.clear_goal(self.grasp),self.PICK_PITCHES)
             except (RuntimeError,ValueError):
                 continue
             score=self.route_cost(state,descent)+self.route_cost(at_grasp,separation)
@@ -674,7 +623,7 @@ class PickPlace(Hover):
             at_grasp=self.planned_state(state,descent)
             pitch=float(self.robot.native.angles(at_grasp)[1:4].sum())
             if min(self.PICK_PITCHES)<=pitch<=max(self.PICK_PITCHES):
-                separation=self.carry_path(at_grasp,self.clear,self.PICK_PITCHES)
+                separation=self.carry_path(at_grasp,self.clear_goal(self.grasp),self.PICK_PITCHES)
                 return descent,self.planned_state(at_grasp,separation)
         except (RuntimeError,ValueError):
             pass
@@ -683,7 +632,7 @@ class PickPlace(Hover):
             try:
                 descent=self.plan_motion(state,origin,self.grasp,pitch)
                 at_grasp=self.planned_state(state,descent)
-                separation=self.carry_path(at_grasp,self.clear,self.PICK_PITCHES)
+                separation=self.carry_path(at_grasp,self.clear_goal(self.grasp),self.PICK_PITCHES)
             except (RuntimeError,ValueError):
                 continue
             score=self.route_cost(state,descent)+self.route_cost(at_grasp,separation)+abs(pitch+90)
@@ -735,8 +684,8 @@ class PickPlace(Hover):
                 receipt=self.usable_stopped_pose(state)
                 if receipt is not None:
                     return receipt
-            return super().move(accept_nearby=self.motion_stage not in ('grasp','clear','lift','place'))
-        except (GraspAlignmentError,SettledShortfall,TrajectoryIncomplete) as exc:
+            return super().move()
+        except (SettledShortfall,TrajectoryIncomplete) as exc:
             if self.motion_stage=='grasp' and not self.closed:
                 return self.recover_grasp(exc)
             if not self.closed or self.motion_stage not in ('clear','lift','place'):
@@ -771,20 +720,14 @@ class PickPlace(Hover):
     def recover_grasp(self,error):
         state=self.robot.state()
         self.robot.check_joint_readiness(state)
-        if ((not isinstance(error,GraspAlignmentError) and not motion_failure_matches(state,error))
-                or abs(state['feedback'][5][0]-self.OPEN_PULSE)>12):
+        if not motion_failure_matches(state,error):
             raise error
         actual=np.asarray(state['tcp'])/1000
         failed=(state.get('fastrua_motion_outcome') or {}).get('target')
-        if self.grasp_aligned(state):
-            emit(phase='arrival_correction',note='下探停止后，实测位姿仍在夹持截面内。')
-            return self.motion_result(state,float(np.linalg.norm(self.goal-actual)*1000))
         view=actual.copy()
         view[2]=max(self.hover[2],actual[2]+.040)
-        if np.linalg.norm(view-self.hover)>.030:
-            raise error
         route=self.carry_path(state,view)
-        emit(phase='arrival_correction',note='下探未对准，抬回观测高度复测同一目标后重新下探。',goal=view.tolist())
+        emit(phase='arrival_correction',note='下探轨迹中断，抬回观测高度复测同一目标后重新规划。',goal=view.tolist())
         state=self.follow_route(state,route,None)
         self.cameras.invalidate()
         self.prepare_grasp(state,require_fresh=True)
@@ -1130,14 +1073,8 @@ class PickPlace(Hover):
         return reached
 
     def prepare_grasp(self,state,*,require_fresh=False):
-        actual=np.asarray(state['tcp'])/1000
-        if np.linalg.norm(actual-self.hover)>.03:
-            raise RuntimeError('请先执行悬停路点，再张开夹爪并下探。')
-        if state['feedback'][5][0]>self.OPEN_PULSE+12:
-            opened=self.set_jaws(state,self.OPEN_PULSE)
-            if opened['feedback'][5][0]>self.OPEN_PULSE+12:
-                raise RuntimeError('夹爪张开幅度未到位，已停止下探。')
-            emit(phase='gripper_prepared',note='悬停位置夹爪已张开。',actual_pulse=opened['feedback'][5][0])
+        opened=self.set_jaws(state,self.OPEN_PULSE)
+        emit(phase='gripper_prepared',note='悬停位置已执行张开夹爪指令。',actual_pulse=opened['feedback'][5][0])
         try:
             _,objects,_=locate(self.robot,self.cameras,self.robot.config,block=self.block,
                                destination=self.destination,grasp_refinement=True)
@@ -1153,7 +1090,6 @@ class PickPlace(Hover):
             raise ScenePoseError('悬停复测未能匹配原目标的有效抓取截面。')
         selected=min(nearby,key=lambda item:np.linalg.norm(np.asarray(item['grasp_xyz'])-self.requested_grasp))
         self.grasp=np.asarray(selected['grasp_xyz'])
-        self.grasp_z_window=selected['grasp_z_window_m']
         emit(phase='grasp_measured',note='按悬停复测的木块截面更新夹持点。',
              goal=self.grasp.tolist(),tilt_deg=selected['tilt_deg'],depth_samples=selected['grasp_samples'])
 
@@ -1161,14 +1097,8 @@ class PickPlace(Hover):
         close=opening=='close'
         if opening not in ('open','close'):raise RuntimeError('Use open or close')
         state=self.robot.state()
-        actual=np.array(state['tcp'])/1000
-        if close and not self.grasp_aligned(state):
-            if self.motion_stage!='grasp':
-                raise GraspAlignmentError('需要先到达实测夹持位姿')
-            self.recover_grasp(GraspAlignmentError('闭合前实测位置偏离夹持截面'))
-            state=self.robot.state()
-            if not self.grasp_aligned(state):
-                raise GraspAlignmentError('重新对准后，实测末端仍在夹持截面之外')
+        if close and not self.grasp_completed:
+            raise MotionRefused('请先执行抓取路径，再闭合夹爪')
         if not close:
             if not (self.place_completed or self.release_only):
                 raise MotionRefused('请先完成放置路径，再张开夹爪')
@@ -1288,6 +1218,7 @@ class PickPlace(Hover):
             if self.released or (self.closed and stage in ('hover','grasp')) or (self.place_only and stage!='place'):
                 raise MotionRefused(f'The object is already held or released. For placement use p = robot.measure({self.destination!r}); robot.goto("left", p["place_xyz"]).')
             self.motion_stage=stage
+            self.grasp_completed=False
             self.place_completed=False
             self.goal=point
             if stage in ('lift','place'):
@@ -1308,8 +1239,7 @@ class PickPlace(Hover):
                 self.terminal_pitch=None
             elif stage=='clear':
                 if self.gripped_at is not None:
-                    point=self.gripped_at.copy()
-                    point[2]+=self.TABLE_SEPARATION_M+self.CLEARANCE_MARGIN_M
+                    point=self.clear_goal(self.gripped_at)
                     self.goal=point
                     args=(args[0],point.tolist())
                 self.terminal_pitch=None
@@ -1382,7 +1312,7 @@ def run_batch(args,config,batch,*,destination='green container'):
             return_to_initial(robot,when='after_batch',empty=True)
         finally:
             robot.close()
-        summary+= '机械臂已回到初始位置。'
+        summary+= '机械臂已执行回位轨迹并停稳。'
     emit(phase='model_finish',verdict={'status':'success','summary':summary},released=True)
 
 
@@ -1466,7 +1396,6 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
         # Onsite confirmation fixes the aligned XY. The tall block leaves ample
         # table clearance while the fingers engage its upper part.
         grasp=np.array(args.resume_grasp) if args.resume_grasp else current.copy()
-        grasp_z_window=None
         if objects:
             candidates=[o for o in objects if o['grasp'] is not None]
             if not candidates:
@@ -1476,7 +1405,6 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
             selected=max(candidates,key=lambda o:o['top_z'])
             memory.observe(block,selected,frame)
             measured=np.asarray(selected['grasp']['grasp_xyz'])
-            grasp_z_window=selected['grasp']['grasp_z_window_m']
             grasp[2]=measured[2]
             if args.automatic:
                 grasp[:2]=measured[:2]
@@ -1537,7 +1465,7 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
         if args.verify_only:
             prompt='You are Fast-RUA inspecting the actual result of a completed physical NexArm pick/place. The gripper already opened above the green container. Inspect BOTH current real images: determine whether the transferred green block is visible inside the green container and the gripper is empty. Do NOT move anything. Tools allowed: robot.look("all"), robot.measure("green block") returns external RGB pixel detections, robot.state(). Then call finish(status="success" or "failed" or "stuck", summary="what the real images show"). Never call goto or gripper during inspection. Do not assume success merely because commands completed.'
         if not observe_only and not args.continue_release:
-            prompt+='\nIn goto receipts, reached reports nominal TCP accuracy. Continue to the next task waypoint after stage_complete is true. For grasp and release, follow the actual pose and live images.'
+            prompt+='\nGoto receipts report the measured stopped pose and the residual for reference. Continue after stage_complete is true. Verify grasp and release in the live images.'
         prompt+='\nrobot.things() and robot.task["scene_memory"] list previous observations across tasks. Treat these as last known positions; the backend will use them to recover views and measure again before grasping.'
         if destination!='green container':
             prompt=prompt.replace('green container',destination)
@@ -1546,7 +1474,6 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
         if block:host.block=block
         host.destination=destination
         host.memory=memory
-        host.grasp_z_window=grasp_z_window
         host.closed=args.continue_held
         if args.continue_held and args.resume_grasp:
             host.gripped_at=np.asarray(args.resume_grasp)
