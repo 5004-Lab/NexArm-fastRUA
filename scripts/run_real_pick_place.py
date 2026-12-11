@@ -16,8 +16,7 @@ from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
                             matching_masks,outside_container,segment_target,PICK_LABELS)
 from nexarm_fastrua.real_trace import DIRECTORY, picture as trace_picture
 from nexarm_fastrua.console import (GRIPPER_OPEN_PULSE,GRIPPER_CLOSE_PULSE,MotionRefused,
-                                   SettledShortfall,TrajectoryIncomplete)
-from nexarm_fastrua.bridge_motion import PRECISION_TICKS, TRANSIT_TICKS
+                                   SettledShortfall,TrajectoryIncomplete,motion_failure_matches)
 from nexarm_fastrua.grasp_geometry import container_opening
 from nexarm_fastrua.scene_memory import SceneMemory, match_receptacle
 
@@ -226,12 +225,9 @@ def return_to_initial(robot,*,when,empty=False):
     if at_initial_pose(state):
         return state
 
-    def tolerance_for(sample,goal):
+    def validate_segment(sample,goal):
         origin=np.asarray(sample['feedback'])[:,0]
         host.check_joint_segment(origin,goal)
-        if not empty:
-            return PRECISION_TICKS
-        return host.segment_tolerance(np.asarray(list(host.segment_tcp(origin,goal))))
 
     def progress(index,total,phase):
         emit(phase='park_started',note=f'回位 {index}/{total} · {phase}',when=when)
@@ -243,11 +239,11 @@ def return_to_initial(robot,*,when,empty=False):
     emit(phase='park_started',note='按控制台预设姿态规划回位路径。',when=when)
     for attempt in range(2):
         try:
-            state=robot.park(progress=progress,tolerance_for=tolerance_for,accept_pose=accept_pose)
+            state=robot.park(progress=progress,validate_segment=validate_segment,accept_pose=accept_pose)
         except (SettledShortfall,TrajectoryIncomplete) as exc:
             state=robot.state()
             robot.check_joint_readiness(state)
-            if state.get('result')!=str(exc):
+            if not motion_failure_matches(state,exc):
                 raise
         if at_initial_pose(state):
             return state
@@ -376,7 +372,7 @@ def locate_for_pick(robot,cameras,config,block,*,automatic,destination='green co
             # receipt as a shortfall and measure at the current stopped pose.
             state=robot.state()
             robot.check_joint_readiness(state)
-            if state.get('result')!=str(exc):
+            if not motion_failure_matches(state,exc):
                 raise
             emit(phase='perception',note='观测关节已停稳，先从实测位置重新取景。',
                  actual_xyz=(np.asarray(state['tcp'])/1000).tolist())
@@ -402,7 +398,7 @@ def locate_for_pick(robot,cameras,config,block,*,automatic,destination='green co
                 except SettledShortfall as exc:
                     actual=robot.state()
                     robot.check_joint_readiness(actual)
-                    if actual.get('result')!=str(exc):
+                    if not motion_failure_matches(actual,exc):
                         raise
                 cameras.invalidate()
                 try:
@@ -450,7 +446,6 @@ class PickPlace(Hover):
     GRASP_LATERAL_M=.007
     GRASP_HEIGHT_M=.008
     NEAR_BASE_M=.185
-    RELEASE_INSET_M=.025
     OPEN_PULSE=GRIPPER_OPEN_PULSE
     CLOSE_PULSE=GRIPPER_CLOSE_PULSE
 
@@ -469,6 +464,7 @@ class PickPlace(Hover):
         self.clear[2]+=self.TABLE_SEPARATION_M+self.CLEARANCE_MARGIN_M
         self.hover=grasp.copy();self.hover[2]+=.115
         self.place=None;self.closed=False;self.released=False
+        self.place_completed=False
         self.gripped_at=None
         self.action_count=0
         self.cached_container=None
@@ -615,19 +611,6 @@ class PickPlace(Hover):
         reference=self.gripped_at if self.gripped_at is not None else self.grasp
         return float(state['tcp'][2]/1000-reference[2])
 
-    def segment_tolerance(self,points):
-        if self.motion_stage in ('grasp','clear') or super().segment_tolerance(points)==PRECISION_TICKS:
-            return PRECISION_TICKS
-        if self.closed and (self.gripped_at is None or np.min(points[:,2])<self.gripped_at[2]+self.TABLE_SEPARATION_M):
-            return PRECISION_TICKS
-        if self.motion_stage=='place':
-            if self.container_opening is None or self.gripped_at is None or np.min(points[:,2])<self.transfer_height()+.008:
-                return PRECISION_TICKS
-            outline=np.asarray(self.container_opening,np.float32)
-            if any(cv2.pointPolygonTest(outline,tuple(point[:2]),True)>=-self.TRANSIT_CLEARANCE_M for point in points):
-                return PRECISION_TICKS
-        return TRANSIT_TICKS
-
     def transfer_height(self,grasp=None):
         table=self.robot.config['table_z_m']
         rim=table if self.container_rim_z is None else max(table,self.container_rim_z)
@@ -650,7 +633,8 @@ class PickPlace(Hover):
         receipt.update(stage=self.motion_stage,
                        stage_complete=not contact or error_mm<=self.CONTACT_POSITION_TOLERANCE_M*1000)
         if self.motion_stage=='place':
-            receipt['release_ready']=self.release_ready(state)
+            self.place_completed=self.release_ready(state)
+            receipt.update(stage_complete=self.place_completed,release_ready=self.place_completed)
         emit(phase='waypoint_receipt',**receipt)
         return receipt
 
@@ -778,7 +762,7 @@ class PickPlace(Hover):
                 raise
             state=self.robot.state()
             self.robot.check_joint_readiness(state)
-            if state.get('result')!=str(exc):
+            if not motion_failure_matches(state,exc):
                 raise
             failed=state['fastrua_motion_outcome']
             receipt=self.usable_stopped_pose(state)
@@ -796,7 +780,7 @@ class PickPlace(Hover):
             except (SettledShortfall,TrajectoryIncomplete) as retry:
                 state=self.robot.state()
                 self.robot.check_joint_readiness(state)
-                if state.get('result')==str(retry):
+                if motion_failure_matches(state,retry):
                     receipt=self.usable_stopped_pose(state)
                     if receipt is not None:
                         return receipt
@@ -806,7 +790,7 @@ class PickPlace(Hover):
     def recover_grasp(self,error):
         state=self.robot.state()
         self.robot.check_joint_readiness(state)
-        if ((not isinstance(error,GraspAlignmentError) and state.get('result')!=str(error))
+        if ((not isinstance(error,GraspAlignmentError) and not motion_failure_matches(state,error))
                 or abs(state['feedback'][5][0]-self.OPEN_PULSE)>12):
             raise error
         actual=np.asarray(state['tcp'])/1000
@@ -966,7 +950,7 @@ class PickPlace(Hover):
         for fraction in (.25,.4,.5):
             options.extend(center+fraction*(outline-center))
         candidates=[np.array([*xy,z]) for xy in options
-                    if cv2.pointPolygonTest(outline,tuple(xy),True)>=self.RELEASE_INSET_M+.004
+                    if cv2.pointPolygonTest(outline,tuple(xy),False)>=0
                     for z in heights]
         fixed_routes=[]
         for target in candidates:
@@ -994,76 +978,38 @@ class PickPlace(Hover):
             return target
         raise MotionRefused('容器开口内未找到满足净空和关节行程的放置位置')
 
-    def release_ready(self,state,*,reserve_m=0.):
+    def release_ready(self,state):
+        """Check whether the checked placement route already reached the opening."""
         if self.container_opening is None or self.gripped_at is None:
             return False
         tcp=np.asarray(state['tcp'])/1000
-        inset=cv2.pointPolygonTest(np.asarray(self.container_opening,np.float32),tuple(tcp[:2]),True)
-        # The extra travel margin is for chord deviation during interpolation.
-        # At a stationary release there is no chord to account for.
-        return inset>=self.RELEASE_INSET_M and tcp[2]>=self.transfer_height()+reserve_m
+        inside=cv2.pointPolygonTest(np.asarray(self.container_opening,np.float32),tuple(tcp[:2]),False)>=0
+        return inside and tcp[2]>=self.transfer_height()
 
     def release_retreat(self,state,target):
         """Lift in place if a stop left the held object low inside the opening."""
         origin=np.asarray(state['tcp'])/1000
         outline=np.asarray(self.container_opening,np.float32)
-        inside=cv2.pointPolygonTest(outline,tuple(origin[:2]),True)
-        if (inside<self.RELEASE_INSET_M or np.linalg.norm(origin[:2]-target[:2])>.002
+        inside=cv2.pointPolygonTest(outline,tuple(origin[:2]),False)>=0
+        if (not inside or np.linalg.norm(origin[:2]-target[:2])>.002
                 or target[2]<self.transfer_height()+.008):
             raise MotionRefused('只允许在容器开口内侧竖直抬高以恢复净空')
         route=self.carry_path(state,target)
         self.check_carry_height(state,route,origin[2]-.001)
-        self.check_release_inset(state,route)
+        self.check_opening_path(state,route)
         return route
 
-    def check_release_inset(self,state,route):
+    def check_opening_path(self,state,route):
         outline=np.asarray(self.container_opening,np.float32)
         source=np.asarray(state['feedback'])[:,0]
         for _,target in route:
-            if any(cv2.pointPolygonTest(outline,tuple(point[:2]),True)<self.RELEASE_INSET_M
+            if any(cv2.pointPolygonTest(outline,tuple(point[:2]),False)<0
                    for point in self.segment_tcp(source,target)):
-                raise MotionRefused('补偿轨迹会越过容器开口内侧')
+                raise MotionRefused('抬升轨迹会越过容器边缘')
             source=target
 
-    def prepare_release(self,state):
-        self.robot.check_joint_readiness(state)
-        if self.release_ready(state,reserve_m=.004):
-            time.sleep(.18)
-            state=self.robot.state()
-            self.robot.check_joint_readiness(state)
-            if self.release_ready(state,reserve_m=.004):
-                return state
-        if not self.closed or self.gripped_at is None:
-            raise MotionRefused('没有已测量的持物位姿，无法补偿松爪位置')
-        actual=np.asarray(state['tcp'])/1000
-        if actual[2]<self.transfer_height()-.018:
-            raise MotionRefused('末端低于容器边缘净空，无法按当前姿态补偿松爪')
-        target=actual.copy()
-        target[2]=max(.20,self.transfer_height()+.028)
-        route=self.release_retreat(state,target)
-        clearance=actual[2]-.001
-        emit(phase='arrival_correction',note='松爪前检测到末端回落，在容器开口内侧竖直抬高。',
-             goal=target.tolist(),actual_xyz=actual.tolist())
-        self.action_count+=1
-        for point,pulses in route:
-            state=self.robot.state()
-            self.check_release_inset(state,[(point,pulses)])
-            try:
-                state=self.follow_route(state,[(point,pulses)],clearance)
-            except (SettledShortfall,TrajectoryIncomplete) as exc:
-                state=self.robot.state()
-                self.robot.check_joint_readiness(state)
-                if state.get('result')!=str(exc) or not self.release_ready(state,reserve_m=.004):
-                    raise
-                break
-        time.sleep(.18)
-        state=self.robot.state()
-        self.robot.check_joint_readiness(state)
-        if not self.release_ready(state,reserve_m=.004):
-            raise MotionRefused('补偿后实际夹爪仍未进入容器开口的松爪区')
-        return state
-
     def release_pose_receipt(self,state):
+        self.place_completed=True
         actual=np.asarray(state['tcp'])/1000
         error_mm=float(np.linalg.norm(self.goal-actual)*1000)
         result=self.motion_receipt(state,error_mm)
@@ -1202,15 +1148,12 @@ class PickPlace(Hover):
             if not self.grasp_aligned(state):
                 raise GraspAlignmentError('重新对准后，实测末端仍在夹持截面之外')
         if not close:
-            if self.container_opening is not None:
-                state=self.prepare_release(state)
-            elif self.place is None or np.linalg.norm(actual-self.place)>self.CONTACT_POSITION_TOLERANCE_M:
-                raise RuntimeError('Reach above the measured container before releasing')
+            if not (self.place_completed or self.release_only):
+                raise MotionRefused('请先完成放置路径，再张开夹爪')
+            self.robot.check_joint_readiness(state)
             self.release_before=self.cameras.capture('external',refresh=True).rgb.copy()
             trace_picture(self.release_before,'松爪前 · 外部相机',camera='external')
             state=self.robot.state()
-            if self.container_opening is not None and not self.release_ready(state,reserve_m=.004):
-                state=self.prepare_release(state)
         goal=self.CLOSE_PULSE if close else self.OPEN_PULSE
         self.action_count+=1
         reached=self.set_jaws(state,goal,closing=close)
@@ -1323,6 +1266,7 @@ class PickPlace(Hover):
             if self.released or (self.closed and stage in ('hover','grasp')) or (self.place_only and stage!='place'):
                 raise MotionRefused(f'The object is already held or released. For placement use p = robot.measure({self.destination!r}); robot.goto("left", p["place_xyz"]).')
             self.motion_stage=stage
+            self.place_completed=False
             self.goal=point
             if stage in ('lift','place'):
                 state=self.robot.state()
@@ -1534,7 +1478,7 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
                     'p = robot.measure("green container")\nprint(p)\n'
                     'r = robot.goto("left", p["place_xyz"])\nprint(r)\n'
                     'if r.get("release_ready"):\n    print(robot.gripper("left","open"))\n'
-                    'robot.look("all")\nThe backend verifies the current opening and clearance again before it opens. '
+                    'robot.look("all")\nThe backend checks the path to the opening. A successful placement waypoint allows the gripper to open. '
                     'goto accepts exactly two positional arguments. Never return to the grasp, clear or lift waypoint.')
         if args.continue_release:
             prompt='You are Fast-RUA finishing a real NexArm pick/place. Grasp, lift and transfer already executed. Inspect BOTH attached CURRENT camera images. Determine whether the green block held by the gripper is above the green container opening. If it is above the opening, execute exactly: print(robot.gripper("left","open")); robot.look("all"). Inspect fresh images afterward and report whether the block is in the container. Do not move the arm or close again. If the placement is visibly unsafe, finish stuck. This is a real robot, not simulation.'

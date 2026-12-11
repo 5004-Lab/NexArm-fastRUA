@@ -83,6 +83,29 @@ def test_opening_shortfall_preserves_feedback_for_visual_verification(monkeypatc
     console.close()
 
 
+@pytest.mark.parametrize("requested", [True, False])
+def test_legacy_controller_can_report_stopped_pose_without_encoder_arrival(monkeypatch, requested):
+    console, _ = fake_console()
+    target = [1853, 1897, 1965, 2184, 2043, 1892]
+    stopped = {
+        "result": "关节运动停稳未到位（J3 实测 1941 / 目标 1965）",
+        "connected": True, "power_ok": True, "hz": 10, "operator_busy": False, "moving": False,
+        "armed": False, "fastrua_motion_outcome": {
+            "status": "not_reached", "settled": True, "target": [*target[:5], 1891],
+            "residual": [2, -2, -24, 2, 0, 0],
+        },
+    }
+    monkeypatch.setattr(console, "state", lambda: stopped)
+    if requested:
+        receipt = console.wait_motion(target=target, settle_to_pose=True)
+        assert receipt["fastrua_pose_validation_pending"]
+        assert receipt["fastrua_motion_outcome"]["residual"][2] == -24
+    else:
+        with pytest.raises(SettledShortfall):
+            console.wait_motion(target=target)
+    console.close()
+
+
 def test_bad_power_blocks_even_explicit_execute():
     console, seen = fake_console(power=False, allow=True)
     with pytest.raises(MotionRefused, match="power_ok=false"):

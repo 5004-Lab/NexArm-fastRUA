@@ -56,6 +56,25 @@ class TrajectoryIncomplete(MotionRefused):
 class SettledShortfall(MotionRefused):
     """A checked joint move stopped short with valid encoder feedback."""
 
+    def __init__(self, message, *, controller_result=None):
+        super().__init__(message)
+        self.controller_result = message if controller_result is None else controller_result
+
+
+def motion_failure_matches(state, error):
+    return state.get("result") == getattr(error, "controller_result", str(error))
+
+
+def matching_motion_target(outcome, target, *, jaw_only=False):
+    reported = outcome.get("target") or []
+    if target is None or len(reported) != 6:
+        return False
+    if jaw_only:
+        return outcome.get("active_axes") == [6] and reported[5] == target[5]
+    # Joint moves leave J6 alone. Its feedback can change between reading the
+    # pose and submitting the first five joint commands.
+    return reported[:5] == list(target[:5])
+
 
 def vector(value, length=3):
     if isinstance(value, (str, bytes)):
@@ -269,6 +288,9 @@ class Console:
                             or reason in ("关节运动超时（停稳未到位）","J6 单轴运动超时（停稳未到位）"))
                             and outcome.get("status")=="not_reached"
                             and outcome.get("settled") and s.get("connected") and s.get("power_ok") and not moving):
+                        if settle_to_pose and matching_motion_target(outcome, target, jaw_only=jaw_only):
+                            self.check_joint_readiness(s)
+                            return dict(s, fastrua_pose_validation_pending=True)
                         raise SettledShortfall(reason)
                     raise MotionRefused(reason)
                 if not s.get("connected") or not s.get("power_ok"):
@@ -279,14 +301,9 @@ class Console:
                     if not str(s.get("result", "")).startswith(_STOPPED_RESULTS):
                         raise MotionRefused(f"Controller result: {s['result']}")
                     outcome = s.get("fastrua_motion_outcome") or {}
-                    reported = outcome.get("target") or []
-                    same_command = target is not None and (
-                        (outcome.get("active_axes") == [6] and len(reported) == 6 and reported[5] == target[5])
-                        if jaw_only else reported == list(target)
-                    )
                     if (settle_to_pose and outcome.get("status") == "settled_pose" and outcome.get("settled")
-                            and same_command):
-                        return s
+                            and matching_motion_target(outcome, target, jaw_only=jaw_only)):
+                        return dict(s, fastrua_pose_validation_pending=True)
                     if (s.get("fastrua_bridge_completion") == "encoder_arrival"
                             and not outcome.get("arrived")):
                         raise MotionRefused("控制器未确认关节到位")
@@ -371,7 +388,7 @@ class Console:
         except ValueError as exc:
             raise MotionRefused(f"复位前无法规划路径：{exc}") from exc
 
-    def park(self, plan=None, *, progress=None, tolerance_for=None, accept_pose=None):
+    def park(self, plan=None, *, progress=None, tolerance_for=None, accept_pose=None, validate_segment=None):
         state = self.state()
         if plan is None:
             plan = self.park_plan(state)
@@ -385,8 +402,10 @@ class Console:
             if np.array_equal(target, positions):
                 continue
             angles = self.check_joint_command(state, target)
+            if validate_segment is not None:
+                validate_segment(state, target)
             tolerance = tolerance_for(state, target) if tolerance_for is not None else 5
-            settle_to_pose = accept_pose is not None and state.get("fastrua_pose_settling", False)
+            settle_to_pose = accept_pose is not None
             self._claim_control()
             if progress is not None:
                 progress(index, len(plan["phases"]), phase["name"])
@@ -395,7 +414,7 @@ class Console:
             state = self.wait_motion(timeout=joint_motion_timeout(np.max(np.abs(target - positions))),
                                      target=target, settle_to_pose=settle_to_pose)
             if settle_to_pose and not accept_pose(state, target):
-                raise SettledShortfall(state["result"])
+                raise SettledShortfall("实际停稳姿态尚未满足回位阶段要求", controller_result=state["result"])
         actual = np.asarray(state["feedback"])[:, 0]
         final_error = int(np.max(np.abs(goal[:5] - actual[:5])))
         return dict(state, park_residual_ticks=final_error, park_tolerance_ticks=tolerance)
@@ -409,20 +428,22 @@ class Console:
         angles = self.check_joint_command(state, target)
         self._claim_control()
         contact = JawContact(initial, goal, self.vendor_model.position_for_angle) if closing else None
-        settle_to_pose=accept_settled and not closing and state.get("fastrua_pose_settling",False)
+        settle_to_pose=accept_settled and not closing
         payload={"device":6,"angle":angles[5],"speed":GRIPPER_SPEED}
         if settle_to_pose:
             payload["completion_mode"]="settled_pose"
         self.post("jog",payload)
         try:
-            return self.wait_motion(timeout=joint_motion_timeout(abs(goal-initial), GRIPPER_SPEED),
-                                    target=target,contact=contact,settle_to_pose=settle_to_pose,jaw_only=True)
+            stopped=self.wait_motion(timeout=joint_motion_timeout(abs(goal-initial), GRIPPER_SPEED),
+                                     target=target,contact=contact,settle_to_pose=settle_to_pose,jaw_only=True)
+            if stopped.get("fastrua_pose_validation_pending"):
+                return dict(stopped,jaw_open_attempt_settled=True)
+            return stopped
         except SettledShortfall as exc:
             stopped=self.state()
             outcome=stopped.get("fastrua_motion_outcome") or {}
-            reported=outcome.get("target") or []
-            if (not accept_settled or closing or stopped.get("result")!=str(exc)
-                    or outcome.get("active_axes")!=[6] or len(reported)!=6 or reported[5]!=goal):
+            if (not accept_settled or closing or not motion_failure_matches(stopped, exc)
+                    or not matching_motion_target(outcome, target, jaw_only=True)):
                 raise
             self.check_joint_readiness(stopped)
             return dict(stopped,jaw_open_attempt_settled=True)

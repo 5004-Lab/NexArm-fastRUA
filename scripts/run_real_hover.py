@@ -17,8 +17,8 @@ import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from nexarm_fastrua import enable_upstream
 from nexarm_fastrua.cli import load_config
-from nexarm_fastrua.bridge_motion import PRECISION_TICKS, TRANSIT_TICKS
-from nexarm_fastrua.console import Console, MotionRefused, SettledShortfall, TrajectoryIncomplete, joint_motion_timeout
+from nexarm_fastrua.console import (Console, MotionRefused, SettledShortfall, TrajectoryIncomplete,
+                                   joint_motion_timeout, motion_failure_matches)
 from nexarm_fastrua.cameras import Cameras
 from nexarm_fastrua.grasp_geometry import block_grasp, container_opening
 from nexarm_fastrua.native_kinematics import inverse,forward
@@ -201,7 +201,6 @@ def locate(console,cameras,config,*,block='green block',destination='green conta
 
 
 class Hover:
-    TRANSIT_CLEARANCE_M=.055
 
     def __init__(self,console,cameras,goal,objects,conversation,execute):
         self.robot,self.cameras,self.goal=console,cameras,goal
@@ -278,10 +277,6 @@ class Hover:
             angles=(pulses*native.slope+native.intercept)/10
             yield forward(angles,native.parameters)[:3,3]
 
-    def segment_tolerance(self,points):
-        floor=self.robot.config['table_z_m']+self.TRANSIT_CLEARANCE_M
-        return TRANSIT_TICKS if np.min(points[:,2])>=floor else PRECISION_TICKS
-
     def plan_motion(self,state,origin,goal,terminal_pitch):
         robot=self.robot
         start=np.array(state['feedback'])[:,0]
@@ -352,16 +347,13 @@ class Hover:
         command=command.copy()
         command[5]=current[5]
         angles=robot.check_joint_command(state,command)
-        settle_to_pose=state.get('fastrua_pose_settling',False)
-        tolerance=None if settle_to_pose else self.segment_tolerance(np.asarray(list(self.segment_tcp(current,command))))
-        completion={'completion_mode':'settled_pose'} if settle_to_pose else {'completion_tolerance_ticks':tolerance}
         if not robot.owned or not state['armed']:
             self.ensure_control(state)
-        robot.post("move-joints",{"angles":[*angles[:5],None],**completion})
+        robot.post("move-joints",{"angles":[*angles[:5],None],"completion_mode":"settled_pose"})
         emit(phase='motion_command',stage=getattr(self,'motion_stage',None) or 'observation',
-             tolerance_ticks=tolerance,target_pulses=command.tolist())
+             completion_mode='settled_pose',target_pulses=command.tolist())
         timeout=joint_motion_timeout(np.max(np.abs(command-current)))
-        return robot.wait_motion(timeout=timeout,target=command,settle_to_pose=settle_to_pose)
+        return robot.wait_motion(timeout=timeout,target=command,settle_to_pose=True)
 
     def move(self, *, accept_nearby=True):
         r=self.robot
@@ -452,16 +444,16 @@ class Hover:
                 self.check_joint_segment(current,command,*reference,clearance_z=clearance_z)
                 try:
                     state=self.execute_segment(state,command)
-                    outcome=state.get('fastrua_motion_outcome') or {}
-                    if outcome.get('status')=='settled_pose' and not self.settled_waypoint(state,command,segment_point,clearance_z):
-                        raise SettledShortfall(state['result'])
                 except SettledShortfall as exc:
                     state=r.state()
                     r.check_joint_readiness(state)
-                    if state.get('result')!=str(exc) or not self.settled_waypoint(state,command,segment_point,clearance_z):
+                    if not motion_failure_matches(state,exc):
                         raise
-                    emit(phase='arrival_correction',note='关节停稳后，实测 TCP 和姿态满足此路点。按实测位置重检后续路径。',
-                         residual_counts=(state.get('fastrua_motion_outcome') or {}).get('residual'))
+                    state=dict(state,fastrua_pose_validation_pending=True)
+                if state.get('fastrua_pose_validation_pending') and not self.settled_waypoint(state,command,segment_point,clearance_z):
+                    error_mm=np.linalg.norm(np.asarray(state['tcp'])-segment_point*1000)
+                    raise SettledShortfall(f'关节已停稳，实测位姿尚未满足路点要求（末端残差 {error_mm:.1f} mm）',
+                                           controller_result=state['result'])
                 actual=np.array(state['tcp'])/1000
                 outcome=state.get('fastrua_motion_outcome') or {}
                 emit(phase='physical_waypoint',leg=leg,goal_xyz=segment_point.tolist(),actual_xyz=actual.tolist(),
