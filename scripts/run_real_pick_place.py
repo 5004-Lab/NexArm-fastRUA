@@ -866,7 +866,15 @@ class PickPlace(Hover):
     def _dispatch(self,name,args,kwargs):
         if name=='task':
             if self.observe_only:return {'instruction':self.instruction,'stage':'observation','motion_available':False}
-            if self.place_only:return {'instruction':'The green block is held high. Measure the green container, move above its opening, inspect the real view, and release.','stage':'place','holding_sensor':False}
+            if self.closed:
+                instruction=f'The {self.block} is already held. Do not pick again. '
+                if self.place_only:
+                    instruction+='Measure the green container, move to its returned place_xyz, inspect, then release.'
+                else:
+                    instruction+='Use clear_xyz then lift_xyz, observe, and transfer to the measured container.'
+                return {'instruction':instruction,'block':self.block,'stage':'place' if self.place_only else 'carry',
+                        'clear_xyz':self.clear.tolist(),'lift_xyz':self.lift.tolist(),
+                        'place_xyz':self.place.tolist() if self.place is not None else None,'holding_sensor':False}
             return {'instruction':self.instruction,'block':self.block,'hover_xyz':self.hover.tolist(),'grasp_xyz':self.requested_grasp.tolist(),'clear_xyz':self.clear.tolist(),'lift_xyz':self.lift.tolist(),'position_uncertainty_mm':15,'holding_sensor':False}
         if name=='measure':
             target=str(args[0]).strip().casefold()
@@ -883,6 +891,8 @@ class PickPlace(Hover):
                 return {'camera':'external','coordinate_frame':'pixels','gripper_open':self.robot.state()['feedback'][5][0]<1250,'objects':[{'box':list(map(int,m.box)),'score':float(m.score),'in_container_projection':float((m.mask&region).sum()/max(1,m.mask.sum())) if region is not None else None} for m in masks]}
             raise RuntimeError('Available SAM3 targets: '+', '.join((*PICK_LABELS,'green container')))
         if name=='gripper':
+            if self.released or (self.closed and args[1]=='close'):
+                raise MotionRefused('当前抓放阶段不允许重复夹取或松爪')
             self.action_count+=1
             return self.grip(args[1])
         if name=='goto':
@@ -890,6 +900,8 @@ class PickPlace(Hover):
             waypoints={'hover':self.hover,'grasp':self.requested_grasp,'clear':self.clear,'lift':self.lift,'place':self.place}
             stage=next((key for key,value in waypoints.items() if value is not None and np.linalg.norm(point-value)<.002),None)
             if stage is None:raise RuntimeError('Use one of the measured task waypoints')
+            if self.released or (self.closed and stage in ('hover','grasp')) or (self.place_only and stage!='place'):
+                raise MotionRefused('The object is already held or released. For placement use p = robot.measure("green container"); robot.goto("left", p["place_xyz"]).')
             self.motion_stage=stage
             self.goal=point
             if stage in ('lift','place'):
@@ -1030,6 +1042,8 @@ def run_pick(args,config,block,*,auto_home=True):
         container=frame.metadata.get('scene_container')
         lift=grasp.copy()
         lift[2]=max(.22,grasp[2]+.12,container['top_z']+.14 if container else .22)
+        resume_placement=args.continue_place or (args.continue_held and args.resume_grasp is not None
+                                                and current[2]>=lift[2]-.015)
         prompt='You are Fast-RUA operating a real NexArm. The onsite operator aligned the gripper above an upright green foam block and authorized the full pick/place. Robot tools: robot.task is a dict with grasp_xyz and lift_xyz; robot.state(); robot.goto("left",xyz); robot.gripper("left","close" or "open"); robot.look("all"); robot.measure("green container") returns a dict with place_xyz. Preserve orientation: NEVER pass pitch/yaw/roll/grip/by. First Python cell: move to grasp_xyz, close, move to lift_xyz, look all. Inspect fresh images to see if the block lifted. Then measure green container, move to its place_xyz, open, and look all. No force sensor exists. Stop and report a failure if the block was not lifted. Report actual visual evidence, not assumed success.'
         prompt+='\nUse this exact first-cell API pattern, with only two positional arguments to goto:\nt=robot.task\nprint(robot.goto("left",t["grasp_xyz"]))\nprint(robot.gripper("left","close"))\nprint(robot.goto("left",t["lift_xyz"]))\nrobot.look("all")\n'
         prompt+='\nBefore lift_xyz, go to clear_xyz to lift straight clear of the table. The backend then gradually changes native wrist pitch for a reachable lift; do not provide your own pitch/yaw/roll.\n'
@@ -1039,8 +1053,12 @@ def run_pick(args,config,block,*,auto_home=True):
                     'print(robot.goto("left",t["lift_xyz"])); robot.look("all"). Once the held object is visible, '
                     'measure the green container, move to the returned place_xyz, and visually inspect before opening. '
                     'After release use fresh images to finish.')
-        if args.continue_place:
-            prompt='You are Fast-RUA continuing a physical NexArm placement. The green block has ALREADY BEEN GRASPED AND LIFTED. Inspect the attached real camera images. Available tools: robot.measure("green container") returns a dict with place_xyz, robot.goto("left",xyz), robot.gripper("left","open"), robot.look("all"). Do NOT call lift, clear, grasp, home or close. First Python cell exactly: p=robot.measure("green container"); print(p); print(robot.goto("left",p["place_xyz"])); robot.look("all"). Inspect fresh real images to ensure the block is above the container opening. Then in the next Python cell open the gripper and look all. Finally inspect that the block is in the container. No pitch/yaw/roll/grip arguments to goto. Do not release until the view above the opening has been inspected.'
+        if resume_placement:
+            prompt=(f'You are Fast-RUA continuing a real NexArm placement. The {block} is already grasped and lifted. '
+                    'Move only to the measured container waypoint. Call this first Python cell:\n'
+                    'p = robot.measure("green container")\nprint(p)\nprint(robot.goto("left", p["place_xyz"]))\n'
+                    'robot.look("all")\nThen verify the view above the opening, open the gripper and look again. '
+                    'goto accepts exactly two positional arguments. Never return to the grasp, clear or lift waypoint.')
         if args.continue_release:
             prompt='You are Fast-RUA finishing a real NexArm pick/place. Grasp, lift and transfer already executed. Inspect BOTH attached CURRENT camera images. Determine whether the green block held by the gripper is above the green container opening. If it is above the opening, execute exactly: print(robot.gripper("left","open")); robot.look("all"). Inspect fresh images afterward and report whether the block is in the container. Do not move the arm or close again. If the placement is visibly unsafe, finish stuck. This is a real robot, not simulation.'
         if args.automatic and not args.continue_held:
@@ -1084,7 +1102,7 @@ def run_pick(args,config,block,*,auto_home=True):
             host.gripped_at=np.asarray(args.resume_grasp)
         host.refine_at_hover=bool(args.automatic and objects)
         host.observe_only=args.verify_only or observe_only
-        host.place_only=args.continue_place
+        host.place_only=resume_placement
         host.resume_place_goal=args.place_goal
         if args.continue_release:host.place=current.copy();host.release_only=True
         host.cached_container=args.container_center
@@ -1150,7 +1168,8 @@ def run_pick(args,config,block,*,auto_home=True):
                                 return finish(verified)
                     if cell.error:
                         if host.action_count>before_actions:raise RuntimeError(cell.error)
-                        conversation.user('This cell did not perform any physical action. Correct the failed read or call signature using the error. Start with t = robot.task if the task coordinates are missing. goto signature is robot.goto("left",xyz), no pitch/yaw/roll or third positional argument. Do not repeat a physical grasp or release that already completed; inspect images to decide the next step.')
+                        next_call=' The object is already lifted. Use p = robot.measure("green container"); robot.goto("left", p["place_xyz"]); robot.look("all").' if host.place_only and not host.released else ''
+                        conversation.user('This cell did not perform any physical action. Correct the failed read or call signature using the error. Start with t = robot.task if the task coordinates are missing. goto signature is robot.goto("left",xyz), no pitch/yaw/roll or third positional argument. Do not repeat a physical grasp or release that already completed; inspect images to decide the next step.'+next_call)
                 if host.attached:conversation.user('Fresh physical execution images. Check the actual outcome.',host.attached[:]);host.attached.clear()
                 if not calls:
                     return finish({'status':'stuck','summary':'模型未提交任务完成回执。'})
