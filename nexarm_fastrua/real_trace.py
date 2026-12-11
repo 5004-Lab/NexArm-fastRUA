@@ -45,3 +45,4 @@ def picture(rgb,label,*,masks=None,camera='head'):
     name=f'{SEQUENCE:04d}-{camera}-'+('sam3' if masks is not None else 'agent')+'.jpg'
     cv2.imwrite(str(folder/name),out[:,:,::-1],[cv2.IMWRITE_JPEG_QUALITY,90])
     emit(phase='sam3' if masks is not None else 'observation',camera=camera,label=label,path='pictures/'+name,detections=detections)
+    return 'pictures/'+name

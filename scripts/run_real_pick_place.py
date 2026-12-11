@@ -172,6 +172,30 @@ def recent_pick_view(block):
     return None
 
 
+def recent_container_geometry():
+    if DIRECTORY is None:
+        return
+    for path in sorted(DIRECTORY.parent.glob('*/events.jsonl'),reverse=True)[:12]:
+        try:
+            entries=[json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
+        except (OSError,ValueError):
+            continue
+        reference=None
+        geometry=[]
+        for event in entries:
+            if event.get('phase')=='observation' and event.get('camera')=='external':
+                reference=event.get('path')
+            if event.get('opening_xy') and event.get('rim_z') is not None and reference:
+                opening=np.asarray(event['opening_xy'],dtype=float)
+                if opening.shape!=(4,2) or not np.isfinite(opening).all():
+                    continue
+                image=path.parent/(event.get('external_reference') or reference)
+                if image.is_file():
+                    geometry.append((image,{'center':opening.mean(axis=0).tolist(),'top_z':event['rim_z'],
+                                            'opening_xy':opening.tolist()}))
+        yield from reversed(geometry)
+
+
 def locate_for_pick(robot,cameras,config,block,*,automatic):
     try:
         return locate(robot,cameras,config,block=block)
@@ -625,26 +649,48 @@ class PickPlace(Hover):
                 raise ScenePoseError('尚未测到容器开口，无法在夹取前预检放置路径')
             self.remember_container(measurement[0])
             self.container_reference_rgb=self.cameras.capture('external',refresh=True).rgb.copy()
+            reference=trace_picture(self.container_reference_rgb,'容器开口测量参考',camera='external')
+            emit(phase='container_geometry',opening_xy=self.container_opening,rim_z=self.container_rim_z,
+                 external_reference=reference)
         route,clearance_z,pitch=self.approach_plan(state,np.asarray(state['tcp'])/1000)
         self.hover_preview=(np.asarray(state['feedback'])[:,0],route,clearance_z,pitch)
         emit(phase='path_checked',note='已预检悬停、下探、离桌、抬升和容器上方放置。',
              goal=self.hover.tolist(),grasp_xyz=self.grasp.tolist(),pitch_deg=pitch,segments=len(route))
 
     def cached_container_pose(self):
-        if self.cached_container is None or (self.container_reference is None and self.container_reference_rgb is None):raise RuntimeError('Container depth unavailable and no measured scene memory was supplied')
         from PIL import Image
-        reference=self.container_reference_rgb if self.container_reference_rgb is not None else np.array(Image.open(self.container_reference).convert('RGB'))
         current=self.cameras.capture('external',refresh=True).rgb
+        matched_opening=None
         with Sam3Client(self.robot.config['sam3_url'],timeout_s=30) as sam:
-            before=sam.segment(reference,text='green container',min_score=.6)
             after=sam.segment(current,text='green container',min_score=.6)
-        if not before or not after:raise RuntimeError('Cannot match the remembered container in the external camera')
-        a=np.array(max(before,key=lambda m:m.score).box);b=np.array(max(after,key=lambda m:m.score).box)
-        lo=np.maximum(a[:2],b[:2]);hi=np.minimum(a[2:],b[2:]);intersection=np.maximum(hi-lo,0).prod();union=(a[2:]-a[:2]).prod()+(b[2:]-b[:2]).prod()-intersection
-        if intersection/union<.85:raise RuntimeError('The container moved since its depth measurement; scene memory cannot be used')
+            if not after:
+                raise ScenePoseError('外部相机当前未确认容器位置')
+            current_mask=max(after,key=lambda m:m.score).mask
+            sources=[]
+            if self.cached_container is not None:
+                if self.container_reference_rgb is not None:
+                    sources.append((self.container_reference_rgb,None))
+                elif self.container_reference is not None:
+                    sources.append((Path(self.container_reference),None))
+            for reference,opening in [*sources,*list(recent_container_geometry())[:3]]:
+                rgb=np.asarray(Image.open(reference).convert('RGB')) if isinstance(reference,Path) else reference
+                before=sam.segment(rgb,text='green container',min_score=.6)
+                if not before:
+                    continue
+                previous_mask=max(before,key=lambda m:m.score).mask
+                if previous_mask.shape!=current_mask.shape:
+                    continue
+                overlap=float(np.count_nonzero(previous_mask&current_mask)/max(1,np.count_nonzero(previous_mask|current_mask)))
+                if overlap>=.85:
+                    matched_opening=opening
+                    break
+            else:
+                raise ScenePoseError('当前外部画面无法核对已测容器开口')
+        if matched_opening is not None:
+            self.remember_container(matched_opening)
         self.place=self.reachable_release(self.robot.state(),self.cached_container)
-        emit(phase='container_scene_memory',place_xyz=self.place.tolist(),external_match_iou=float(intersection/union))
-        return {'place_xyz':self.place.tolist(),'source':'actual D405 measurement before pickup; container position matched in current external RGB','external_match_iou':float(intersection/union)}
+        emit(phase='container_scene_memory',place_xyz=self.place.tolist(),external_match_iou=overlap)
+        return {'place_xyz':self.place.tolist(),'source':'measured D405 opening matched in current external RGB','external_match_iou':overlap}
 
     def reachable_release(self,state,center,grasp=None):
         grasp=self.gripped_at if grasp is None else grasp
