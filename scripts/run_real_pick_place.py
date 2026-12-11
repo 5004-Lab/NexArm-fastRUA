@@ -22,6 +22,10 @@ from nexarm_fastrua.grasp_geometry import container_opening
 from nexarm_fastrua.scene_memory import SceneMemory, match_receptacle
 
 
+class GraspAlignmentError(MotionRefused):
+    """The fingers stopped outside the currently measured grasp section."""
+
+
 REAL_TOOLS=[
     tool if tool['function']['name']!='finish' else {
         'type':'function','function':{
@@ -443,6 +447,9 @@ class PickPlace(Hover):
     TABLE_SEPARATION_M=.040
     CLEARANCE_MARGIN_M=.015
     CONTACT_POSITION_TOLERANCE_M=.030
+    GRASP_LATERAL_M=.007
+    GRASP_HEIGHT_M=.008
+    NEAR_BASE_M=.185
     RELEASE_INSET_M=.025
     OPEN_PULSE=GRIPPER_OPEN_PULSE
     CLOSE_PULSE=GRIPPER_CLOSE_PULSE
@@ -630,6 +637,8 @@ class PickPlace(Hover):
 
     def motion_result(self,state,error_mm):
         receipt=self.motion_receipt(state,error_mm)
+        if self.motion_stage=='grasp' and not self.grasp_aligned(state):
+            raise GraspAlignmentError('末端尚未对准实测夹持截面')
         if self.motion_stage=='clear':
             rise=self.lifted_distance(state)
             if rise<self.TABLE_SEPARATION_M:
@@ -645,9 +654,54 @@ class PickPlace(Hover):
         emit(phase='waypoint_receipt',**receipt)
         return receipt
 
+    def grasp_aligned(self,state):
+        actual=np.asarray(state['tcp'])/1000
+        if (np.linalg.norm(actual[:2]-self.grasp[:2])>self.GRASP_LATERAL_M
+                or abs(actual[2]-self.grasp[2])>self.GRASP_HEIGHT_M):
+            return False
+        if self.grasp_z_window is not None:
+            low,high=self.grasp_z_window
+            if not low<=actual[2]<=high:
+                return False
+        pitch=float(self.robot.native.angles(state)[1:4].sum())
+        return min(abs(pitch-option) for option in self.PICK_PITCHES)<=6
+
+    def staged_grasp(self,state,origin):
+        """Center the open fingers above an inner-workspace target before descending."""
+        aligned=self.grasp.copy()
+        aligned[2]+=.035
+        if origin[2]<=aligned[2]+.008:
+            raise MotionRefused('末端高度不足，需先抬高再对准近处目标')
+        best=None
+        for pitch in self.PICK_PITCHES:
+            try:
+                first=self.plan_motion(state,origin,aligned,pitch)
+                self.check_carry_height(state,first,aligned[2]-.005)
+                centered=self.planned_state(state,first)
+                last=self.plan_motion(centered,aligned,self.grasp,pitch)
+                source=np.asarray(centered['feedback'])[:,0]
+                for _,pulses in last:
+                    if any(np.linalg.norm(point[:2]-self.grasp[:2])>.004
+                           for point in self.segment_tcp(source,pulses)):
+                        raise MotionRefused('最后下探段偏离夹持点的垂直方向')
+                    source=pulses
+                descent=first+last
+                at_grasp=self.planned_state(state,descent)
+                separation=self.carry_path(at_grasp,self.clear,self.PICK_PITCHES)
+            except (RuntimeError,ValueError):
+                continue
+            score=self.route_cost(state,descent)+self.route_cost(at_grasp,separation)
+            if best is None or score<best[0]:
+                best=(score,descent,self.planned_state(at_grasp,separation))
+        if best is None:
+            raise MotionRefused('靠近底座的目标没有同时满足垂直下探和抬升的轨迹')
+        return best[1],best[2]
+
     def grasp_and_separate(self,state):
         """Select grasp and departure together before descending to the object."""
         origin=np.asarray(state['tcp'])/1000
+        if np.linalg.norm(self.grasp[:2])<self.NEAR_BASE_M or np.linalg.norm(origin[:2]-self.grasp[:2])>.016:
+            return self.staged_grasp(state,origin)
         try:
             descent=self.fixed_elbow_path(state,origin,self.grasp)
             at_grasp=self.planned_state(state,descent)
@@ -715,7 +769,9 @@ class PickPlace(Hover):
                 if receipt is not None:
                     return receipt
             return super().move(accept_nearby=self.motion_stage not in ('grasp','clear','lift','place'))
-        except SettledShortfall as exc:
+        except (GraspAlignmentError,SettledShortfall,TrajectoryIncomplete) as exc:
+            if self.motion_stage=='grasp' and not self.closed:
+                return self.recover_grasp(exc)
             if not self.closed or self.motion_stage not in ('clear','lift','place'):
                 raise
             state=self.robot.state()
@@ -735,7 +791,7 @@ class PickPlace(Hover):
                  residual_counts=failed['residual'],goal=self.goal.tolist(),segments=len(route))
             try:
                 state=self.follow_route(state,route,clearance)
-            except SettledShortfall as retry:
+            except (SettledShortfall,TrajectoryIncomplete) as retry:
                 state=self.robot.state()
                 self.robot.check_joint_readiness(state)
                 if state.get('result')==str(retry):
@@ -744,6 +800,30 @@ class PickPlace(Hover):
                         return receipt
                 raise
             return self.motion_result(state,float(np.linalg.norm(self.goal-np.asarray(state['tcp'])/1000)*1000))
+
+    def recover_grasp(self,error):
+        state=self.robot.state()
+        self.robot.check_joint_readiness(state)
+        if ((not isinstance(error,GraspAlignmentError) and state.get('result')!=str(error))
+                or abs(state['feedback'][5][0]-self.OPEN_PULSE)>12):
+            raise error
+        actual=np.asarray(state['tcp'])/1000
+        if self.grasp_aligned(state):
+            emit(phase='arrival_correction',note='下探停止后，实测位姿仍在夹持截面内。')
+            return self.motion_result(state,float(np.linalg.norm(self.goal-actual)*1000))
+        view=actual.copy()
+        view[2]=max(self.hover[2],actual[2]+.040)
+        if np.linalg.norm(view-self.hover)>.030:
+            raise error
+        route=self.carry_path(state,view)
+        emit(phase='arrival_correction',note='下探未对准，抬回观测高度复测同一目标后重新下探。',goal=view.tolist())
+        state=self.follow_route(state,route,None)
+        self.cameras.invalidate()
+        self.prepare_grasp(state,require_fresh=True)
+        self.goal=self.grasp
+        route,_=self.grasp_and_separate(state)
+        state=self.follow_route(state,route,None)
+        return self.motion_result(state,float(np.linalg.norm(self.goal-np.asarray(state['tcp'])/1000)*1000))
 
     def usable_stopped_pose(self,state):
         if self.motion_stage=='place' and self.release_ready(state):
@@ -921,12 +1001,60 @@ class PickPlace(Hover):
         origin=np.asarray(state['tcp'])/1000
         outline=np.asarray(self.container_opening,np.float32)
         inside=cv2.pointPolygonTest(outline,tuple(origin[:2]),True)
-        if (inside<self.RELEASE_INSET_M+.008 or np.linalg.norm(origin[:2]-target[:2])>.002
+        if (inside<self.RELEASE_INSET_M or np.linalg.norm(origin[:2]-target[:2])>.002
                 or target[2]<self.transfer_height()+.008):
             raise MotionRefused('只允许在容器开口内侧竖直抬高以恢复净空')
         route=self.carry_path(state,target)
         self.check_carry_height(state,route,origin[2]-.001)
+        self.check_release_inset(state,route)
         return route
+
+    def check_release_inset(self,state,route):
+        outline=np.asarray(self.container_opening,np.float32)
+        source=np.asarray(state['feedback'])[:,0]
+        for _,target in route:
+            if any(cv2.pointPolygonTest(outline,tuple(point[:2]),True)<self.RELEASE_INSET_M
+                   for point in self.segment_tcp(source,target)):
+                raise MotionRefused('补偿轨迹会越过容器开口内侧')
+            source=target
+
+    def prepare_release(self,state):
+        self.robot.check_joint_readiness(state)
+        if self.release_ready(state):
+            time.sleep(.18)
+            state=self.robot.state()
+            self.robot.check_joint_readiness(state)
+            if self.release_ready(state):
+                return state
+        if not self.closed or self.gripped_at is None:
+            raise MotionRefused('没有已测量的持物位姿，无法补偿松爪位置')
+        actual=np.asarray(state['tcp'])/1000
+        if actual[2]<self.transfer_height()-.018:
+            raise MotionRefused('末端低于容器边缘净空，无法按当前姿态补偿松爪')
+        target=actual.copy()
+        target[2]=max(.20,self.transfer_height()+.028)
+        route=self.release_retreat(state,target)
+        clearance=actual[2]-.001
+        emit(phase='arrival_correction',note='松爪前检测到末端回落，在容器开口内侧竖直抬高。',
+             goal=target.tolist(),actual_xyz=actual.tolist())
+        self.action_count+=1
+        for point,pulses in route:
+            state=self.robot.state()
+            self.check_release_inset(state,[(point,pulses)])
+            try:
+                state=self.follow_route(state,[(point,pulses)],clearance)
+            except (SettledShortfall,TrajectoryIncomplete) as exc:
+                state=self.robot.state()
+                self.robot.check_joint_readiness(state)
+                if state.get('result')!=str(exc) or not self.release_ready(state):
+                    raise
+                break
+        time.sleep(.18)
+        state=self.robot.state()
+        self.robot.check_joint_readiness(state)
+        if not self.release_ready(state):
+            raise MotionRefused('补偿后实际夹爪仍未进入容器开口的松爪区')
+        return state
 
     def release_pose_receipt(self,state):
         actual=np.asarray(state['tcp'])/1000
@@ -1026,7 +1154,7 @@ class PickPlace(Hover):
              residual_counts=actual-goal,elapsed_s=elapsed)
         return reached
 
-    def prepare_grasp(self,state):
+    def prepare_grasp(self,state,*,require_fresh=False):
         actual=np.asarray(state['tcp'])/1000
         if np.linalg.norm(actual-self.hover)>.03:
             raise RuntimeError('请先执行悬停路点，再张开夹爪并下探。')
@@ -1039,6 +1167,8 @@ class PickPlace(Hover):
             _,objects,_=locate(self.robot,self.cameras,self.robot.config,block=self.block,
                                destination=self.destination,grasp_refinement=True)
         except ScenePoseError as exc:
+            if require_fresh or np.linalg.norm(self.grasp[:2])<self.NEAR_BASE_M:
+                raise ScenePoseError('近处目标需要在下探前重新取得有效的夹持截面') from exc
             emit(phase='grasp_measured',note=f'悬停复测时腕部视野受限，采用初始 RGB-D 抓取点。{exc}',
                  goal=self.grasp.tolist())
             return
@@ -1057,15 +1187,16 @@ class PickPlace(Hover):
         if opening not in ('open','close'):raise RuntimeError('Use open or close')
         state=self.robot.state()
         actual=np.array(state['tcp'])/1000
-        if close and np.linalg.norm(actual-self.grasp)>self.CONTACT_POSITION_TOLERANCE_M:raise RuntimeError('Reach the measured grasp pose before closing')
-        if close and self.grasp_z_window is not None:
-            low,high=self.grasp_z_window
-            if high-low<.015 and (not low<=actual[2]<=high or np.linalg.norm(actual[:2]-self.grasp[:2])>.008):
-                raise MotionRefused('薄物体的实测夹持点未进入测得的截面，不能闭合夹爪')
+        if close and not self.grasp_aligned(state):
+            if self.motion_stage!='grasp':
+                raise GraspAlignmentError('需要先到达实测夹持位姿')
+            self.recover_grasp(GraspAlignmentError('闭合前实测位置偏离夹持截面'))
+            state=self.robot.state()
+            if not self.grasp_aligned(state):
+                raise GraspAlignmentError('重新对准后，实测末端仍在夹持截面之外')
         if not close:
             if self.container_opening is not None:
-                if not self.release_ready(state):
-                    raise MotionRefused('实际夹爪位置未进入容器开口的松爪区域')
+                state=self.prepare_release(state)
             elif self.place is None or np.linalg.norm(actual-self.place)>self.CONTACT_POSITION_TOLERANCE_M:
                 raise RuntimeError('Reach above the measured container before releasing')
             self.release_before=self.cameras.capture('external',refresh=True).rgb.copy()
