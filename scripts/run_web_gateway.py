@@ -20,6 +20,7 @@ from nexarm.lan_control import application as original,GatewayServer
 password=os.environ['NEXARM_CONTROL_PASSWORD']
 base=original(args.host,args.port,None,args.upstream_port,password)
 database=Path(args.console_source)/'.data/observations/history.sqlite3'
-with GatewayServer((args.host,args.port),application(base,args.host,args.port,history_database=database)) as server:
+with GatewayServer((args.host,args.port),application(base,args.host,args.port,history_database=database,
+                                                   console_source=args.console_source,upstream_port=args.upstream_port)) as server:
     print(f'NexArm control + Fast-RUA simulation: http://{args.host}:{args.port}/fastrua/',flush=True)
     server.serve_forever()

@@ -53,6 +53,16 @@
 .tcp-command { padding: 4px 7px; font-size: 12px; }
 .tcp-command summary { cursor: pointer; }
 .tcp-command output { display: block; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.tcp-pose { display: grid; gap: 3px; padding: 4px 7px; font-size: 12px; border-top: 1px solid var(--line); }
+.tcp-pose output { margin-left: 4px; font-variant-numeric: tabular-nums; }
+.tcp-receipts { border-top: 1px solid var(--line); }
+#motion-receipt-status { color: var(--blue-dark); margin-left: 5px; }
+#motion-receipt-list { max-height: 330px; overflow: auto; }
+.tcp-receipt { border-top: 1px solid var(--line); padding-block: 5px; }
+.tcp-receipt:first-child { margin-top: 4px; }
+.tcp-receipt dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 8px; margin: 5px 0 0; }
+.tcp-receipt dt { color: var(--blue-dark); }
+.tcp-receipt dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .range-bound { font-variant-numeric: tabular-nums; }
 #range-source { height: auto; min-height: 22px; line-height: 1.45; white-space: normal; }
 #page-control > .visuals {

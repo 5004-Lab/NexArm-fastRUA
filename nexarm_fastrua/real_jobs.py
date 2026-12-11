@@ -104,7 +104,8 @@ class RealJobs:
             identifier=str(time.time_ns());folder=DATA/identifier;folder.mkdir(parents=True)
             self.job={'id':identifier,'state':'running','task':task,'started_at':time.time(),'recording':True,'mode':'real'}
             (folder/'job.json').write_text(json.dumps(self.job,ensure_ascii=False,indent=2))
-            env=os.environ.copy();env.update(NEXARM_REAL_RUN_DIR=str(folder),PYTHONUNBUFFERED='1',OPENBLAS_NUM_THREADS='1')
+            env=os.environ.copy();env.update(NEXARM_REAL_RUN_DIR=str(folder),NEXARM_MOTION_RECEIPTS='fastrua',
+                                             PYTHONUNBUFFERED='1',OPENBLAS_NUM_THREADS='1')
             command=[str(ROOT/'.venv/bin/python'),'-u',str(ROOT/'scripts/run_real_pick_place.py'),str(ROOT/'configs/nexarm.local.json'),'--automatic',f'--task={task}']
             output=(folder/'console.log').open('w')
             self.process=subprocess.Popen(command,cwd=ROOT,env=env,stdout=output,stderr=subprocess.STDOUT,start_new_session=True)

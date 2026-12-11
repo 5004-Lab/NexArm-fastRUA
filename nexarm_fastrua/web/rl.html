@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>强化学习 · NexArm</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/fastrua/shell.css">
+  <link rel="stylesheet" href="/fastrua/rl/style.css">
+  <script src="/fastrua/rl/app.js" defer></script>
+</head>
+<body>
+  <header class="app-bar">
+    <!-- workbench-brand -->
+    <div class="status-items"><span id="gpu">连接 5090 服务器…</span></div>
+  </header>
+  <!-- workbench-nav -->
+  <main class="rl-page">
+    <section class="rl-panel">
+      <header class="rl-heading"><h1>强化学习</h1><span>Fast-RUA-4B-SFT + SAM3 · LIBERO</span></header>
+      <form id="rollout-form" class="rl-form">
+        <label>任务套件<select id="suite"><option value="libero_spatial">空间关系</option><option value="libero_object">物体操作</option><option value="libero_goal">目标条件</option><option value="libero_10">长程任务</option></select></label>
+        <label>任务编号<select id="task"></select></label>
+        <label>起始种子<input id="seed" type="number" value="0" min="0" max="9999" required></label>
+        <label>采样条数<input id="samples" type="number" value="1" min="1" max="8" required></label>
+        <label>单条轮次上限<input id="turns" type="number" value="20" min="1" max="40" required></label>
+        <button id="start" class="run" type="submit" disabled>开始采样</button>
+        <button id="stop" type="button" disabled>停止采样</button>
+      </form>
+      <div id="summary" class="rl-status" role="status">正在连接</div>
+      <div id="error" class="rl-error" role="alert" hidden></div>
+    </section>
+    <section class="rl-panel">
+      <header class="rl-heading"><h2>Rollout 结果</h2><div class="rl-history"><label>记录 <select id="history"><option value="">最新记录</option></select></label><a id="report" hidden download="libero-rollouts.json">导出 JSON</a></div></header>
+      <div class="rl-table"><table>
+        <thead><tr><th>种子</th><th>状态</th><th>环境奖励</th><th>模型轮次</th><th>物理步</th><th>耗时</th><th>结束原因</th><th>轨迹</th></tr></thead>
+        <tbody id="trials"></tbody>
+      </table></div>
+      <div id="trial-camera" class="rl-camera" hidden><img id="trial-frame" alt="当前 LIBERO 轨迹实时视角"></div>
+    </section>
+    <section class="rl-panel">
+      <header class="rl-heading"><h2>权重训练</h2><a href="https://github.com/roboterax/Fast-RUA/tree/main/rl">上游 GRPO 配方</a></header>
+      <p id="training" class="rl-status">读取 GPU 与训练组件…</p>
+    </section>
+  </main>
+</body>
+</html>

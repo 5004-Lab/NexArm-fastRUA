@@ -1,5 +1,5 @@
 """Add authenticated simulation routes to the existing LAN gateway."""
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPException
 import json
 from pathlib import Path
 import secrets
@@ -13,6 +13,7 @@ from tempfile import TemporaryFile
 from zipfile import ZipFile
 from . import calibration_dashboard as calibration
 from .console_history import HistoryIndex
+from .motion_receipts import Geometry, MOTION_ACTIONS, Receipts
 from .real_jobs import RealJobs,media_path
 from .workbench_shell import render_shell
 
@@ -21,12 +22,49 @@ CAL_URL='/fastrua/api/real/calibration/'
 CAL_PAGE='/fastrua/real/calibration/'
 
 
-def application(base,host,port,sim_port=18881,*,history_database=None):
+def application(base,host,port,sim_port=18881,*,history_database=None,console_source=None,upstream_port=8765):
     token=secrets.token_urlsafe(32)
     real=RealJobs()
     dashboard=calibration.CalibrationDashboard(real)
     history=HistoryIndex(history_database) if history_database else None
+    receipts=Receipts(Geometry(console_source)) if console_source else None
+    if receipts:
+        receipts.serve(upstream_port)
+
     class Handler(base):
+        def reply(self, code, value, **headers):
+            if receipts and code == 200 and self.command == 'GET' and self.path == '/api/state':
+                value['tool_pose'] = receipts.geometry.live_pose(value)
+            return super().reply(code, value, **headers)
+
+        def relay(self, path, body=None):
+            action = path.removeprefix('/api/')
+            if receipts is None or body is None or action not in MOTION_ACTIONS:
+                return super().relay(path, body)
+            submitted = time.time()
+            connection = HTTPConnection('127.0.0.1', upstream_port, timeout=8)
+            try:
+                connection.request('GET', '/api/session')
+                key = json.loads(connection.getresponse().read())['key']
+                connection.request('POST', path, body, {
+                    'Origin': f'http://127.0.0.1:{upstream_port}', 'Content-Type': 'application/json',
+                    'X-Operator': self.headers.get('X-Operator', ''), 'X-Control-Key': key,
+                })
+                response = connection.getresponse()
+                code, answer = response.status, json.loads(response.read())
+            except (OSError, HTTPException, KeyError, ValueError):
+                self.close_connection = True
+                return
+            finally:
+                connection.close()
+            try:
+                payload = json.loads(body)
+                if isinstance(payload, dict) and isinstance(answer, dict):
+                    receipts.submitted(action, payload, answer, submitted, code == 200, 'console')
+            except (OSError, sqlite3.Error, ValueError, KeyError) as error:
+                self.log_error('Motion receipt: %s', error)
+            self.reply(code, answer)
+
         def calibration_get(self,path,query):
             identifier=query.get('id',[None])[0]
             if path=='status':
@@ -126,6 +164,9 @@ def application(base,host,port,sim_port=18881,*,history_database=None):
                 return super().do_GET()
             if not self.authorized():return
             if path=='/fastrua/api/session':return self.reply(200,{'key':token})
+            if path=='/fastrua/api/motions' and receipts:
+                try:return self.reply(200,{'receipts':receipts.recent()})
+                except sqlite3.Error:return self.reply(503,{'error':'暂时无法读取运动回执'})
             if path.startswith(CAL_URL):
                 try:return self.calibration_get(path[len(CAL_URL):],parse_qs(urlsplit(self.path).query))
                 except calibration.EXPECTED_ERRORS as error:return self.reply(404,{'error':str(error)})
@@ -141,13 +182,14 @@ def application(base,host,port,sim_port=18881,*,history_database=None):
                         self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data);return
                 except (ValueError,OSError) as error:return self.reply(404,{'error':str(error)})
                 return self.reply(404,{'error':'Unknown real-robot endpoint'})
-            if path.startswith('/fastrua/api/sim/'):
+            if path.startswith(('/fastrua/api/sim/','/fastrua/api/rl/')):
                 return self.simulation_relay(self.path[len('/fastrua'):])
             filename={'/fastrua/':'index.html','/fastrua/app.js':'app.js','/fastrua/style.css':'style.css','/fastrua/shell.css':'shell.css','/fastrua/real/':'real.html','/fastrua/real.js':'real.js','/fastrua/real.css':'real.css',
-                      CAL_PAGE:'calibration.html',CAL_PAGE+'calibration.js':'calibration.js',CAL_PAGE+'calibration.css':'calibration.css'}.get(path)
+                      CAL_PAGE:'calibration.html',CAL_PAGE+'calibration.js':'calibration.js',CAL_PAGE+'calibration.css':'calibration.css',
+                      '/fastrua/rl/':'rl.html','/fastrua/rl/app.js':'rl.js','/fastrua/rl/style.css':'rl.css'}.get(path)
             if not filename:return self.reply(404,{'error':'资源不存在'})
             file=WEB/filename
-            page={'index.html':'simulation','real.html':'real','calibration.html':'calibration'}.get(filename)
+            page={'index.html':'simulation','real.html':'real','calibration.html':'calibration','rl.html':'reinforcement'}.get(filename)
             data=render_shell(file.read_text(encoding='utf-8'),page).encode() if page else file.read_bytes()
             self.send_response(200)
             self.send_header('Content-Type',{'html':'text/html; charset=utf-8','js':'text/javascript; charset=utf-8','css':'text/css; charset=utf-8'}[filename.rsplit('.',1)[-1]])
@@ -178,7 +220,7 @@ def application(base,host,port,sim_port=18881,*,history_database=None):
                     if not isinstance(body,dict):raise ValueError('请求内容无效')
                     return self.reply(200,real.start(body.get('task')) if self.path.endswith('/start') else real.stop())
                 except (ValueError,OSError) as error:return self.reply(409,{'error':str(error)})
-            if self.path not in ('/fastrua/api/sim/start','/fastrua/api/sim/stop'):
+            if self.path not in ('/fastrua/api/sim/start','/fastrua/api/sim/stop','/fastrua/api/rl/start','/fastrua/api/rl/stop'):
                 return self.reply(404,{'error':'资源不存在'})
             size=int(self.headers.get('Content-Length','0'))
             if not 0<size<=4096:return self.reply(400,{'error':'请求大小无效'})

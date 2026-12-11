@@ -141,6 +141,11 @@ def install_twin(src):
          "    },\n"
          "    update(value) {"),
     ])
+    edit_module(src / "twin.js", "new THREE.AxesHelper(0.034)", [
+        ("    robot.links.gripper_link.add(flange);",
+         "    robot.links.gripper_link.add(flange);\n"
+         "    flange.add(new THREE.AxesHelper(0.034));"),
+    ])
 
 
 def install_ranges(src):

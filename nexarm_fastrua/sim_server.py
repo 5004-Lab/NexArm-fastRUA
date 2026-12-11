@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from . import ROOT, enable_upstream
 from .model_runtime import request_start
+from .rl_rollouts import RolloutRuns
 
 enable_upstream()
 HARNESS = ROOT / 'upstream/Fast-RUA/harness'
@@ -23,7 +24,7 @@ DATA = ROOT / '.runs/simulation'
 SIM_PY = Path(os.environ.get('LIBERO_PYTHON', '/mnt/disk_2T/wangji/envs/nexarm-fastrua-libero/bin/python'))
 SIM_ENV = Path(os.environ.get('LIBERO_ENV', str(ROOT / '.sim/libero/env.sh')))
 app = FastAPI(title='Fast-RUA LIBERO simulation')
-lock = threading.Lock()
+lock = threading.RLock()
 job = None
 process = None
 saved=sorted(DATA.glob('*/job.json'),key=lambda p:p.stat().st_mtime)
@@ -143,12 +144,18 @@ def status():
 
 @app.post('/api/sim/start')
 def start(request: Start):
+    return start_job(request)
+
+
+def start_job(request, batch_id=None):
     global job, process
     if request.task not in tasks() or request.mode not in ('preview', 'agent'):
         raise HTTPException(400, '请选择有效的 LIBERO 任务与运行模式')
     if not SIM_PY.is_file() or not SIM_ENV.is_file():
         raise HTTPException(409, 'LIBERO 环境正在安装，完成后即可运行')
     with lock:
+        if not batch_id and rollouts.active():
+            raise HTTPException(409, '强化学习工作台正在采样')
         refresh()
         if process and process.poll() is None:
             raise HTTPException(409, '已有仿真正在运行，请先停止或等待完成')
@@ -180,13 +187,21 @@ def start(request: Start):
                                        start_new_session=True)
         job = {'id': identifier, 'state': 'running', 'task': request.task, 'seed': request.seed,
                'mode': request.mode, 'started_at': time.time(), 'turn_limit': request.turns}
+        if batch_id:
+            job['rollout_batch'] = batch_id
         (directory / 'job.json').write_text(json.dumps(job, indent=2))
         return dict(job)
 
 
 @app.post('/api/sim/stop')
 def stop():
+    return stop_job()
+
+
+def stop_job(batch_id=None):
     with lock:
+        if job and process and process.poll() is None and job.get('rollout_batch') != batch_id:
+            raise HTTPException(409, '请在提交该任务的工作台停止任务')
         if process and process.poll() is None:
             os.killpg(process.pid, signal.SIGTERM)
             job['state'] = 'stopped'
@@ -195,10 +210,37 @@ def stop():
     return {'stopped': True, 'hardware_motion': False}
 
 
+def start_rollout(request, batch_id, index):
+    trial = start_job(Start(task=request.task, seed=request.seed + index, turns=request.turns, mode='agent'), batch_id)
+    return {key: trial[key] for key in ('id', 'seed', 'started_at', 'state')}
+
+
+def read_rollout(identifier):
+    refresh()
+    directory = DATA / identifier
+    saved_job = json.loads((directory / 'job.json').read_text())
+    if saved_job['state'] == 'running':
+        return None
+    episode = next(directory.glob('episode/**/result.json'), None)
+    result = json.loads(episode.read_text()) if episode else {}
+    end = result.get('end') or saved_job['state']
+    verdict = result.get('verdict') or {}
+    valid = (saved_job['state'] == 'completed' and 'success' in verdict and
+             end not in ('gateway_error', 'exception', 'error', 'interrupted'))
+    video = directory / 'live/process.mp4'
+    transcript = episode.with_name('transcript.json') if episode else None
+    return {'state': saved_job['state'], 'reward': int(bool(verdict['success'])) if valid else None,
+            'reason': end, 'turns': result.get('turns'), 'steps': result.get('step'),
+            'seconds': result.get('seconds') or round(saved_job['finished_at'] - saved_job['started_at'], 1),
+            'video': str(video.relative_to(DATA)) if video.is_file() else None,
+            'transcript': str(transcript.relative_to(DATA)) if transcript and transcript.is_file() else None}
+
+
 @app.get('/api/sim/media')
 def media(path: str):
     target = (DATA / path).resolve()
-    if not target.is_relative_to(DATA.resolve()) or target.suffix not in ('.jpg', '.png','.mp4') or not target.is_file():
+    if (not target.is_relative_to(DATA.resolve()) or not target.is_file() or
+            (target.suffix not in ('.jpg', '.png', '.mp4') and target.name != 'transcript.json')):
         raise HTTPException(404)
     return FileResponse(target, headers={'Cache-Control': 'no-cache'})
 
@@ -215,3 +257,7 @@ def live(id: str,view: str='agentview'):
             if not job or job['id']!=id or not process or process.poll() is not None:break
             time.sleep(.1)
     return StreamingResponse(frames(),media_type='multipart/x-mixed-replace; boundary=frame',headers={'Cache-Control':'no-store'})
+
+
+rollouts = RolloutRuns(ROOT / '.runs/rl-rollouts', lock, tasks, start_rollout, read_rollout, stop_job)
+app.include_router(rollouts.router)

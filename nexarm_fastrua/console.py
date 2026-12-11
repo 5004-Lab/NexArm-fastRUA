@@ -1,6 +1,9 @@
 """Use the existing controller's ownership, voltage, IK and collision checks."""
 from __future__ import annotations
 
+import logging
+import os
+import sqlite3
 import threading
 import time
 import uuid
@@ -56,6 +59,15 @@ class Console:
                 if config.get("calibrated_console_overlay"):
                     from .console_overlay import apply_calibration
                     _,self.overlay_signature=apply_calibration(self.vendor_model,self.native,config.get("table_z_m"))
+        self.receipts = None
+        self.motion_receipt = None
+        self.receipt_source = os.environ.get("NEXARM_MOTION_RECEIPTS")
+        if self.receipt_source and self.vendor_model is not None:
+            from .motion_receipts import Geometry, Receipts
+            try:
+                self.receipts = Receipts(Geometry(config["console_source"]))
+            except (OSError, sqlite3.Error) as error:
+                logging.warning("Motion receipts unavailable: %s", error)
 
     def get(self, path):
         r = self.http.get(path, headers={"X-Operator": self.operator})
@@ -74,8 +86,17 @@ class Console:
     def post(self, action, data=None):
         if self.key is None:
             self.key = self.get("/api/session").json()["key"]
+        started = time.time()
         r = self.http.post("/api/" + action, json=data or {}, headers={
             "Origin": self.url, "X-Control-Key": self.key, "X-Operator": self.operator})
+        if self.receipts and action in ("move-target", "move-joints", "park", "jog"):
+            try:
+                answer = r.json()
+                if isinstance(answer, dict):
+                    self.motion_receipt = self.receipts.submitted(action, data or {}, answer, started,
+                                                                 not r.is_error, self.receipt_source)
+            except (OSError, sqlite3.Error, ValueError) as error:
+                logging.warning("Could not save motion receipt: %s", error)
         if r.is_error:
             try:
                 reason = r.json().get("error", r.text)
@@ -190,6 +211,11 @@ class Console:
             time.sleep(.25)
             while time.monotonic() < deadline:
                 s = self.state()
+                if self.motion_receipt and self.motion_receipt["status"] == "pending":
+                    try:
+                        self.receipts.finish(self.motion_receipt, s)
+                    except (OSError, sqlite3.Error, ValueError) as error:
+                        logging.warning("Could not finalize motion receipt: %s", error)
                 if not s.get("armed"):
                     # The controller already stopped and released the lease.
                     self._stop.set()

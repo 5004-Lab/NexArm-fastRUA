@@ -9,6 +9,7 @@ PAGES = (
     ("real", "Fast-RUA 真机", "/fastrua/real/"),
     ("calibration", "相机标定", "/fastrua/real/calibration/"),
     ("simulation", "Fast-RUA 仿真", "/fastrua/"),
+    ("reinforcement", "强化学习", "/fastrua/rl/"),
 )
 
 
