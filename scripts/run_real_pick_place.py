@@ -435,6 +435,7 @@ class PickPlace(Hover):
         self.release_only=False
         self.observe_only=False
         self.release_before=None
+        self.release_deferred=False
         self.block='green block'
         self.destination='green container'
         self.memory=None
@@ -549,12 +550,14 @@ class PickPlace(Hover):
         reference=self.gripped_at if self.gripped_at is not None else self.grasp
         return float(state['tcp'][2]/1000-reference[2])
 
+    def payload_overhang(self,grasp=None):
+        grasp=self.gripped_at if grasp is None else grasp
+        return max(0.,float(grasp[2])-self.robot.config['table_z_m'])
+
     def transfer_height(self,grasp=None):
         table=self.robot.config['table_z_m']
         rim=table if self.container_rim_z is None else max(table,self.container_rim_z)
-        grasp=self.gripped_at if grasp is None else grasp
-        overhang=max(0.,grasp[2]-table)
-        return rim+overhang+self.robot.config.get('minimum_tcp_clearance_m',.01)
+        return rim+self.payload_overhang(grasp)+self.robot.config.get('minimum_tcp_clearance_m',.01)
 
     def motion_result(self,state,error_mm):
         receipt=self.motion_receipt(state,error_mm)
@@ -564,8 +567,9 @@ class PickPlace(Hover):
             receipt.update(lifted_mm=round(self.lifted_distance(state)*1000,1))
         receipt.update(stage=self.motion_stage,stage_complete=True)
         if self.motion_stage=='place':
-            self.place_completed=self.release_ready(state)
-            receipt.update(stage_complete=self.place_completed,release_ready=self.place_completed)
+            status=self.release_status(state)
+            self.place_completed=status['release_ready']
+            receipt.update(stage_complete=self.place_completed,**status)
         emit(phase='waypoint_receipt',**receipt)
         return receipt
 
@@ -680,7 +684,10 @@ class PickPlace(Hover):
                 receipt=self.usable_stopped_pose(state)
                 if receipt is not None:
                     return receipt
-            return super().move()
+            receipt=super().move()
+            if self.closed and self.motion_stage=='place' and not receipt['release_ready']:
+                return self.correct_placement(receipt)
+            return receipt
         except (SettledShortfall,TrajectoryIncomplete) as exc:
             if self.motion_stage=='grasp' and not self.closed:
                 return self.recover_grasp(exc)
@@ -739,7 +746,8 @@ class PickPlace(Hover):
 
     def usable_stopped_pose(self,state):
         if self.motion_stage=='place' and self.release_ready(state):
-            return self.release_pose_receipt(state)
+            actual=np.asarray(state['tcp'])/1000
+            return self.motion_result(state,float(np.linalg.norm(self.goal-actual)*1000))
         if self.motion_stage=='clear' and self.gripped_at is not None:
             rise=self.lifted_distance(state)
             if rise>=self.TABLE_SEPARATION_M:
@@ -915,13 +923,27 @@ class PickPlace(Hover):
                 return min(feasible,key=lambda item:item[:2])[2]
         raise MotionRefused('容器开口内未找到满足净空和关节行程的放置位置')
 
+    def release_status(self,state):
+        """At rest, the crossing margin is no longer part of the load's height."""
+        tcp=np.asarray(state['tcp'],dtype=float)/1000
+        if (self.container_opening is None or self.container_rim_z is None or self.gripped_at is None
+                or tcp.shape!=(3,) or not np.isfinite(tcp).all()
+                or not np.isfinite([self.container_rim_z,self.gripped_at[2]]).all()):
+            return {'release_ready':False,'reason':'measurement_required'}
+        outline=np.asarray(self.container_opening,np.float32)
+        if (outline.ndim!=2 or outline.shape[1]!=2 or len(outline)<3
+                or not np.isfinite(outline).all() or cv2.contourArea(outline)<=0):
+            return {'release_ready':False,'reason':'measurement_required'}
+        inside=cv2.pointPolygonTest(outline,tuple(tcp[:2]),False)>=0
+        gap=float(tcp[2]-self.payload_overhang()-self.container_rim_z)
+        status={'inside_opening':inside,'estimated_bottom_over_rim_mm':round(gap*1000,2),
+                'release_ready':bool(inside and gap>=0)}
+        if not status['release_ready']:
+            status['reason']='outside_opening' if not inside else 'payload_below_rim'
+        return status
+
     def release_ready(self,state):
-        """Check whether the checked placement route already reached the opening."""
-        if self.container_opening is None or self.gripped_at is None:
-            return False
-        tcp=np.asarray(state['tcp'])/1000
-        inside=cv2.pointPolygonTest(np.asarray(self.container_opening,np.float32),tuple(tcp[:2]),False)>=0
-        return inside and tcp[2]>=self.transfer_height()
+        return self.release_status(state)['release_ready']
 
     def release_retreat(self,state,clearance):
         """Find an upward path that stays on its side of the rim until clear."""
@@ -962,14 +984,30 @@ class PickPlace(Hover):
              actual_xyz=(np.asarray(state['tcp'])/1000).tolist(),goal=route[-1][0].tolist())
         return self.follow_route(state,route,self.rim_validator(self.gripped_at))
 
-    def release_pose_receipt(self,state):
-        self.place_completed=True
+    def correct_placement(self,receipt):
+        """One checked correction from live feedback. Never move from a jaw call."""
+        if receipt.get('reason')=='measurement_required':
+            return receipt
+        state=self.robot.state()
+        self.robot.check_joint_readiness(state)
+        usable=self.usable_stopped_pose(state)
+        if usable is not None:
+            return usable
+        validate=self.rim_validator(self.gripped_at)
+        clearance=self.transfer_height()
+        try:
+            if state['tcp'][2]/1000<clearance:
+                route=self.release_retreat(state,clearance)
+            else:
+                route=self.carry_path(state,self.goal,validate_segment=validate)
+        except (RuntimeError,ValueError) as exc:
+            emit(phase='observation',note=f'未找到可用的放置修正路径，保持夹持并请求复测。{exc}')
+            return receipt
+        emit(phase='arrival_correction',note='从停稳位置重新规划放置，保持夹持并复查盒沿净空。',
+             reason=receipt['reason'],goal=route[-1][0].tolist())
+        state=self.follow_route(state,route,validate)
         actual=np.asarray(state['tcp'])/1000
-        error_mm=float(np.linalg.norm(self.goal-actual)*1000)
-        result=self.motion_receipt(state,error_mm)
-        result.update(stage='place',stage_complete=True,release_ready=True)
-        emit(phase='waypoint_receipt',note='实测末端位于已测容器开口的落料区内，等待实拍确认松爪。',**result)
-        return result
+        return self.motion_result(state,float(np.linalg.norm(self.goal-actual)*1000))
 
     def container(self):
         if self.release_only:
@@ -994,6 +1032,7 @@ class PickPlace(Hover):
         native=self.robot.native
         validate_segment=self.rim_validator(self.gripped_at)
         start_angles=native.angles(state).copy()
+        origin=np.asarray(state['tcp'])/1000
         center=self.cached_container
         if center is None:
             center=next((item['center'] for _,item in recent_container_geometry(self.destination)),None)
@@ -1074,6 +1113,17 @@ class PickPlace(Hover):
         emit(phase='grasp_measured',note='按悬停复测的木块截面更新夹持点。',
              goal=self.grasp.tolist(),tilt_deg=selected['tilt_deg'],depth_samples=selected['grasp_samples'])
 
+    def defer_release(self,state,reason):
+        self.release_deferred=True
+        self.place_completed=False
+        next_action=(f'Measure {self.destination!r} again and goto its place_xyz before opening.'
+                     if self.closed else 'Check robot.task and the live images before picking.')
+        result={'opened':False,'stage_complete':False,'release_ready':False,'reason':reason,
+                'actual_xyz':(np.asarray(state['tcp'])/1000).tolist(),
+                'next_action':next_action}
+        emit(phase='observation',note='未发送开爪指令，等待复测容器并重新放置。',**result)
+        return result
+
     def grip(self,opening):
         close=opening=='close'
         if opening not in ('open','close'):raise RuntimeError('Use open or close')
@@ -1081,12 +1131,19 @@ class PickPlace(Hover):
         if close and not self.grasp_completed:
             raise MotionRefused('请先执行抓取路径，再闭合夹爪')
         if not close:
-            if not (self.place_completed or self.release_only):
-                raise MotionRefused('请先完成放置路径，再张开夹爪')
             self.robot.check_joint_readiness(state)
-            self.release_before=self.cameras.capture('external',refresh=True).rgb.copy()
-            trace_picture(self.release_before,'松爪前 · 外部相机',camera='external')
+            if not (self.place_completed or self.release_only):
+                return self.defer_release(state,self.release_status(state).get('reason','placement_required'))
+            before=self.cameras.capture('external',refresh=True).rgb.copy()
+            trace_picture(before,'松爪前 · 外部相机',camera='external')
             state=self.robot.state()
+            self.robot.check_joint_readiness(state)
+            if not self.release_only:
+                status=self.release_status(state)
+                if not status['release_ready']:
+                    return self.defer_release(state,status['reason'])
+            self.release_before=before
+            self.release_deferred=False
         goal=self.CLOSE_PULSE if close else self.OPEN_PULSE
         self.action_count+=1
         reached=self.set_jaws(state,goal,closing=close)
@@ -1201,6 +1258,7 @@ class PickPlace(Hover):
             self.motion_stage=stage
             self.grasp_completed=False
             self.place_completed=False
+            self.release_deferred=False
             self.goal=point
             if stage in ('lift','place'):
                 self.terminal_pitch=None
@@ -1526,16 +1584,21 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
                                           'signature. Use t = robot.task and robot.goto("left",xyz). '
                                           'Open with robot.gripper("left","open") and close with '
                                           'robot.gripper("left","close"). Inspect the latest images.')
-                if host.attached:
-                    next_step='Fresh physical execution images. Check the actual outcome.'
-                    if host.closed and host.place is not None:
-                        actual=robot.state()
-                        if host.release_ready(actual):
+                if host.attached or host.release_deferred:
+                    next_step='Fresh physical execution images. Check the actual outcome.' if host.attached else ''
+                    if host.closed and not host.release_only:
+                        if host.place_completed and host.release_ready(robot.state()):
                             next_step+=' Live pose confirms release_ready at the measured opening. If the view agrees, use print(robot.gripper("left","open")); robot.look("all").'
-                        elif host.motion_stage=='place':
-                            next_step+=f' Re-measure {destination!r} and move to its returned place_xyz before opening.'
+                        elif host.motion_stage=='place' or host.release_deferred:
+                            next_step+=(' The jaws stayed closed. Do not pick again. Use:\n'
+                                        f'p=robot.measure({destination!r})\n'
+                                        'r=robot.goto("left",p["place_xyz"])\nprint(r)\n'
+                                        'if r.get("release_ready"):\n    print(robot.gripper("left","open"))\n'
+                                        'robot.look("all")')
                     elif host.released:
                         next_step+=' The gripper already opened. Inspect the result and call finish. Do not issue another motion or gripper action.'
+                    elif host.release_deferred:
+                        next_step+=' No release was sent. Inspect robot.task and the live images before picking.'
                     conversation.user(next_step,host.attached[:])
                     host.attached.clear()
                 if not calls:
