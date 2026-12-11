@@ -539,11 +539,12 @@ class PickPlace(Hover):
 
     def move(self):
         try:
-            if self.motion_stage=='place' and self.container_opening is not None:
+            if self.motion_stage in ('clear','place') and self.closed:
                 state=self.robot.state()
                 self.robot.check_joint_readiness(state)
-                if self.release_ready(state):
-                    return self.release_pose_receipt(state)
+                receipt=self.usable_stopped_pose(state)
+                if receipt is not None:
+                    return receipt
             return super().move(accept_nearby=self.motion_stage not in ('grasp','clear','lift','place'))
         except SettledShortfall as exc:
             if not self.closed or self.motion_stage not in ('clear','lift','place'):
@@ -553,8 +554,9 @@ class PickPlace(Hover):
             if state.get('result')!=str(exc):
                 raise
             failed=state['fastrua_motion_outcome']
-            if self.motion_stage=='place' and self.release_ready(state):
-                return self.release_pose_receipt(state)
+            receipt=self.usable_stopped_pose(state)
+            if receipt is not None:
+                return receipt
             if self.motion_stage!='clear' and self.lifted_distance(state)<self.TABLE_SEPARATION_M:
                 raise
             route,clearance=self.movement_plan(state,np.asarray(state['tcp'])/1000)
@@ -567,10 +569,24 @@ class PickPlace(Hover):
             except SettledShortfall as retry:
                 state=self.robot.state()
                 self.robot.check_joint_readiness(state)
-                if self.motion_stage=='place' and state.get('result')==str(retry) and self.release_ready(state):
-                    return self.release_pose_receipt(state)
+                if state.get('result')==str(retry):
+                    receipt=self.usable_stopped_pose(state)
+                    if receipt is not None:
+                        return receipt
                 raise
             return self.motion_result(state,float(np.linalg.norm(self.goal-np.asarray(state['tcp'])/1000)*1000))
+
+    def usable_stopped_pose(self,state):
+        if self.motion_stage=='place' and self.release_ready(state):
+            return self.release_pose_receipt(state)
+        if self.motion_stage=='clear' and self.gripped_at is not None:
+            actual=np.asarray(state['tcp'])/1000
+            delta=np.linalg.norm(actual[:2]-self.gripped_at[:2])
+            if self.lifted_distance(state)>=self.TABLE_SEPARATION_M and delta<=.008:
+                emit(phase='clearance_verified',note='按实测离桌高度与水平偏移确认搬运净空。',
+                     lifted_mm=self.lifted_distance(state)*1000,lateral_mm=delta*1000)
+                return self.motion_result(state,float(np.linalg.norm(self.goal-actual)*1000))
+        return None
 
     def movement_plan(self,state,origin):
         if not self.closed and np.linalg.norm(self.goal-self.hover)<.002:
@@ -868,16 +884,26 @@ def run_batch(args,config,batch):
     requested,count=batch
     robot=Console(config)
     try:
-        targets=tabletop_inventory(robot,requested)
+        held=requested[0] if args.continue_held and args.resume_grasp and requested else None
+        if args.continue_held and held is None:
+            raise MotionRefused('续跑连续抓放需要指定首件，并提供实测夹持点')
+        if held:
+            robot.check_joint_readiness(robot.state())
+            if abs(robot.state()['feedback'][5][0]-GRIPPER_OPEN_PULSE)<=12:
+                raise MotionRefused('夹爪已张开，不能从持物阶段续跑')
+        targets=tabletop_inventory(robot,requested[1:] if held else requested)
         if requested:
-            if not set(requested).issubset(targets):
+            if not set(requested[1:] if held else requested).issubset(targets):
                 raise ScenePoseError('有指定物体未在绿色容器外找到')
             targets=requested
         if not targets or (count is not None and len(targets)!=count):
             count_note=f'任务要求 {count} 个，' if count is not None else ''
             raise ScenePoseError(f'{count_note}当前识别到 {len(targets)} 个符合条件的物体')
         emit(phase='batch_plan',note='依次抓放：'+'、'.join(PICK_LABELS[target] for target in targets),targets=targets)
-        return_to_initial(robot,when='before_batch',empty=True)
+        if held:
+            emit(phase='batch_resume',note=f'从仍夹持的{PICK_LABELS[held]}续跑，后续顺序不变。')
+        else:
+            return_to_initial(robot,when='before_batch',empty=True)
     finally:
         robot.close()
     for index,target in enumerate(targets,1):
@@ -889,7 +915,9 @@ def run_batch(args,config,batch):
             finally:
                 observer.close()
         emit(phase='batch_item',note=f'第 {index}/{len(targets)} 个 · {PICK_LABELS[target]}',block=target,index=index,total=len(targets))
-        item=argparse.Namespace(**{**vars(args),'automatic':True,'task':f'抓起桌面上的{PICK_LABELS[target]}，放入绿色容器'})
+        continuing=held is not None and index==1
+        item=argparse.Namespace(**{**vars(args),'automatic':True,'task':f'抓起桌面上的{PICK_LABELS[target]}，放入绿色容器',
+                                   'continue_held':continuing,'resume_grasp':args.resume_grasp if continuing else None})
         run_pick(item,config,target,auto_home=False)
     robot=Console(config)
     try:
@@ -915,7 +943,7 @@ def main():
         finally:
             robot.close()
         return
-    batch=None if args.continue_held or args.resume_grasp else requested_batch(args.task)
+    batch=None if args.continue_place or args.continue_release else requested_batch(args.task)
     if batch is not None:
         try:
             return run_batch(args,config,batch)
@@ -960,14 +988,18 @@ def run_pick(args,config,block,*,auto_home=True):
         prompt+='\nUse this exact first-cell API pattern, with only two positional arguments to goto:\nt=robot.task\nprint(robot.goto("left",t["grasp_xyz"]))\nprint(robot.gripper("left","close"))\nprint(robot.goto("left",t["lift_xyz"]))\nrobot.look("all")\n'
         prompt+='\nBefore lift_xyz, go to clear_xyz to lift straight clear of the table. The backend then gradually changes native wrist pitch for a reachable lift; do not provide your own pitch/yaw/roll.\n'
         if args.continue_held:
-            prompt+='\nThe grasp and close already executed. Continue holding: do NOT close or open again yet. First cell exactly: t=robot.task; print(robot.goto("left",t["clear_xyz"])); print(robot.goto("left",t["lift_xyz"])); robot.look("all"). Then inspect if the block lifted and continue placement.\n'
+            prompt=(f'You are Fast-RUA controlling a real NexArm already holding the {block}. '
+                    'Do not grasp or close again. First cell exactly: t=robot.task; print(robot.goto("left",t["clear_xyz"])); '
+                    'print(robot.goto("left",t["lift_xyz"])); robot.look("all"). Once the held object is visible, '
+                    'measure the green container, move to the returned place_xyz, and visually inspect before opening. '
+                    'After release use fresh images to finish.')
         if args.continue_place:
             prompt='You are Fast-RUA continuing a physical NexArm placement. The green block has ALREADY BEEN GRASPED AND LIFTED. Inspect the attached real camera images. Available tools: robot.measure("green container") returns a dict with place_xyz, robot.goto("left",xyz), robot.gripper("left","open"), robot.look("all"). Do NOT call lift, clear, grasp, home or close. First Python cell exactly: p=robot.measure("green container"); print(p); print(robot.goto("left",p["place_xyz"])); robot.look("all"). Inspect fresh real images to ensure the block is above the container opening. Then in the next Python cell open the gripper and look all. Finally inspect that the block is in the container. No pitch/yaw/roll/grip arguments to goto. Do not release until the view above the opening has been inspected.'
         if args.continue_release:
             prompt='You are Fast-RUA finishing a real NexArm pick/place. Grasp, lift and transfer already executed. Inspect BOTH attached CURRENT camera images. Determine whether the green block held by the gripper is above the green container opening. If it is above the opening, execute exactly: print(robot.gripper("left","open")); robot.look("all"). Inspect fresh images afterward and report whether the block is in the container. Do not move the arm or close again. If the placement is visibly unsafe, finish stuck. This is a real robot, not simulation.'
-        if args.automatic:
+        if args.automatic and not args.continue_held:
             prompt='You are Fast-RUA controlling a REAL NexArm with wrist D405, external RGB, and SAM3. Complete the one approved task: pick the upright green foam block outside the green container and place it inside. robot.task is a dictionary with measured hover_xyz, grasp_xyz, clear_xyz, lift_xyz. All xyz are metres in NexArm base. Use ONLY robot.goto("left",xyz), robot.gripper("left","open" or "close"), robot.look("all"), robot.measure("green container"). goto has TWO positional arguments; NEVER pass pitch/yaw/roll/grip/by or a third positional argument. The NexArm backend handles native wrist pitch for the lift. First Python cell exactly:\nt=robot.task\nprint(robot.goto("left",t["hover_xyz"]))\nprint(robot.goto("left",t["grasp_xyz"]))\nprint(robot.gripper("left","close"))\nprint(robot.goto("left",t["clear_xyz"]))\nprint(robot.goto("left",t["lift_xyz"]))\nrobot.look("all")\nInspect fresh images for successful lifting. If held, next measure green container (returns dict with place_xyz), move there, and look all. Inspect above the opening before opening the gripper in the next cell. Then look all and inspect the actual result. Never assume success from motion alone. No confirmation questions; valid tool calls execute immediately.'
-        if args.task and not observe_only:
+        if args.task and not (observe_only or args.continue_held):
             prompt=(
                 f'You are Fast-RUA controlling a real NexArm. Follow robot.task["instruction"]. '
                 f'SAM3 and D405 measured the requested {block}; the destination is the green container. '
