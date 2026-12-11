@@ -102,6 +102,11 @@ def locate(console,cameras,config,*,block='green block',destination='green conta
     # Two prompts can label the same region. Do not treat that region as
     # evidence for a container pose or for a block inside the container.
     conflicting=[item for item in containers if any(matching_masks(item.mask,part.mask) for part in masks)]
+    if conflicting:
+        separate=[item for item in containers if not any(item is match for match in conflicting)]
+        if separate and max(item.mask.sum() for item in separate)>2*max(item.mask.sum() for item in conflicting):
+            containers=separate
+            conflicting=[]
     if conflicting and destination=='green container' and block in PICK_LABELS:
         with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
             prompt={'red cylinder':'red cylindrical block','pink puck':'pink round puck'}.get(block,block.replace(' block',' foam block'))
@@ -178,11 +183,15 @@ def locate(console,cameras,config,*,block='green block',destination='green conta
         raise ScenePoseError(f'D405 定位与桌面高度不一致（目标高出桌面约 {height*1000:.0f} mm）')
     objects=on_table
     selected=max(objects,key=lambda o:o['top_z'])
-    if require_grasp and not any(item['grasp'] is not None for item in objects):
-        height=(selected['top_z']-table_z)*1000
-        emit(phase='perception',note=f'当前视角测得目标相对桌面高 {height:.1f} mm，尚未取得有效夹持截面。',
-             block=block,height_mm=height)
-        raise ScenePoseError('当前视角的原生深度不足以确认夹持截面')
+    if require_grasp:
+        feasible=[item for item in objects if item['grasp'] is not None]
+        if len(feasible)>1:
+            raise ScenePoseError('当前视角仍有多个可抓候选，需换视角区分目标')
+        if not feasible:
+            height=(selected['top_z']-table_z)*1000
+            emit(phase='perception',note=f'当前视角测得目标相对桌面高 {height:.1f} mm，尚未取得有效夹持截面。',
+                 block=block,height_mm=height)
+            raise ScenePoseError('当前视角的原生深度不足以确认夹持截面')
     if any(item['grasp'] is not None for item in objects):
         feedback=frame.metadata.get('robot_feedback')
         if feedback:

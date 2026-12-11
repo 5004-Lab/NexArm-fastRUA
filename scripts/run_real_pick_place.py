@@ -68,9 +68,17 @@ GREEN_RECEPTACLE_NAMES={
     'open green bin','green receptacle',
 }
 COUNTED_OBJECTS=r'([一二两三四0-9]+)\s*(?:个|块)\s*(?:积木|物体|物品)'
+COLOUR_TARGETS={'绿色':'green block','红色':'red cylinder','蓝色':'blue block',
+                '粉色':'pink puck','粉红色':'pink puck'}
 
 
 def requested_targets(task):
+    order=re.search(r'(?:按照|按)\s*((?:(?:粉红色|绿色|红色|蓝色|粉色)\s*[、,，和及与]?\s*){2,})',task)
+    if order:
+        colours=re.findall(r'粉红色|绿色|红色|蓝色|粉色',order[1])
+        labels=[COLOUR_TARGETS[colour] for colour in colours]
+        if len(set(labels))==len(labels):
+            return labels
     hits=[(match.start(),label) for label,pattern in TARGET_PATTERNS.items()
           if (match:=re.search(pattern,task.lower()))]
     return [label for _,label in sorted(hits)]
@@ -172,7 +180,8 @@ def tabletop_inventory(robot,targets=None,*,destination='green container',right_
             target_name=PICK_LABELS.get(label,label)
             trace_picture(camera.rgb,f'SAM3 · 容器外 · {target_name}',masks=outside,camera='external')
             if category is not None:
-                outside=[item for item in outside if any(matching_masks(item.mask,part.mask) for part in category)]
+                outside=[item for item in outside if item.score>=.78
+                         or any(matching_masks(item.mask,part.mask) for part in category)]
             if len(outside)>1:
                 raise ScenePoseError(f'桌面有多个{target_name}，当前任务无法唯一指定')
             if outside:
@@ -1306,6 +1315,8 @@ def main():
             raise MotionRefused(message)
         if destination in GREEN_RECEPTACLE_NAMES:
             destination='green container'
+        if batch is not None and batch[1] is not None and len(named)==batch[1]:
+            targets=named
         if len(targets)>1:
             if is_unlabelled_group(targets):
                 return run_batch(args,config,([],len(targets)),destination=destination)

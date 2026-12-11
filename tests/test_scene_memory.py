@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from nexarm_fastrua import scene_memory
+from scripts.run_real_pick_place import requested_batch
 
 
 def test_new_episode_reuses_only_positions_in_the_same_calibration(tmp_path, monkeypatch):
@@ -39,3 +40,10 @@ def test_partly_occluded_receptacle_requires_matching_visible_rim():
     assert scene_memory.match_receptacle(reference, outline, current, shifted) is None
     current[visible] = (0, 0, 0)
     assert scene_memory.match_receptacle(reference, outline, current, visible) is None
+
+
+def test_four_block_request_uses_inventory_or_preserves_colour_order():
+    assert requested_batch('把桌面上的四个积木依此按放入绿色盒子里。') == ([], 4)
+    assert requested_batch('把桌面上的四个积木按照绿色、红色、蓝色、粉红色依此按放入绿色盒子里。') == (
+        ['green block', 'red cylinder', 'blue block', 'pink puck'], 4,
+    )
