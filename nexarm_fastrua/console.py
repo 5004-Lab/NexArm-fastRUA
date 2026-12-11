@@ -435,10 +435,13 @@ class Console:
                 "warning": "No force/contact sensor; visually verify grasp"}
 
     def stop(self):
+        self._release_control("stop")
+
+    def _release_control(self, action):
         self._stop.set()
         if self.owned:
             try:
-                self.post("stop")
+                self.post(action)
             finally:
                 self.owned = False
 
@@ -447,6 +450,6 @@ class Console:
         if self._thread is not None:
             self._thread.join(2)
         try:
-            self.stop()
+            self._release_control("disarm")
         finally:
             self.http.close()

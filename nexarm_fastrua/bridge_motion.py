@@ -2,6 +2,7 @@
 
 import math
 import struct
+import time
 
 # Allow the encoder to alternate by a couple of counts at rest. This is
 # measured relative to another feedback sample, never to the goal.
@@ -16,6 +17,26 @@ MAX_TRIMS = 2
 def install_bridge_motion(server):
     """Use the installed driver's serial owner, geometry and stop handler."""
     class CalibratedController(server.Controller):
+        def act(self, action, client, data):
+            if action == "disarm":
+                with self.lock:
+                    now = time.monotonic()
+                    hold = getattr(self, "fastrua_hold", None)
+                    if (hold is not None and client is not None and self.owner == client and now < self.lease_end
+                            and self.bridge_ready and self.feedback_ok(now) and self.power_ok(now)
+                            and not (self.motion or self.policy_stream or self.task or self.pending or self.moving)
+                            and self.board is None and now >= self.in_flight_until
+                            and self.commands and list(self.commands[-1][1]) == hold["drive_target"]):
+                        actual = self.positions()
+                        if self.hold_within_tolerance(hold, actual):
+                            # Release command ownership without replacing the
+                            # servo's already checked, stationary setpoint.
+                            self.owner = self.limits = None
+                            self.report_arrival(hold, actual, "arrived", settled=True)
+                            self.message("控制已锁定，保持已到位姿态")
+                            return {}
+            return super().act(action, client, data)
+
         def set_motion_leg(self, motion, start, target):
             super().set_motion_leg(motion, start, target)
             self.fastrua_hold = None
@@ -36,15 +57,18 @@ def install_bridge_motion(server):
                 "leg": motion["phase_index"] + 1, "legs": len(motion["phases"]),
             }
 
-        def stop(self, now, lock, text):
-            motion = self.motion
+        def hold(self, now):
             hold = getattr(self, "fastrua_hold", None)
             if hold is not None:
                 self.fastrua_hold = None
                 if self.feedback_ok(now):
                     self.moving.update(i + 1 for i in hold["active_axes"])
-                    if not motion:
+                    if not self.motion:
                         self.report_arrival(hold, self.positions(), "interrupted")
+            super().hold(now)
+
+        def stop(self, now, lock, text):
+            motion = self.motion
             if motion and self.feedback is not None:
                 prior = getattr(self, "fastrua_arrival", {})
                 if prior.get("status") != "not_reached":
@@ -189,6 +213,10 @@ def install_bridge_motion(server):
         def encoder_changed(actual, previous):
             return any(abs(a - b) > ENCODER_JITTER_COUNTS for a, b in zip(actual, previous))
 
+        @staticmethod
+        def hold_within_tolerance(hold, actual):
+            return all(abs(actual[i] - hold["target"][i]) <= hold["tolerance_ticks"] for i in hold["active_axes"])
+
         def prepare_bridge(self, link, now):
             if self.bridge_started is None:
                 self.transmit(link, server.packet(server.BRIDGE_MODE, b"\x01"))
@@ -245,11 +273,13 @@ def install_bridge_motion(server):
             hold = getattr(self, "fastrua_hold", None)
             if hold is None or self.motion or self.policy_stream or self.task:
                 return
+            if not self.commands or list(self.commands[-1][1]) != hold["drive_target"]:
+                self.fastrua_hold = None
+                return
             if not self.feedback_ok(now):
                 return
             actual = self.positions()
-            drift = any(abs(actual[i] - hold["target"][i]) > hold["tolerance_ticks"] for i in hold["active_axes"])
-            if not drift:
+            if self.hold_within_tolerance(hold, actual):
                 hold["hold_drift_at"] = None
             elif hold["hold_drift_at"] is None:
                 hold["hold_drift_at"] = self.last_feedback
