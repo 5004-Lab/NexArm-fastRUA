@@ -63,20 +63,20 @@ def matching_masks(left,right):
     return bool(union and np.count_nonzero(left&right)/union>=.85)
 
 
-def locate(console,cameras,config,*,block='green block',grasp_refinement=False):
+def locate(console,cameras,config,*,block='green block',destination='green container',grasp_refinement=False):
     frame=cameras.capture('head',refresh=True)
     _,transform=cameras.calibration(frame=frame)
     k=frame.metadata['intrinsics']
     with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
         masks=sam.segment(frame.rgb,text=block,min_score=.6)
-        containers=[] if grasp_refinement else sam.segment(frame.rgb,text='green container',min_score=.6)
+        containers=[] if grasp_refinement else sam.segment(frame.rgb,text=destination,min_score=.6)
     trace_picture(frame.rgb,f'SAM3 · {block} · D405',masks=masks)
     if not grasp_refinement:
-        trace_picture(frame.rgb,'SAM3 · green container',masks=containers)
+        trace_picture(frame.rgb,f'SAM3 · {destination}',masks=containers)
     # Two prompts can label the same region. Do not treat that region as
     # evidence for a container pose or for a block inside the container.
     conflicting=[item for item in containers if any(matching_masks(item.mask,part.mask) for part in masks)]
-    if conflicting:
+    if conflicting and destination=='green container' and block in PICK_LABELS:
         with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
             prompt={'red cylinder':'red cylindrical block','pink puck':'pink round puck'}.get(block,block.replace(' block',' foam block'))
             parts=sam.segment(frame.rgb,text=prompt,min_score=.6)
@@ -95,7 +95,7 @@ def locate(console,cameras,config,*,block='green block',grasp_refinement=False):
         y,x=np.where(container_mask&np.isfinite(frame.depth)&(frame.depth>.08)&(frame.depth<1))
         if len(x)>=100:
             z=frame.depth[y,x];p=np.c_[(x-k['ppx'])*z/k['fx'],(y-k['ppy'])*z/k['fy'],z];p=p@transform[:3,:3].T+transform[:3,3]
-            opening=container_opening(p)
+            opening=container_opening(p,observed_outline=destination!='green container')
             if opening:
                 frame.metadata['scene_container']=opening
     outside_masks=outside_container(masks,container_footprint(containers))
@@ -125,7 +125,7 @@ def locate(console,cameras,config,*,block='green block',grasp_refinement=False):
         external=cameras.capture('external',refresh=True)
         with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
             seen=sam.segment(external.rgb,text=block,min_score=.6)
-            bins=sam.segment(external.rgb,text='green container',min_score=.6) if seen else []
+            bins=sam.segment(external.rgb,text=destination,min_score=.6) if seen else []
         trace_picture(external.rgb,f'SAM3 · {block} · 外部相机',masks=seen,camera='external')
         if outside_container(seen,container_footprint(bins)):
             raise ScenePoseError(f'外部相机识别到容器外的{target}，腕部 D405 当前未看到它')

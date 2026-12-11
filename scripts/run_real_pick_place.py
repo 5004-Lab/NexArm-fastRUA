@@ -21,6 +21,17 @@ from nexarm_fastrua.bridge_motion import PRECISION_TICKS, TRANSIT_TICKS
 from nexarm_fastrua.grasp_geometry import container_opening
 
 
+REAL_TOOLS=[
+    tool if tool['function']['name']!='finish' else {
+        'type':'function','function':{
+            'name':'finish','description':'Report the result observed on the physical robot.',
+            'parameters':{'type':'object','properties':{
+                'status':{'type':'string','enum':['success','failed','stuck']},
+                'summary':{'type':'string'}},'required':['status','summary']}}}
+    for tool in TOOLS
+]
+
+
 def requested_park(task):
     if not task:
         return False
@@ -80,20 +91,72 @@ def requested_batch(task):
     return None
 
 
-def tabletop_inventory(robot,targets=None):
+def resolve_transfer(config,task):
+    """Ask Fast-RUA for the ordered SAM3 descriptions of a tabletop transfer."""
+    from nexarm_fastrua.model_runtime import ensure_models
+
+    ensure_models(config['model_url'],lambda phase,note:emit(phase=phase,note=note))
+    conversation=Conversation(
+        'Read the human instruction. Use describe_transfer to identify its requested actions. '
+        'A transfer means picking tabletop objects and putting them into one visible open receptacle. '
+        'Copy the requested pickup order and translate visually distinctive object descriptions into English '
+        'for SAM3. Keep color and shape. A reset before or after the transfer is supported. '
+        'Return no targets and an empty destination for observations, prohibitions, unclear references, '
+        'other kinds of motion, or mixed tasks that this skill cannot execute. Never invent objects or destinations.'
+    )
+    conversation.user(task)
+    tool={'type':'function','function':{
+        'name':'describe_transfer','description':'Report the requested objects and their open receptacle.',
+        'parameters':{'type':'object','properties':{
+            'targets':{'type':'array','items':{'type':'string'}},
+            'destination':{'type':'string'}},'required':['targets','destination']}}}
+    with httpx.Client(timeout=60,trust_env=False) as api:
+        response=api.post(config['model_url']+'/v1/chat/completions',json={
+            'model':config['model'],'messages':conversation.wire(),'tools':[tool],
+            'temperature':0,'max_tokens':256}).raise_for_status().json()
+    message=response['choices'][0]['message']
+    for call in message.get('tool_calls') or []:
+        function=call['function']
+        if function['name']!='describe_transfer':
+            continue
+        plan=function['arguments']
+        if isinstance(plan,str):
+            plan=json.loads(plan)
+        targets=plan.get('targets')
+        destination=plan.get('destination')
+        if (isinstance(targets,list) and 1<=len(targets)<=8 and isinstance(destination,str)
+                and all(isinstance(label,str) and 0<len(label.strip())<=120 for label in [*targets,destination])):
+            targets=[label.strip().casefold() for label in targets]
+            destination=destination.strip().casefold()
+            if len(set(targets))==len(targets) and destination not in targets:
+                emit(phase='task_plan',note='Fast-RUA 已解析物体顺序和目标容器。',targets=targets,destination=destination)
+                return targets,destination
+    return None
+
+
+def transfer_instruction(task):
+    text=task.casefold()
+    if re.search(r'(?:是否|有没有)\s*(?:已经)?放|(?:不要|禁止|别)\s*(?:抓|夹|拿|放|把|将|移动)|\bdo not (?:pick|grasp|place|put|drop)\b',text):
+        return False
+    return bool(re.search(r'(?:抓|夹|拿|把|将|\bpick\b|\bgrasp\b|\bput\b|\bplace\b|\bdrop\b)',text)
+                and re.search(r'放|投|\bput\b|\bplace\b|\bdrop\b',text))
+
+
+def tabletop_inventory(robot,targets=None,*,destination='green container'):
     camera=Cameras(robot,robot.config).capture('external',refresh=True)
     with Sam3Client(robot.config['sam3_url'],timeout_s=15) as sam:
-        bins=sam.segment(camera.rgb,text='green container',min_score=.6)
+        bins=sam.segment(camera.rgb,text=destination,min_score=.6)
         footprint=container_footprint(bins)
         if footprint is None:
-            raise ScenePoseError('外部相机未确认绿色容器，无法核对剩余物体')
+            raise ScenePoseError('外部相机未确认目标容器，无法核对剩余物体')
         candidates=[]
         for label in targets or PICK_LABELS:
             masks=sam.segment(camera.rgb,text=label,min_score=.6)
             outside=outside_container(masks,footprint)
-            trace_picture(camera.rgb,f'SAM3 · 容器外 · {PICK_LABELS[label]}',masks=outside,camera='external')
+            target_name=PICK_LABELS.get(label,label)
+            trace_picture(camera.rgb,f'SAM3 · 容器外 · {target_name}',masks=outside,camera='external')
             if len(outside)>1:
-                raise ScenePoseError(f'桌面有多个{PICK_LABELS[label]}，当前任务无法唯一指定')
+                raise ScenePoseError(f'桌面有多个{target_name}，当前任务无法唯一指定')
             if outside:
                 candidate=outside[0]
                 if any(matching_masks(candidate.mask,prior.mask) for _,prior in candidates):
@@ -177,7 +240,7 @@ def recent_pick_view(block):
     return None
 
 
-def recent_container_geometry():
+def recent_container_geometry(destination):
     if DIRECTORY is None:
         return
     for path in sorted(DIRECTORY.parent.glob('*/events.jsonl'),reverse=True)[:12]:
@@ -190,9 +253,11 @@ def recent_container_geometry():
         for event in entries:
             if event.get('phase')=='observation' and event.get('camera')=='external':
                 reference=event.get('path')
-            if event.get('opening_xy') and event.get('rim_z') is not None and reference:
+            if (event.get('opening_xy') and event.get('rim_z') is not None and reference
+                    and event.get('destination','green container')==destination):
                 opening=np.asarray(event['opening_xy'],dtype=float)
-                if opening.shape!=(4,2) or not np.isfinite(opening).all():
+                if (opening.ndim!=2 or opening.shape[1]!=2 or len(opening)<3
+                        or not np.isfinite(opening).all()):
                     continue
                 image=path.parent/(event.get('external_reference') or reference)
                 if image.is_file():
@@ -201,9 +266,9 @@ def recent_container_geometry():
         yield from reversed(geometry)
 
 
-def locate_for_pick(robot,cameras,config,block,*,automatic):
+def locate_for_pick(robot,cameras,config,block,*,automatic,destination='green container'):
     try:
-        return locate(robot,cameras,config,block=block)
+        return locate(robot,cameras,config,block=block,destination=destination)
     except ScenePoseError as exc:
         observation=config.get('observation_pose_pulses')
         if not automatic or observation is None:
@@ -229,7 +294,7 @@ def locate_for_pick(robot,cameras,config,block,*,automatic):
             retreat.follow_route(state,route,None)
             cameras.invalidate()
             try:
-                return locate(robot,cameras,config,block=block)
+                return locate(robot,cameras,config,block=block,destination=destination)
             except ScenePoseError as exc:
                 reason=str(exc)
     host=Hover(robot,cameras,None,[],None,True)
@@ -268,7 +333,7 @@ def locate_for_pick(robot,cameras,config,block,*,automatic):
                  actual_xyz=(np.asarray(state['tcp'])/1000).tolist())
         cameras.invalidate()
         try:
-            return locate(robot,cameras,config,block=block)
+            return locate(robot,cameras,config,block=block,destination=destination)
         except ScenePoseError as exc:
             reason=str(exc)
     reference=np.asarray(observation)*native.slope[:5]+native.intercept[:5]
@@ -295,7 +360,7 @@ def locate_for_pick(robot,cameras,config,block,*,automatic):
         cameras.invalidate()
         emit(phase='perception',note=f'SAM3 · {block} · 第 {planned_views} 个自动视角')
         try:
-            return locate(robot,cameras,config,block=block)
+            return locate(robot,cameras,config,block=block,destination=destination)
         except ScenePoseError as exc:
             reason=str(exc)
     if not planned_views:
@@ -340,6 +405,7 @@ class PickPlace(Hover):
         self.observe_only=False
         self.release_before=None
         self.block='green block'
+        self.destination='green container'
         self.instruction='Pick the upright green block outside the container and place it in the green container.'
 
     def route_cost(self,state,route):
@@ -656,7 +722,7 @@ class PickPlace(Hover):
             self.remember_container(measurement[0])
             self.container_reference_rgb=self.cameras.capture('external',refresh=True).rgb.copy()
             reference=trace_picture(self.container_reference_rgb,'容器开口测量参考',camera='external')
-            emit(phase='container_geometry',opening_xy=self.container_opening,rim_z=self.container_rim_z,
+            emit(phase='container_geometry',opening_xy=self.container_opening,rim_z=self.container_rim_z,destination=self.destination,
                  external_reference=reference)
         route,clearance_z,pitch=self.approach_plan(state,np.asarray(state['tcp'])/1000)
         self.hover_preview=(np.asarray(state['feedback'])[:,0],route,clearance_z,pitch)
@@ -668,7 +734,7 @@ class PickPlace(Hover):
         current=self.cameras.capture('external',refresh=True).rgb
         matched_opening=None
         with Sam3Client(self.robot.config['sam3_url'],timeout_s=30) as sam:
-            after=sam.segment(current,text='green container',min_score=.6)
+            after=sam.segment(current,text=self.destination,min_score=.6)
             if not after:
                 raise ScenePoseError('外部相机当前未确认容器位置')
             current_mask=max(after,key=lambda m:m.score).mask
@@ -678,7 +744,7 @@ class PickPlace(Hover):
                     sources.append((self.container_reference_rgb,None))
                 elif self.container_reference is not None:
                     sources.append((Path(self.container_reference),None))
-            for reference,opening in [*sources,*list(recent_container_geometry())[:3]]:
+            for reference,opening in [*sources,*list(recent_container_geometry(self.destination))[:3]]:
                 rgb=np.asarray(Image.open(reference).convert('RGB')) if isinstance(reference,Path) else reference
                 before=sam.segment(rgb,text='green container',min_score=.6)
                 if not before:
@@ -730,6 +796,11 @@ class PickPlace(Hover):
             fixed_routes.append((self.route_cost(state,route)-4000*inset,target))
         if fixed_routes:
             return min(fixed_routes,key=lambda option:option[0])[1]
+        # Shorter reach and a lower release height reduce the elbow excursion
+        # under load. The clearance floor is still enforced over the full route.
+        candidates.sort(key=lambda target:np.linalg.norm(target[:2])+.8*target[2]
+                        +.2*np.linalg.norm(target-origin)
+                        -.4*cv2.pointPolygonTest(outline,tuple(target[:2]),True))
         for target in candidates:
             try:
                 self.carry_path(state,target,clearance_z=clearance)
@@ -766,7 +837,7 @@ class PickPlace(Hover):
         self.remember_container(opening)
         self.place=self.reachable_release(self.robot.state(),self.cached_container)
         emit(phase='container_measured',place_xyz=self.place.tolist(),score=score,
-             opening_xy=self.container_opening,rim_z=self.container_rim_z)
+             opening_xy=self.container_opening,rim_z=self.container_rim_z,destination=self.destination)
         return {'place_xyz':self.place.tolist(),'native_depth_points':count,'note':'Release above the container opening; do not insert into it'}
 
     def remember_container(self,opening):
@@ -778,8 +849,8 @@ class PickPlace(Hover):
         f=self.cameras.capture('head',refresh=True)
         _,t=self.cameras.calibration(frame=f)
         with Sam3Client(self.robot.config['sam3_url'],timeout_s=30) as sam:
-            masks=sam.segment(f.rgb,text='green container',min_score=.6)
-        trace_picture(f.rgb,'SAM3 · green container',masks=masks)
+            masks=sam.segment(f.rgb,text=self.destination,min_score=.6)
+        trace_picture(f.rgb,f'SAM3 · {self.destination}',masks=masks)
         if not masks:return None
         mask=max(masks,key=lambda m:m.score)
         interior=cv2.erode(mask.mask.astype(np.uint8),np.ones((5,5),np.uint8)).astype(bool)
@@ -787,7 +858,7 @@ class PickPlace(Hover):
         if len(x)<100:return None
         z=f.depth[y,x];k=f.metadata['intrinsics'];p=np.c_[(x-k['ppx'])*z/k['fx'],(y-k['ppy'])*z/k['fy'],z]
         p=p@t[:3,:3].T+t[:3,3]
-        opening=container_opening(p)
+        opening=container_opening(p,observed_outline=self.destination!='green container')
         return (opening,len(p),float(mask.score)) if opening is not None else None
 
     def set_jaws(self,state,goal,*,closing=False):
@@ -810,7 +881,8 @@ class PickPlace(Hover):
                 raise RuntimeError('夹爪张开幅度未到位，已停止下探。')
             emit(phase='gripper_prepared',note='悬停位置夹爪已张开。',actual_pulse=opened['feedback'][5][0])
         try:
-            _,objects,_=locate(self.robot,self.cameras,self.robot.config,block=self.block,grasp_refinement=True)
+            _,objects,_=locate(self.robot,self.cameras,self.robot.config,block=self.block,
+                               destination=self.destination,grasp_refinement=True)
         except ScenePoseError as exc:
             emit(phase='grasp_measured',note=f'悬停复测时腕部视野受限，采用初始 RGB-D 抓取点。{exc}',
                  goal=self.grasp.tolist())
@@ -860,7 +932,7 @@ class PickPlace(Hover):
         with Sam3Client(self.robot.config['sam3_url'],timeout_s=10) as sam:
             initial=sam.segment(before,text=self.block,min_score=.6)
             placed=sam.segment(after,text=self.block,min_score=.6)
-            containers=sam.segment(after,text='green container',min_score=.6)
+            containers=sam.segment(after,text=self.destination,min_score=.6)
         footprint=container_footprint(containers)
         if footprint is None:
             return None
@@ -891,7 +963,7 @@ class PickPlace(Hover):
             if self.closed:
                 instruction=f'The {self.block} is already held. Do not pick again. '
                 if self.place_only:
-                    instruction+='Measure the green container, move to its returned place_xyz, inspect, then release.'
+                    instruction+=f'Measure {self.destination}, move to its returned place_xyz, inspect, then release.'
                 else:
                     instruction+='Use clear_xyz then lift_xyz, observe, and transfer to the measured container.'
                 return {'instruction':instruction,'block':self.block,'stage':'place' if self.place_only else 'carry',
@@ -900,18 +972,22 @@ class PickPlace(Hover):
             return {'instruction':self.instruction,'block':self.block,'hover_xyz':self.hover.tolist(),'grasp_xyz':self.requested_grasp.tolist(),'clear_xyz':self.clear.tolist(),'lift_xyz':self.lift.tolist(),'position_uncertainty_mm':15,'holding_sensor':False}
         if name=='measure':
             target=str(args[0]).strip().casefold()
-            target={'pink cylinder':'pink puck','red block':'red cylinder'}.get(target,target)
-            if target=='green container' and not self.observe_only:return self.container()
-            if target in PICK_LABELS or target=='green container':
+            alias={'pink cylinder':'pink puck','red block':'red cylinder'}.get(target)
+            if alias==self.block and target!=self.destination:
+                target=alias
+            if target==self.destination and not self.observe_only:return self.container()
+            if self.observe_only or target in (self.block,self.destination) or target in PICK_LABELS:
+                if not target or len(target)>120:
+                    raise ValueError('Provide an object description of up to 120 characters')
                 f=self.cameras.capture('external',refresh=True)
                 with Sam3Client(self.robot.config['sam3_url'],timeout_s=30) as sam:
                     masks=sam.segment(f.rgb,text=target,min_score=.6)
-                    bins=sam.segment(f.rgb,text='green container',min_score=.6) if target!='green container' else []
+                    bins=sam.segment(f.rgb,text=self.destination,min_score=.6) if target!=self.destination else []
                 trace_picture(f.rgb,f'SAM3 · {target} · 外部相机',masks=masks,camera='external')
-                if bins:trace_picture(f.rgb,'SAM3 · green container · 外部相机',masks=bins,camera='external')
+                if bins:trace_picture(f.rgb,f'SAM3 · {self.destination} · 外部相机',masks=bins,camera='external')
                 region=container_footprint(bins)
                 return {'camera':'external','coordinate_frame':'pixels','gripper_open':self.robot.state()['feedback'][5][0]<1250,'objects':[{'box':list(map(int,m.box)),'score':float(m.score),'in_container_projection':float((m.mask&region).sum()/max(1,m.mask.sum())) if region is not None else None} for m in masks]}
-            raise RuntimeError('Available SAM3 targets: '+', '.join((*PICK_LABELS,'green container')))
+            raise RuntimeError(f'Measure the active target {self.block!r} or destination {self.destination!r}')
         if name=='gripper':
             if self.released or (self.closed and args[1]=='close'):
                 raise MotionRefused('当前抓放阶段不允许重复夹取或松爪')
@@ -923,7 +999,7 @@ class PickPlace(Hover):
             stage=next((key for key,value in waypoints.items() if value is not None and np.linalg.norm(point-value)<.002),None)
             if stage is None:raise RuntimeError('Use one of the measured task waypoints')
             if self.released or (self.closed and stage in ('hover','grasp')) or (self.place_only and stage!='place'):
-                raise MotionRefused('The object is already held or released. For placement use p = robot.measure("green container"); robot.goto("left", p["place_xyz"]).')
+                raise MotionRefused(f'The object is already held or released. For placement use p = robot.measure({self.destination!r}); robot.goto("left", p["place_xyz"]).')
             self.motion_stage=stage
             self.goal=point
             if stage in ('lift','place'):
@@ -958,7 +1034,7 @@ class PickPlace(Hover):
         return super().dispatch(name,args,kwargs)
 
 
-def run_batch(args,config,batch):
+def run_batch(args,config,batch,*,destination='green container'):
     from nexarm_fastrua.model_runtime import ensure_models
     ensure_models(config['model_url'],lambda phase,note:emit(phase=phase,note=note))
     requested,count=batch
@@ -971,17 +1047,18 @@ def run_batch(args,config,batch):
             robot.check_joint_readiness(robot.state())
             if abs(robot.state()['feedback'][5][0]-GRIPPER_OPEN_PULSE)<=12:
                 raise MotionRefused('夹爪已张开，不能从持物阶段续跑')
-        targets=tabletop_inventory(robot,requested[1:] if held else requested)
+        targets=tabletop_inventory(robot,requested[1:] if held else requested,destination=destination)
         if requested:
             if not set(requested[1:] if held else requested).issubset(targets):
-                raise ScenePoseError('有指定物体未在绿色容器外找到')
+                raise ScenePoseError('有指定物体未在目标容器外找到')
             targets=requested
         if not targets or (count is not None and len(targets)!=count):
             count_note=f'任务要求 {count} 个，' if count is not None else ''
             raise ScenePoseError(f'{count_note}当前识别到 {len(targets)} 个符合条件的物体')
-        emit(phase='batch_plan',note='依次抓放：'+'、'.join(PICK_LABELS[target] for target in targets),targets=targets)
+        emit(phase='batch_plan',note='依次抓放：'+'、'.join(PICK_LABELS.get(target,target) for target in targets),
+             targets=targets,destination=destination)
         if held:
-            emit(phase='batch_resume',note=f'从仍夹持的{PICK_LABELS[held]}续跑，后续顺序不变。')
+            emit(phase='batch_resume',note=f'从仍夹持的{PICK_LABELS.get(held,held)}续跑，后续顺序不变。')
         else:
             return_to_initial(robot,when='before_batch',empty=True)
     finally:
@@ -990,15 +1067,16 @@ def run_batch(args,config,batch):
         if index>1:
             observer=Console(config)
             try:
-                if target not in tabletop_inventory(observer,[target]):
-                    raise ScenePoseError(f'{PICK_LABELS[target]}已不在桌面上的可见位置')
+                if target not in tabletop_inventory(observer,[target],destination=destination):
+                    raise ScenePoseError(f'{PICK_LABELS.get(target,target)}已不在桌面上的可见位置')
             finally:
                 observer.close()
-        emit(phase='batch_item',note=f'第 {index}/{len(targets)} 个 · {PICK_LABELS[target]}',block=target,index=index,total=len(targets))
+        name=PICK_LABELS.get(target,target)
+        emit(phase='batch_item',note=f'第 {index}/{len(targets)} 个 · {name}',block=target,index=index,total=len(targets))
         continuing=held is not None and index==1
-        item=argparse.Namespace(**{**vars(args),'automatic':True,'task':f'抓起桌面上的{PICK_LABELS[target]}，放入绿色容器',
+        item=argparse.Namespace(**{**vars(args),'automatic':True,'task':f'抓起桌面上的{name}，放入 {destination}',
                                    'continue_held':continuing,'resume_grasp':args.resume_grasp if continuing else None})
-        run_pick(item,config,target,auto_home=False)
+        run_pick(item,config,target,auto_home=False,destination=destination)
     robot=Console(config)
     try:
         return_to_initial(robot,when='after_batch',empty=True)
@@ -1031,10 +1109,21 @@ def main():
             emit(phase='failed',note=str(exc))
             raise
     block=requested_block(args.task)
+    if (args.automatic and args.task and not block and not (args.continue_held or args.resume_grasp)
+            and transfer_instruction(args.task)):
+        transfer=resolve_transfer(config,args.task)
+        if transfer is None:
+            message='任务未解析为明确的桌面物体和开口容器，无法执行该动作。'
+            emit(phase='failed',note=message)
+            raise MotionRefused(message)
+        targets,destination=transfer
+        if len(targets)>1:
+            return run_batch(args,config,(targets,len(targets)),destination=destination)
+        return run_pick(args,config,targets[0],destination=destination)
     return run_pick(args,config,block)
 
 
-def run_pick(args,config,block,*,auto_home=True):
+def run_pick(args,config,block,*,auto_home=True,destination='green container'):
     observe_only=bool(args.task and block is None)
     robot=Console(config);cameras=Cameras(robot,config);kernel=None
     try:
@@ -1047,7 +1136,7 @@ def run_pick(args,config,block,*,auto_home=True):
             frame=cameras.capture('head',refresh=True);objects=[]
         else:
             emit(phase='perception',note=f'SAM3 · {block} · D405')
-            frame,objects,_=locate_for_pick(robot,cameras,config,block,automatic=args.automatic)
+            frame,objects,_=locate_for_pick(robot,cameras,config,block,automatic=args.automatic,destination=destination)
         s=robot.state();current=np.array(s['tcp'])/1000
         # Onsite confirmation fixes the aligned XY. The tall block leaves ample
         # table clearance while the fingers engage its upper part.
@@ -1055,7 +1144,9 @@ def run_pick(args,config,block,*,auto_home=True):
         if objects:
             candidates=[o for o in objects if o['grasp'] is not None]
             if not candidates:
-                raise ScenePoseError('识别到积木，但未测得高于桌面净空的有效抓取截面。')
+                raise ScenePoseError('识别到目标，但未测得高于桌面净空的有效抓取截面。')
+            if len(candidates)>1 and (block not in PICK_LABELS or destination!='green container'):
+                raise ScenePoseError('目标描述匹配了多个可抓物体，需要能唯一定位的描述。')
             selected=max(candidates,key=lambda o:o['top_z'])
             measured=np.asarray(selected['grasp']['grasp_xyz'])
             grasp[2]=measured[2]
@@ -1108,17 +1199,20 @@ def run_pick(args,config,block,*,auto_home=True):
         if observe_only:
             prompt=(
                 'You are Fast-RUA observing a real NexArm. Read the user task in robot.task["instruction"]. '
-                'Use robot.look("all"), robot.state() or robot.measure(target) with one of: '
-                'blue block, green block, red cylinder, pink puck, green container. '
+                'Use robot.look("all"), robot.state() or robot.measure(target) with a concise '
+                'English visual description of any requested object. '
                 'Answer observation requests from the evidence and finish with the actual result.'
             )
         if args.verify_only:
             prompt='You are Fast-RUA inspecting the actual result of a completed physical NexArm pick/place. The gripper already opened above the green container. Inspect BOTH current real images: determine whether the transferred green block is visible inside the green container and the gripper is empty. Do NOT move anything. Tools allowed: robot.look("all"), robot.measure("green block") returns external RGB pixel detections, robot.state(). Then call finish(status="success" or "failed" or "stuck", summary="what the real images show"). Never call goto or gripper during inspection. Do not assume success merely because commands completed.'
         if not observe_only and not args.continue_release:
             prompt+='\nIn goto receipts, reached reports nominal TCP accuracy. Continue to the next task waypoint after stage_complete is true. For grasp and release, follow the actual pose and live images.'
+        if destination!='green container':
+            prompt=prompt.replace('green container',destination)
         conversation=Conversation(prompt,images_max=4,images_low=2);host=PickPlace(robot,cameras,objects,grasp,lift,conversation)
         if args.task:host.instruction=args.task
         if block:host.block=block
+        host.destination=destination
         host.closed=args.continue_held
         if args.continue_held and args.resume_grasp:
             host.gripped_at=np.asarray(args.resume_grasp)
@@ -1169,7 +1263,7 @@ def run_pick(args,config,block,*,auto_home=True):
         with httpx.Client(timeout=180,trust_env=False) as api:
             for turn in range(6):
                 emit(phase='model_request',turn=turn+1)
-                conversation.trim();response=api.post(config['model_url']+'/v1/chat/completions',json={'model':config['model'],'messages':conversation.wire(),'tools':TOOLS,'max_tokens':512,'temperature':0}).raise_for_status().json()
+                conversation.trim();response=api.post(config['model_url']+'/v1/chat/completions',json={'model':config['model'],'messages':conversation.wire(),'tools':REAL_TOOLS,'max_tokens':512,'temperature':0}).raise_for_status().json()
                 message=response['choices'][0]['message'];calls=message.get('tool_calls') or []
                 emit(phase='model_decision',turn=turn+1,message=message,timing=response.get('timing'));conversation.assistant(message.get('content') or '',calls)
                 for call in calls:
@@ -1190,7 +1284,7 @@ def run_pick(args,config,block,*,auto_home=True):
                                 return finish(verified)
                     if cell.error:
                         if host.action_count>before_actions:raise RuntimeError(cell.error)
-                        next_call=' The object is already lifted. Use p = robot.measure("green container"); robot.goto("left", p["place_xyz"]); robot.look("all").' if host.place_only and not host.released else ''
+                        next_call=f' The object is already lifted. Use p = robot.measure({destination!r}); robot.goto("left", p["place_xyz"]); robot.look("all").' if host.place_only and not host.released else ''
                         conversation.user('This cell did not perform any physical action. Correct the failed read or call signature using the error. Start with t = robot.task if the task coordinates are missing. goto signature is robot.goto("left",xyz), no pitch/yaw/roll or third positional argument. Do not repeat a physical grasp or release that already completed; inspect images to decide the next step.'+next_call)
                 if host.attached:conversation.user('Fresh physical execution images. Check the actual outcome.',host.attached[:]);host.attached.clear()
                 if not calls:

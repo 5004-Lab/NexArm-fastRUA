@@ -3,7 +3,7 @@ import cv2
 import numpy as np
 
 
-def container_opening(points):
+def container_opening(points, *, observed_outline=False):
     """Fit a tabletop opening from depth near the observed upper rim."""
     if len(points)<100:
         return None
@@ -14,8 +14,16 @@ def container_opening(points):
     box=cv2.minAreaRect(rim.astype(np.float32))
     if not all(.04<=side<=.30 for side in box[1]):
         return None
-    return {'center':[float(box[0][0]),float(box[0][1]),rim_z],
-            'top_z':rim_z,'opening_xy':cv2.boxPoints(box).tolist()}
+    outline=cv2.boxPoints(box)
+    center=np.asarray(box[0])
+    if observed_outline:
+        hull=cv2.convexHull(rim.astype(np.float32))
+        outline=cv2.approxPolyDP(hull,.003,True).reshape(-1,2)
+        if len(outline)<3 or cv2.contourArea(outline)<.0016:
+            return None
+        moments=cv2.moments(outline)
+        center=np.array([moments['m10'],moments['m01']])/moments['m00']
+    return {'center':[*center.tolist(),rim_z],'top_z':rim_z,'opening_xy':outline.tolist()}
 
 
 def block_grasp(points, table_z, clearance):
