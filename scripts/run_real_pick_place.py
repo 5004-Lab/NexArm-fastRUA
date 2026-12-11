@@ -48,8 +48,16 @@ def requested_targets(task):
 
 
 def is_pick_place(task):
-    return all(re.search(pattern,task.lower()) for pattern in (
-        r'绿色?\s*容器|\bgreen container\b',r'抓|夹|拿|\bpick\b|\bgrasp\b',r'放|投|\bplace\b|\bput\b|\bdrop\b'))
+    text=task.lower()
+    if not re.search(r'绿色?\s*容器|\bgreen container\b',text) or not re.search(r'放|投|\bplace\b|\bput\b|\bdrop\b',text):
+        return False
+    if re.search(r'^\s*(?:请\s*)?(?:观察|查看|看一下|确认|check if\b)',text) or re.search(
+            r'(?:是否|有没有)\s*(?:已经)?放|(?:不要|别)\s*(?:抓|夹|拿|放|把)|\bdo not (?:pick|grasp|place|put|drop)\b',text):
+        return False
+    if re.search(r'抓|夹|拿|\bpick\b|\bgrasp\b',text):
+        return True
+    delivery=re.search(r'(?:把|将)[^。！？\n]*(?:放进|放入|放到|投入)|依次(?:放进|放入|放到)|\b(?:put|place|drop)\b',text)
+    return bool(delivery and requested_targets(task))
 
 
 def requested_block(task):
