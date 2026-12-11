@@ -53,6 +53,10 @@ class TrajectoryIncomplete(MotionRefused):
     """The controller stopped a timed-out trajectory and still has feedback."""
 
 
+class SettledShortfall(MotionRefused):
+    """A checked joint move stopped short with valid encoder feedback."""
+
+
 def vector(value, length=3):
     if isinstance(value, (str, bytes)):
         raise ValueError("Expected a finite numeric vector")
@@ -260,6 +264,10 @@ class Console:
                     if (reason.endswith("（轨迹未执行完毕）") and s.get("connected")
                             and s.get("power_ok") and not moving):
                         raise TrajectoryIncomplete(reason)
+                    outcome=s.get("fastrua_motion_outcome") or {}
+                    if (reason.startswith("关节运动停稳未到位（") and outcome.get("status")=="not_reached"
+                            and outcome.get("settled") and s.get("connected") and s.get("power_ok") and not moving):
+                        raise SettledShortfall(reason)
                     raise MotionRefused(reason)
                 if not s.get("connected") or not s.get("power_ok"):
                     raise MotionRefused(s.get("result") or "机械臂反馈或供电中断")

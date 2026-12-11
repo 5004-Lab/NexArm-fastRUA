@@ -54,6 +54,11 @@ def outside_container(detections,footprint):
             if (item.mask&footprint).sum()/max(1,item.mask.sum())<=.3]
 
 
+def matching_masks(left,right):
+    union=np.count_nonzero(left|right)
+    return bool(union and np.count_nonzero(left&right)/union>=.85)
+
+
 def locate(console,cameras,config,*,block='green block',grasp_refinement=False):
     frame=cameras.capture('head',refresh=True)
     _,transform=cameras.calibration(frame=frame)
@@ -64,6 +69,13 @@ def locate(console,cameras,config,*,block='green block',grasp_refinement=False):
     trace_picture(frame.rgb,f'SAM3 · {block} · D405',masks=masks)
     if not grasp_refinement:
         trace_picture(frame.rgb,'SAM3 · green container',masks=containers)
+    # Two prompts can label the same region. Do not treat that region as
+    # evidence for a container pose or for a block inside the container.
+    conflicting=[item for item in containers if any(matching_masks(item.mask,part.mask) for part in masks)]
+    if conflicting:
+        masks=[part for part in masks if not any(matching_masks(item.mask,part.mask) for item in conflicting)]
+        containers=[item for item in containers if not any(item is conflict for conflict in conflicting)]
+        emit(phase='perception',note='积木与容器提示返回重合分割，需用不同视角重新确认。')
     container_mask=max(containers,key=lambda m:m.score).mask if containers else None
     if container_mask is not None:
         y,x=np.where(container_mask&np.isfinite(frame.depth)&(frame.depth>.08)&(frame.depth<1))
@@ -102,9 +114,11 @@ def locate(console,cameras,config,*,block='green block',grasp_refinement=False):
         trace_picture(external.rgb,f'SAM3 · {block} · 外部相机',masks=seen,camera='external')
         if outside_container(seen,container_footprint(bins)):
             raise ScenePoseError(f'外部相机识别到容器外的{target}，腕部 D405 当前未看到它')
+        if conflicting or any(matching_masks(item.mask,part.mask) for item in bins for part in seen):
+            raise ScenePoseError(f'{target}与容器分割重合，当前位置无法区分')
         if seen or masks:
             raise RuntimeError(f'当前只在容器内识别到{target}')
-        raise RuntimeError(f'两路相机均未识别到{target}。请确认目标在桌面上且清晰可见。')
+        raise ScenePoseError(f'两路相机当前均未确认{target}。')
     table_z=config['table_z_m']
     on_table=[item for item in objects if table_z-.020<=item['top_z']<=table_z+.200]
     if not on_table:

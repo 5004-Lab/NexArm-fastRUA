@@ -14,7 +14,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
                             RemoteKernel,ScenePoseError,container_footprint,load_config,locate,forward,emit)
 from nexarm_fastrua.real_trace import picture as trace_picture
-from nexarm_fastrua.console import GRIPPER_OPEN_PULSE,GRIPPER_CLOSE_PULSE,MotionRefused
+from nexarm_fastrua.console import GRIPPER_OPEN_PULSE,GRIPPER_CLOSE_PULSE,MotionRefused,SettledShortfall
 
 
 def requested_park(task):
@@ -58,6 +58,22 @@ def locate_for_pick(robot,cameras,config,block,*,automatic):
     if (not isinstance(observation,list) or len(observation)!=5
             or any(type(pulse) is not int for pulse in observation)):
         raise ValueError('观测姿态需要五个实测关节编码器值')
+    state=robot.state()
+    origin=np.asarray(state['tcp'])/1000
+    view_height=config['table_z_m']+.125
+    if origin[2]<view_height and state['feedback'][5][0]<=GRIPPER_OPEN_PULSE+12:
+        goal=origin.copy()
+        goal[2]=view_height
+        retreat=PickPlace(robot,cameras,[],origin,goal,None)
+        route=retreat.carry_path(state,goal)
+        emit(phase='observation_reposition',note=f'{reason}。保持夹爪开度，先垂直退出近景后重新测量。',
+             goal=goal.tolist(),segments=len(route))
+        retreat.follow_route(state,route,None)
+        cameras.invalidate()
+        try:
+            return locate(robot,cameras,config,block=block)
+        except ScenePoseError as exc:
+            reason=str(exc)
     host=Hover(robot,cameras,None,[],None,True)
     native=robot.native
     reference=np.asarray(observation)*native.slope[:5]+native.intercept[:5]
@@ -132,8 +148,12 @@ class PickPlace(Hover):
     def route_cost(self,state,route):
         start=np.asarray(state['feedback'])[:,0]
         pulses=np.stack([start,*(target for _,target in route)])
-        travel=np.abs(np.diff(pulses,axis=0)).sum(axis=0)
-        return float(1.0*travel[1]+1.4*travel[2]+.35*travel[3]+12*len(route))
+        delta=np.diff(pulses[:,:5],axis=0)
+        travel=np.abs(delta).sum(axis=0)
+        retracing=travel-np.abs(pulses[-1,:5]-start[:5])
+        tiny_steps=np.count_nonzero((np.abs(delta)>0)&(np.abs(delta)<=5),axis=0)
+        weights=np.array([.25,1.,1.4,.35,.25])
+        return float(weights@(travel+.5*retracing+8*tiny_steps)+12*len(route))
 
     def planned_state(self,state,route):
         native=self.robot.native
@@ -187,7 +207,7 @@ class PickPlace(Hover):
                 raise MotionRefused('当前姿态没有可保持肘角的直线路径')
         return self.join_motion_samples(samples)
 
-    def travel_pitch(self,state,goal,pitches=None):
+    def travel_pitch(self,state,goal,pitches=None,*,clearance_z=None):
         """Choose a feasible posture with less shoulder and elbow travel."""
         origin=np.asarray(state['tcp'])/1000
         carrying=pitches is None
@@ -198,6 +218,7 @@ class PickPlace(Hover):
         for pitch in pitches:
             try:
                 route=self.plan_motion(state,origin,goal,pitch)
+                self.check_carry_height(state,route,clearance_z)
             except (RuntimeError,ValueError):
                 continue
             score=self.route_cost(state,route)
@@ -208,6 +229,26 @@ class PickPlace(Hover):
         if best is None:
             raise RuntimeError('当前关节姿态无法规划经过碰撞检查的搬运路线')
         return best[1],best[2]
+
+    def check_carry_height(self,state,route,clearance_z):
+        if clearance_z is None:
+            return
+        source=np.asarray(state['feedback'])[:,0]
+        for _,target in route:
+            self.check_joint_segment(source,target,clearance_z=clearance_z)
+            source=target
+
+    def carry_path(self,state,goal,pitches=None,*,clearance_z=None):
+        origin=np.asarray(state['tcp'])/1000
+        try:
+            route=self.fixed_elbow_path(state,origin,goal)
+            self.check_carry_height(state,route,clearance_z)
+            pitch=float(self.robot.native.angles(self.planned_state(state,route))[1:4].sum())
+            if pitches is None or min(pitches)<=pitch<=max(pitches):
+                return route
+        except (MotionRefused,ValueError):
+            pass
+        return self.travel_pitch(state,goal,pitches,clearance_z=clearance_z)[1]
 
     def arrival_correction(self,state,error_mm):
         goal=self.goal
@@ -233,10 +274,11 @@ class PickPlace(Hover):
         reference=self.gripped_at if self.gripped_at is not None else self.grasp
         return float(state['tcp'][2]/1000-reference[2])
 
-    def transfer_height(self):
+    def transfer_height(self,grasp=None):
         table=self.robot.config['table_z_m']
         rim=table if self.container_rim_z is None else max(table,self.container_rim_z)
-        overhang=max(0.,self.gripped_at[2]-table)
+        grasp=self.gripped_at if grasp is None else grasp
+        overhang=max(0.,grasp[2]-table)
         return rim+overhang+self.robot.config.get('minimum_tcp_clearance_m',.01)
 
     def motion_result(self,state,error_mm):
@@ -262,7 +304,7 @@ class PickPlace(Hover):
             at_grasp=self.planned_state(state,descent)
             pitch=float(self.robot.native.angles(at_grasp)[1:4].sum())
             if min(self.PICK_PITCHES)<=pitch<=max(self.PICK_PITCHES):
-                _,separation=self.travel_pitch(at_grasp,self.clear,self.PICK_PITCHES)
+                separation=self.carry_path(at_grasp,self.clear,self.PICK_PITCHES)
                 return descent,self.planned_state(at_grasp,separation)
         except (RuntimeError,ValueError):
             pass
@@ -271,7 +313,7 @@ class PickPlace(Hover):
             try:
                 descent=self.plan_motion(state,origin,self.grasp,pitch)
                 at_grasp=self.planned_state(state,descent)
-                _,separation=self.travel_pitch(at_grasp,self.clear,self.PICK_PITCHES)
+                separation=self.carry_path(at_grasp,self.clear,self.PICK_PITCHES)
             except (RuntimeError,ValueError):
                 continue
             score=self.route_cost(state,descent)+self.route_cost(at_grasp,separation)+abs(pitch+90)
@@ -303,7 +345,12 @@ class PickPlace(Hover):
         for _,pitch,route in sorted(candidates,key=lambda item:item[0]):
             try:
                 _,at_clear=self.grasp_and_separate(self.planned_state(state,route))
-                self.travel_pitch(at_clear,self.lift)
+                lift=self.carry_path(at_clear,self.lift)
+                if self.cached_container is not None and self.container_rim_z is not None:
+                    raised=self.planned_state(at_clear,lift)
+                    destination=np.array([*self.cached_container,max(.22,self.container_rim_z+.14)])
+                    clearance=self.transfer_height(self.grasp)
+                    self.carry_path(raised,destination,clearance_z=clearance)
             except (ValueError,RuntimeError) as exc:
                 failures.append(f'{pitch:.1f}° · {exc}')
                 continue
@@ -313,7 +360,25 @@ class PickPlace(Hover):
         raise RuntimeError(f'接近规划失败，悬停 TCP {hover_mm} mm。{detail}')
 
     def move(self):
-        return super().move(accept_nearby=self.motion_stage!='grasp')
+        try:
+            return super().move(accept_nearby=self.motion_stage not in ('grasp','clear','lift','place'))
+        except SettledShortfall as exc:
+            if not self.closed or self.motion_stage not in ('clear','lift','place'):
+                raise
+            state=self.robot.state()
+            self.robot.check_joint_readiness(state)
+            if state.get('result')!=str(exc):
+                raise
+            failed=state['fastrua_motion_outcome']
+            if self.motion_stage!='clear' and self.lifted_distance(state)<self.TABLE_SEPARATION_M:
+                raise
+            route,clearance=self.movement_plan(state,np.asarray(state['tcp'])/1000)
+            if np.array_equal(route[0][1][:5],failed['target'][:5]):
+                raise
+            emit(phase='arrival_correction',note='关节已停稳，按实测姿态改用另一条通过检查的搬运路径。',
+                 residual_counts=failed['residual'],goal=self.goal.tolist(),segments=len(route))
+            state=self.follow_route(state,route,clearance)
+            return self.motion_result(state,float(np.linalg.norm(self.goal-np.asarray(state['tcp'])/1000)*1000))
 
     def movement_plan(self,state,origin):
         if not self.closed and np.linalg.norm(self.goal-self.hover)<.002:
@@ -330,17 +395,14 @@ class PickPlace(Hover):
         if self.motion_stage=='grasp' and not self.closed:
             route,_=self.grasp_and_separate(state)
             return route,None
-        if self.motion_stage=='lift' and self.closed:
-            try:
-                route=self.fixed_elbow_path(state,origin,self.goal)
-            except MotionRefused:
-                pitch,route=self.travel_pitch(state,self.goal)
-                emit(phase='carry_planned',note='按实测姿态选择通过路径检查的协调抬升。',
-                     goal=self.goal.tolist(),pitch_deg=pitch,segments=len(route))
-            else:
-                emit(phase='carry_planned',note='肩部与腕部协同抬升，J3 保持离桌后的实测角度。',
-                     goal=self.goal.tolist(),j3_pulse=int(route[0][1][2]),segments=len(route))
-            return route,None
+        if self.motion_stage in ('clear','lift','place') and self.closed:
+            pitches=self.PICK_PITCHES if self.motion_stage=='clear' else None
+            clearance=self.transfer_height() if self.motion_stage=='place' and self.gripped_at is not None else None
+            route=self.carry_path(state,self.goal,pitches,clearance_z=clearance)
+            elbow=[int(target[2]) for _,target in route]
+            emit(phase='carry_planned',note='按实测姿态选择通过路径检查的搬运路线。',
+                 goal=self.goal.tolist(),j3_pulses=elbow,segments=len(route))
+            return route,clearance
         return super().movement_plan(state,origin)
 
     def preview_pick(self,state):
@@ -480,17 +542,15 @@ class PickPlace(Hover):
             if stage is None:raise RuntimeError('Use one of the measured task waypoints')
             self.motion_stage=stage
             self.goal=point
-            if stage=='lift' and self.closed:
-                self.terminal_pitch=None
-            elif stage in ('lift','place'):
+            if stage in ('lift','place'):
                 state=self.robot.state()
                 if stage=='place' and self.gripped_at is not None:
                     # The checked Cartesian path allows up to 8 mm of chord deviation.
                     if min(state['tcp'][2]/1000,point[2])<self.transfer_height()+.008:
                         raise MotionRefused('搬运起点高度不足，请先抬升至容器上方净空')
-                self.terminal_pitch,_=self.travel_pitch(state,point)
-                emit(phase='carry_planned',note='从实际关节姿态选择肩肘转动较少的搬运轨迹。',
-                     goal=point.tolist(),pitch_deg=self.terminal_pitch)
+                self.terminal_pitch=None
+                if not self.closed:
+                    self.terminal_pitch,_=self.travel_pitch(state,point)
             elif stage=='grasp':
                 if self.refine_at_hover and not self.closed and not kwargs.get('dry_run'):
                     self.action_count+=1
@@ -504,9 +564,9 @@ class PickPlace(Hover):
                     point[2]+=self.TABLE_SEPARATION_M+self.CLEARANCE_MARGIN_M
                     self.goal=point
                     args=(args[0],point.tolist())
-                self.terminal_pitch,_=self.travel_pitch(self.robot.state(),point,self.PICK_PITCHES)
-                emit(phase='carry_planned',note='按夹持位置和离桌净空规划垂直抬升。',
-                     goal=point.tolist(),pitch_deg=self.terminal_pitch)
+                self.terminal_pitch=None
+                if not self.closed:
+                    self.terminal_pitch,_=self.travel_pitch(self.robot.state(),point,self.PICK_PITCHES)
             else:
                 self.terminal_pitch=None
             self.action_count+=1
