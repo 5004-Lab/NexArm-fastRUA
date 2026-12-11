@@ -1076,6 +1076,10 @@ def run_pick(args,config,block,*,auto_home=True):
             return verdict
 
         kernel=RemoteKernel(config['model_url'],host.dispatch)
+        if not host.observe_only:
+            prepared=kernel.run('t = robot.task')
+            if prepared.error:
+                raise RuntimeError(f'无法初始化 Fast-RUA 的任务坐标：{prepared.error}')
         with httpx.Client(timeout=180,trust_env=False) as api:
             for turn in range(6):
                 emit(phase='model_request',turn=turn+1)
@@ -1100,7 +1104,7 @@ def run_pick(args,config,block,*,auto_home=True):
                                 return finish(verified)
                     if cell.error:
                         if host.action_count>before_actions:raise RuntimeError(cell.error)
-                        conversation.user('This cell did not perform any physical action. Correct the failed read or call signature using the error. goto signature is robot.goto("left",xyz), no pitch/yaw/roll or third positional argument. Do not repeat a physical grasp or release that already completed; inspect images to decide the next step.')
+                        conversation.user('This cell did not perform any physical action. Correct the failed read or call signature using the error. Start with t = robot.task if the task coordinates are missing. goto signature is robot.goto("left",xyz), no pitch/yaw/roll or third positional argument. Do not repeat a physical grasp or release that already completed; inspect images to decide the next step.')
                 if host.attached:conversation.user('Fresh physical execution images. Check the actual outcome.',host.attached[:]);host.attached.clear()
                 if not calls:
                     return finish({'status':'stuck','summary':'模型未提交任务完成回执。'})
