@@ -265,7 +265,8 @@ class Console:
                             and s.get("power_ok") and not moving):
                         raise TrajectoryIncomplete(reason)
                     outcome=s.get("fastrua_motion_outcome") or {}
-                    if ((reason.startswith("关节运动停稳未到位（") or reason=="关节运动超时（停稳未到位）")
+                    if ((reason.startswith(("关节运动停稳未到位（","J6 单轴运动停稳未到位（"))
+                            or reason in ("关节运动超时（停稳未到位）","J6 单轴运动超时（停稳未到位）"))
                             and outcome.get("status")=="not_reached"
                             and outcome.get("settled") and s.get("connected") and s.get("power_ok") and not moving):
                         raise SettledShortfall(reason)
@@ -394,18 +395,31 @@ class Console:
         final_error = int(np.max(np.abs(goal[:5] - actual[:5])))
         return dict(state, park_residual_ticks=final_error, park_tolerance_ticks=tolerance)
 
-    def move_jaw(self, state, goal, *, closing=False):
+    def move_jaw(self, state, goal, *, closing=False, accept_settled=False):
         target = np.asarray(state["feedback"], int)[:, 0].copy()
         initial = int(target[5])
-        if abs(initial - goal) <= 5:
+        if initial == goal:
             return state
         target[5] = goal
         angles = self.check_joint_command(state, target)
         self._claim_control()
         contact = JawContact(initial, goal, self.vendor_model.position_for_angle) if closing else None
-        self.post("jog", {"device": 6, "angle": angles[5], "speed": GRIPPER_SPEED})
-        return self.wait_motion(timeout=joint_motion_timeout(abs(goal-initial), GRIPPER_SPEED),
-                                target=target, contact=contact)
+        settle_to_pose=accept_settled and not closing and state.get("fastrua_pose_settling",False)
+        payload={"device":6,"angle":angles[5],"speed":GRIPPER_SPEED}
+        if settle_to_pose:
+            payload["completion_mode"]="settled_pose"
+        self.post("jog",payload)
+        try:
+            return self.wait_motion(timeout=joint_motion_timeout(abs(goal-initial), GRIPPER_SPEED),
+                                    target=target,contact=contact,settle_to_pose=settle_to_pose)
+        except SettledShortfall as exc:
+            stopped=self.state()
+            outcome=stopped.get("fastrua_motion_outcome") or {}
+            if (not accept_settled or closing or stopped.get("result")!=str(exc)
+                    or outcome.get("active_axes")!=[6] or outcome.get("target")!=list(target)):
+                raise
+            self.check_joint_readiness(stopped)
+            return dict(stopped,jaw_open_attempt_settled=True)
 
     def move(self, xyz):
         failures = self.gates()

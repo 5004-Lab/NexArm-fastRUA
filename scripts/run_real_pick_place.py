@@ -1146,10 +1146,10 @@ class PickPlace(Hover):
 
     def set_jaws(self,state,goal,*,closing=False):
         started=time.monotonic()
-        reached=self.robot.move_jaw(state,goal,closing=closing)
+        reached=self.robot.move_jaw(state,goal,closing=closing,accept_settled=not closing)
         actual=reached['feedback'][5][0]
         elapsed=round(time.monotonic()-started,2)
-        note='接触停稳，保持开度，等待视觉确认夹持。' if reached.get('jaw_contact') else '夹爪已停稳。'
+        note='接触停稳，保持开度，等待视觉确认夹持。' if reached.get('jaw_contact') else '夹爪已停稳，待相机确认物体状态。'
         emit(phase='gripper_receipt',note=note,goal_pulse=goal,actual_pulse=actual,
              residual_counts=actual-goal,elapsed_s=elapsed)
         return reached
@@ -1201,12 +1201,13 @@ class PickPlace(Hover):
                 raise RuntimeError('Reach above the measured container before releasing')
             self.release_before=self.cameras.capture('external',refresh=True).rgb.copy()
             trace_picture(self.release_before,'松爪前 · 外部相机',camera='external')
+            state=self.robot.state()
+            if self.container_opening is not None and not self.release_ready(state):
+                state=self.prepare_release(state)
         goal=self.CLOSE_PULSE if close else self.OPEN_PULSE
         self.action_count+=1
         reached=self.set_jaws(state,goal,closing=close)
         pulse=reached['feedback'][5][0]
-        if not close and pulse>goal+12:
-            raise RuntimeError(f'夹爪松开未到位，实测 {pulse} / 目标 {goal} 编码器计数')
         self.closed=close;self.released=not close
         if close:
             self.gripped_at=np.array(reached['tcp'])/1000
@@ -1215,7 +1216,7 @@ class PickPlace(Hover):
         elif self.memory is not None:
             self.memory.mark(self.block,'released',destination=self.destination)
         return {'opening':opening,'goal_pulse':goal,'actual_pulse':pulse,
-                'contact_candidate':close and (reached.get('jaw_contact',False) or state['feedback'][5][0]<pulse<goal-12),
+                'contact_candidate':close and reached.get('jaw_contact',False),
                 'holding':None,'requires_visual_verification':True}
 
     def verify_placement(self):
@@ -1223,7 +1224,7 @@ class PickPlace(Hover):
             return None
         before=self.release_before
         state=self.robot.state()
-        if state['moving'] or state.get('settling') or abs(state['feedback'][5][0]-self.OPEN_PULSE)>12:
+        if state['moving'] or state.get('settling') or not state['connected'] or not state['power_ok']:
             return None
         after=self.cameras.capture('external',refresh=True).rgb
         with Sam3Client(self.robot.config['sam3_url'],timeout_s=10) as sam:
@@ -1242,7 +1243,7 @@ class PickPlace(Hover):
                 self.release_before=None
                 trace_picture(after,'放置视觉验收 · 外部相机',masks=[candidate],camera='external')
                 return {'status':'success','summary':'夹爪已张开，外部相机确认新出现的积木位于容器投影内。',
-                        'source':'gripper_encoder_and_fresh_sam3','container_overlap':inside}
+                        'source':'gripper_command_and_fresh_sam3','container_overlap':inside}
         return None
 
     def dispatch(self,name,args,kwargs):

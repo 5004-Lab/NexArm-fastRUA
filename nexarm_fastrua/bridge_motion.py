@@ -25,7 +25,8 @@ def install_bridge_motion(server):
             self.lock = threading.RLock()
 
         def act(self, action, client, data):
-            settled_pose = action == "move-joints" and data.get("completion_mode") == "settled_pose"
+            jaw_jog = action == "jog" and data.get("device") == 6
+            settled_pose = (action == "move-joints" or jaw_jog) and data.get("completion_mode") == "settled_pose"
             ticks = data.get("completion_tolerance_ticks") if action == "move-joints" else None
             transit = type(ticks) is int and ticks == TRANSIT_TICKS
             if action == "move-joints" and (settled_pose or transit):
@@ -35,7 +36,7 @@ def install_bridge_motion(server):
                     answer = super().act(action, client, {**data, "completion_tolerance_ticks": PRECISION_TICKS})
                     if self.motion is None:
                         return answer
-                    if settled_pose:
+                    if settled_pose and (not jaw_jog or self.motion["target"][5] <= self.motion["origin"][5]):
                         self.motion["completion_mode"] = "settled_pose"
                     elif transit:
                         self.motion["tolerance_ticks"] = TRANSIT_TICKS
