@@ -376,7 +376,8 @@ class AutomaticCalibration:
         if len(records) < self.minimum:
             raise ValueError(f"已采集 {len(records)} 组有效样本，当前视野和关节范围内未找到更多合适姿态。")
         self.stopped()
-        self.publish("solving", "采集结束，正在求解并用留出数据验证。", valid=len(records))
+        message = "采集结束，正在求解手眼变换并验证留出姿态。" if self.wrist else "采集结束，正在对比 RGB 棋盘几何和原生深度。"
+        self.publish("solving", message, valid=len(records))
         return self.calculate()
 
     def ready_to_solve(self, records):

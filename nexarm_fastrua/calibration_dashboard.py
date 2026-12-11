@@ -155,6 +155,8 @@ class CalibrationDashboard:
                 if mode == "rgbd":
                     depth = depth_observation(record)
                     record["depth_summary"] = {key: depth[key] for key in ("distance_mm", "valid_percent", "valid_corners")}
+                    if console is None and depth["valid_percent"] < 60:
+                        raise ValueError(f'此视角仅 {depth["valid_percent"]:.0f}% 的角点具有有效原生深度。')
             record.update(square_mm=session["square_mm"], inner_corners=[columns, rows])
             self.check_distinct(folder, record)
         except EXPECTED_ERRORS as exc:
