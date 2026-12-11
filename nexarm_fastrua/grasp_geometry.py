@@ -3,6 +3,33 @@ import cv2
 import numpy as np
 
 
+def match_receptacle(reference, reference_mask, current, current_mask):
+    """Match a fixed receptacle when the arm covers part of its outline."""
+    if reference.shape != current.shape or reference_mask.shape != current_mask.shape:
+        return None
+    common = reference_mask & current_mask
+    shared = int(common.sum())
+    iou = shared / max(1, int((reference_mask | current_mask).sum()))
+    if iou >= .85:
+        return {'external_match_iou': iou, 'partially_occluded': False}
+    visible = shared / max(1, int(reference_mask.sum()))
+    contained = shared / max(1, int(current_mask.sum()))
+    if shared < 400 or visible < .20 or contained < .94:
+        return None
+    # Compare the visible rim and walls at their original pixels. Ignore the
+    # bin interior, whose appearance changes as an episode adds objects.
+    inner = cv2.erode(reference_mask.astype(np.uint8), np.ones((15, 15), np.uint8)).astype(bool)
+    rim = common & ~inner
+    if int(rim.sum()) < 120:
+        return None
+    change = np.abs(reference[rim].astype(np.int16) - current[rim].astype(np.int16)).max(axis=1)
+    agreement = float((change < 25).mean())
+    if agreement < .70:
+        return None
+    return {'external_match_iou': iou, 'partially_occluded': True,
+            'visible_reference_fraction': visible, 'rim_pixel_agreement': agreement}
+
+
 def container_opening(points, *, observed_outline=False):
     """Fit a tabletop opening from depth near the observed upper rim."""
     if len(points)<100:

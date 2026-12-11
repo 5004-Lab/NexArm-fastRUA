@@ -1,6 +1,6 @@
 const $=s=>document.querySelector(s);
 let token='',selected='',eventKey='',pictureKey='',mode='external';
-let controlState, analysisFrame, statusError='', submitting=false;
+let controlState, statusError='', submitting=false;
 let outputKey='';
 
 function renderControls() {
@@ -15,10 +15,10 @@ function renderControls() {
  label.classList.toggle('blocked',!!blocker&&!busy);
 }
 const clock=n=>`${String(Math.floor(n/60)).padStart(2,'0')}:${String(Math.floor(n%60)).padStart(2,'0')}`;
-const phaseNames={model_loading:'正在加载 Fast-RUA 与 SAM3',model_ready:'GPU 模型已就绪',model_request:'Fast-RUA 正在推理',idle:'等待任务',initializing:'连接相机与机械臂',perception:'SAM3 识别与三维测量',observation_reposition:'恢复标定观测姿态',sam3:'SAM3 分割已返回',pick_candidates_filtered:'排除容器内的候选目标',model_decision:'Fast-RUA 模型决策',tool_start:'执行模型工具调用',tool_end:'工具已返回',physical_waypoint:'机械臂真实运动',control_claimed:'控制权已取得',park_started:'机械臂复位中',park_complete:'机械臂已复位',j3_replan:'按实测关节位置调整轨迹',joint_replan:'按实测关节位置调整轨迹',carry_planned:'搬运轨迹已规划',python_result:'Python 调用已返回',container_measured:'容器三维位置已测量',container_scene_memory:'使用已核对的场景测量',model_finish:'任务结果',planning_route:'正在规划路径',path_checked:'运动路径已检查',pick_place_started:'实机任务已启动',observation:'智能体获取真实画面',failed:'执行中断',completed:'本轮执行结束',stopped:'已停止',interrupted:'进程已中断'};
+const phaseNames={model_loading:'正在加载 Fast-RUA 与 SAM3',model_ready:'GPU 模型已就绪',model_request:'Fast-RUA 正在推理',idle:'等待任务',initializing:'连接相机与机械臂',perception:'SAM3 识别与三维测量',observation_reposition:'恢复标定观测姿态',sam3:'SAM3 分割已返回',pick_candidates_filtered:'排除容器内的候选目标',model_decision:'Fast-RUA 模型决策',tool_start:'执行模型工具调用',tool_end:'工具已返回',physical_waypoint:'机械臂真实运动',control_claimed:'控制权已取得',park_started:'机械臂复位中',park_complete:'机械臂已复位',j3_replan:'按实测关节位置调整轨迹',joint_replan:'按实测关节位置调整轨迹',carry_planned:'搬运轨迹已规划',python_result:'Python 调用已返回',container_measured:'容器三维位置已测量',opening_matched:'本次容器开口匹配',model_finish:'任务结果',planning_route:'正在规划路径',path_checked:'运动路径已检查',pick_place_started:'实机任务已启动',observation:'智能体获取真实画面',failed:'执行中断',completed:'本轮执行结束',stopped:'已停止',interrupted:'进程已中断'};
 const names={task:'读取任务',state:'读取真实状态',look:'观察真实画面',measure:'SAM3 / 测量目标',goto:'移动机械臂',gripper:'夹爪开合'};
 Object.assign(phaseNames,{arrival_correction:'末端到位修正',gripper_prepared:'夹爪已张开',grasp_measured:'抓取点已测量',gripper_receipt:'夹爪回执'});
-Object.assign(phaseNames,{task_plan:'Fast-RUA 任务解析',scene_memory:'场景记忆',placement_verified:'已确认放置',park_started:'正在回到初始位置',park_complete:'已到初始位置',batch_plan:'连续抓放计划',batch_item:'当前抓放目标'});
+Object.assign(phaseNames,{task_plan:'Fast-RUA 任务解析',target_localized:'当前目标已定位',placement_verified:'已确认放置',park_started:'正在回到初始位置',park_complete:'已到初始位置',batch_plan:'连续抓放计划',batch_item:'当前抓放目标'});
 const media=p=>'/fastrua/api/real/media?path='+encodeURIComponent(p);
 async function api(path,body){const r=await fetch('/fastrua/api/'+path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Sim-Key':token},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error||`HTTP ${r.status}`);return d;}
 function error(s){$('#error').hidden=!s;$('#error').textContent=s||'';}
@@ -47,6 +47,10 @@ function timeline(s){const rows=[];for(const e of s.events||[]){
      a=>detail(a,'目标与实测',e),!e.stage_complete));
  }
  else if(e.phase==='waypoint_receipt')continue;
+ else if(Number.isFinite(e.planning_s)){
+   const step=e.phase==='container_measured'?'放置路径':'抓取路径预检';
+   rows.push(entry(`${step} · ${e.planning_s.toFixed(2)} 秒`,e.note||'已选定可执行的放置点和路线。',e,a=>detail(a,'规划详情',e)));
+ }
  else if(e.phase==='sam3')rows.push(entry(e.label||'SAM3 分割',`返回 ${e.detections?.length||0} 个真实分割实例`,e,a=>detail(a,'分割置信度与像素框',e.detections)));
  else if(e.phase==='python_result')rows.push(entry('Python 工具调用已结束',e.error?'执行返回错误':'已收到真实工具反馈',e,a=>{
    if(e.output?.trim()){
@@ -67,20 +71,18 @@ function timeline(s){const rows=[];for(const e of s.events||[]){
  if(!rows.length){const empty=document.createElement('div');empty.className='timeline-empty';empty.textContent='等待运行';rows.push(empty);}
  const panel=$('#timeline'),near=panel.scrollTop+panel.clientHeight>=panel.scrollHeight-90;panel.replaceChildren(...rows);if(near)panel.scrollTop=panel.scrollHeight;
 }
-function showAnalysis(frame,previous=false){
- analysisFrame=frame;
+function showAnalysis(frame){
  $('#analysis-image').src=media(frame.path);
  $('#analysis-image').hidden=false;
  $('#analysis-empty').hidden=true;
- $('#analysis-caption').textContent=(previous?'最近记录 · ':'')+(frame.label||frame.camera);
+ $('#analysis-caption').textContent=frame.label||frame.camera;
 }
-async function restoreAnalysis(runs){
- for(const run of runs.slice(0,8)){
-   if(analysisFrame)return;
-   const status=await api('real/status?id='+run.id);
-   const frame=status.pictures?.findLast(p=>p.phase==='sam3')||status.pictures?.at(-1);
-   if(frame&&!analysisFrame)showAnalysis(frame,true);
- }
+function clearAnalysis(){
+ $('#analysis-image').removeAttribute('src');
+ $('#analysis-image').hidden=true;
+ $('#analysis-caption').textContent='';
+ $('#analysis-empty').hidden=false;
+ $('#frame-info').textContent='';
 }
 
 function setView(view){mode=view;if(view==='sam')document.querySelector('.analysis-tile').classList.add('focused');}
@@ -135,10 +137,10 @@ function render(s){const wrist=s.cameras?.wrist?.status,head=s.cameras?.realsens
  renderOutput(s);
  renderVideo(s);
  const decisions=(s.events||[]).filter(e=>e.phase==='model_decision'),last=decisions.at(-1);$('.code-hud').hidden=!last;$('#hud-turn').textContent=`TURN ${String(last?.turn||0).padStart(2,'0')}`;$('#hud-status').textContent=busy?(phaseNames[s.phase]||s.phase):phaseNames[s.state]||s.state;$('#hud-summary').textContent=last?`Fast-RUA-4B-SFT · 推理 ${Number(last.timing?.total_seconds||0).toFixed(2)}s`:'Fast-RUA 生成代码后直接执行真机工具';let code=[];for(const c of last?.message?.tool_calls||[]){try{code.push(JSON.parse(c.function.arguments).code||'');}catch{code.push(c.function.arguments);}}$('#hud-code').textContent=code.join('\n\n')||last?.message?.content||'# 等待模型生成操作代码';
- const active=!s.id?'':!busy?'completed':['model_request','model_decision'].includes(s.phase)?'thinking':['sam3','perception','container_measured','observation'].includes(s.phase)?'perception':['physical_waypoint','control_claimed','park_started','observation_reposition','carry_planned','j3_replan','joint_replan','tool_start','tool_end','planning_route','path_checked'].includes(s.phase)?'motion':'initializing';for(const p of document.querySelectorAll('[data-phase]'))p.classList.toggle('active',p.dataset.phase===active);
+ const active=!s.id?'':!busy?'completed':['model_request','model_decision'].includes(s.phase)?'thinking':['sam3','perception','opening_matched','target_localized','container_measured','observation'].includes(s.phase)?'perception':['physical_waypoint','control_claimed','park_started','observation_reposition','carry_planned','j3_replan','joint_replan','tool_start','tool_end','planning_route','path_checked'].includes(s.phase)?'motion':'initializing';for(const p of document.querySelectorAll('[data-phase]'))p.classList.toggle('active',p.dataset.phase===active);
  $('.task-card').hidden=!s.id;
  const sig=JSON.stringify([s.id,s.state,s.events?.length]);if(sig!==eventKey){eventKey=sig;timeline(s);}if(s.log)$('#log').textContent=s.log;
- const pictures=s.pictures||[],ps=pictures.map(x=>x.path).join('|');if(ps!==pictureKey){pictureKey=ps;$('#picture-count').textContent=pictures.length+' 张';$('#gallery').replaceChildren(...pictures.map(p=>{const b=document.createElement('button'),im=document.createElement('img'),label=document.createElement('small');im.src=media(p.path);im.loading='lazy';label.textContent=p.label||p.camera;b.title=label.textContent;b.append(im,label);b.onclick=()=>{showAnalysis(p);setView('sam');$('#frame-info').textContent=label.textContent+' · '+clock(p.t||0);};return b;}));const last=pictures.at(-1);if(last){showAnalysis(last);}else if(analysisFrame){$('#analysis-caption').textContent='最近记录 · '+(analysisFrame.label||analysisFrame.camera);}}
+ const pictures=s.pictures||[],ps=String(s.id||'idle')+'|'+pictures.map(x=>x.path).join('|');if(ps!==pictureKey){pictureKey=ps;$('#picture-count').textContent=pictures.length+' 张';$('#gallery').replaceChildren(...pictures.map(p=>{const b=document.createElement('button'),im=document.createElement('img'),label=document.createElement('small');im.src=media(p.path);im.loading='lazy';label.textContent=p.label||p.camera;b.title=label.textContent;b.append(im,label);b.onclick=()=>{showAnalysis(p);setView('sam');$('#frame-info').textContent=label.textContent+' · '+clock(p.t||0);};return b;}));const last=pictures.at(-1);if(last){showAnalysis(last);}else{clearAnalysis();}}
  $('#download').hidden=!s.id;if(s.id){$('#download').href=media(`${s.id}/events.jsonl`);$('#download').download='Fast-RUA-real-events.jsonl';}
 }
 async function refresh(){
@@ -176,6 +178,7 @@ $('#task-form').onsubmit=async e=>{
  try {
    await api('real/start',{task});
    controlState={job_active:true,start_blocker:'已有真机任务正在执行'};
+   clearAnalysis();
    renderVideo(controlState);
    selected='';
    $('#history').value='';
@@ -201,7 +204,7 @@ $('#wall-mode').onclick=()=>{
    token=(await api('session')).key;
    $('#main-camera').src='/fastrua/api/real/camera?view=external';
    $('#pip-camera').src='/fastrua/api/real/camera?view=depth';
-   history().then(restoreAnalysis).catch(e=>error(e.message));
+   history().catch(e=>error(e.message));
    await refresh();
  } catch(e) {
    statusError=e.message;

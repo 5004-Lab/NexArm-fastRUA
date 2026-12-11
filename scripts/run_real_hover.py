@@ -22,7 +22,7 @@ from nexarm_fastrua.console import (Console, MotionRefused, SettledShortfall, Tr
                                    joint_motion_timeout, motion_failure_matches)
 from nexarm_fastrua.cameras import Cameras
 from nexarm_fastrua.grasp_geometry import block_grasp, container_opening
-from nexarm_fastrua.native_kinematics import inverse,forward,forward_positions
+from nexarm_fastrua.native_kinematics import inverse,forward
 from nexarm_fastrua.remote_kernel import RemoteKernel
 from nexarm_fastrua.real_trace import emit,picture as trace_picture
 
@@ -37,6 +37,22 @@ PICK_LABELS={'blue block':'蓝色积木','green block':'绿色积木','red cylin
 
 class ScenePoseError(RuntimeError):
     """The detected tabletop object cannot be localized in the calibrated workspace."""
+
+
+def forward_positions(angles_deg,parameters):
+    """Vectorized translation from native_kinematics.forward for interpolated paths.
+
+    Keep planning helpers out of the calibration-signed firmware pose module.
+    """
+    q=np.radians(np.asarray(angles_deg,float))
+    p=np.asarray(parameters,float)
+    if q.ndim!=2 or q.shape[1]!=6 or p.shape!=(9,) or not np.isfinite(q).all() or not np.isfinite(p).all():
+        raise ValueError("Expected a path of six native angles and nine firmware geometry values")
+    yaw,a,elbow,wrist=q[:,0],q[:,1],q[:,2],q[:,3]
+    b,c=a+elbow,a+elbow+wrist
+    radial=p[1]*np.cos(a)+p[2]*np.sin(a)+p[3]*np.cos(b)+p[4]*np.sin(b)+p[5]*np.cos(c)+p[6]*np.sin(c)
+    z=p[0]+p[1]*np.sin(a)-p[2]*np.cos(a)+p[3]*np.sin(b)-p[4]*np.cos(b)+p[5]*np.sin(c)-p[6]*np.cos(c)
+    return np.stack((radial*np.cos(-yaw),radial*np.sin(-yaw),z),axis=-1)/1000
 
 
 def container_footprint(detections):
@@ -309,41 +325,52 @@ class Hover:
             return direct
 
     def join_motion_samples(self,samples):
+        """Rank possible links first, then collision-check the chosen chain."""
         count=len(samples)-1
-        # A stop has a cost, as does bending away from the Cartesian path.
-        # Prefer one smooth stroke to a series of short stop/start commands.
-        best={0:(0.,[])}
+        # Only this search shares edge results. Each actual command still
+        # rechecks the segment starting from fresh feedback in follow_route.
+        costs={}
+        checked=set()
         for end in range(1,count+1):
             point,target=samples[end]
-            candidates=[]
             for begin in range(end):
-                if begin not in best:
-                    continue
-                cost,route=best[begin]
                 origin,start=samples[begin]
                 try:
                     bend=self.segment_bend(start,target,origin,point)
                 except ValueError:
                     continue
-                previous=samples[0][1] if len(route)<2 else route[-2][1]
-                reverse=0.
-                if route:
-                    a,b=(start-previous)[:5],(target-start)[:5]
-                    reverse=float(np.minimum(abs(a),abs(b))[a*b<0].sum())
-                score=cost+1+(bend/.008)**2+reverse/16
-                candidates.append((score,begin))
-            # Score first. Only the lowest-cost collision-free predecessor
-            # can win. Every link in every retained route is checked.
-            for score,begin in sorted(candidates):
-                try:
-                    self.check_joint_segment(samples[begin][1],target)
-                except ValueError:
+                costs[begin,end]=1+(bend/.008)**2
+        while True:
+            best={0:(0.,[0])}
+            for end in range(1,count+1):
+                target=samples[end][1]
+                for begin in range(end):
+                    if begin not in best or (begin,end) not in costs:
+                        continue
+                    score,chain=best[begin]
+                    score+=costs[begin,end]
+                    if len(chain)>1:
+                        start=samples[begin][1]
+                        a=(start-samples[chain[-2]][1])[:5]
+                        b=(target-start)[:5]
+                        score+=float(np.minimum(abs(a),abs(b))[a*b<0].sum())/16
+                    if end not in best or score<best[end][0]:
+                        best[end]=(score,chain+[end])
+            if count not in best:
+                raise MotionRefused('无法在当前姿态规划可执行的移动轨迹')
+            chain=best[count][1]
+            for edge in zip(chain,chain[1:]):
+                if edge in checked:
                     continue
-                best[end]=(score,best[begin][1]+[(point,target)])
-                break
-        if count not in best:
-            raise MotionRefused('无法在当前姿态规划可执行的移动轨迹')
-        return best[count][1]
+                begin,end=edge
+                try:
+                    self.check_joint_segment(samples[begin][1],samples[end][1])
+                except ValueError:
+                    del costs[edge]
+                    break
+                checked.add(edge)
+            else:
+                return [samples[index] for index in chain[1:]]
 
     def preview_path(self,state,origin,goal,terminal_pitch):
         route=self.plan_motion(state,origin,goal,terminal_pitch)

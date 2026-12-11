@@ -12,35 +12,20 @@ from pathlib import Path
 import numpy as np
 
 
-def _translation(q,p):
-    """Native TCP translation for one pose or a complete interpolation."""
-    yaw,a,elbow,wrist=q[...,0],q[...,1],q[...,2],q[...,3]
-    b,c=a+elbow,a+elbow+wrist
-    radial=p[1]*np.cos(a)+p[2]*np.sin(a)+p[3]*np.cos(b)+p[4]*np.sin(b)+p[5]*np.cos(c)+p[6]*np.sin(c)
-    z=p[0]+p[1]*np.sin(a)-p[2]*np.cos(a)+p[3]*np.sin(b)-p[4]*np.cos(b)+p[5]*np.sin(c)-p[6]*np.cos(c)
-    return np.stack((radial*np.cos(-yaw),radial*np.sin(-yaw),z),axis=-1)/1000
-
-
-def forward_positions(angles_deg,parameters):
-    q=np.radians(np.asarray(angles_deg,float))
-    p=np.asarray(parameters,float)
-    if q.ndim!=2 or q.shape[1]!=6 or p.shape!=(9,) or not np.isfinite(q).all() or not np.isfinite(p).all():
-        raise ValueError("Expected a path of six native angles and nine firmware geometry values")
-    return _translation(q,p)
-
-
 def forward(angles_deg, parameters):
     q=np.radians(np.asarray(angles_deg,float))
     p=np.asarray(parameters,float)
     if q.shape!=(6,) or p.shape!=(9,) or not np.isfinite(q).all() or not np.isfinite(p).all():
         raise ValueError("Expected six native angles and nine firmware geometry values")
-    c=q[1]+q[2]+q[3]
+    a,b,c=q[1],q[1]+q[2],q[1]+q[2]+q[3]
+    radial=p[1]*np.cos(a)+p[2]*np.sin(a)+p[3]*np.cos(b)+p[4]*np.sin(b)+p[5]*np.cos(c)+p[6]*np.sin(c)
+    z=p[0]+p[1]*np.sin(a)-p[2]*np.cos(a)+p[3]*np.sin(b)-p[4]*np.cos(b)+p[5]*np.sin(c)-p[6]*np.cos(c)
     yaw=-q[0]
     cy,sy=np.cos(yaw),np.sin(yaw);cp,sp=np.cos(-c),np.sin(-c);cr,sr=np.cos(-q[4]),np.sin(-q[4])
     rz=np.array([[cy,-sy,0],[sy,cy,0],[0,0,1]])
     ry=np.array([[cp,0,sp],[0,1,0],[-sp,0,cp]])
     rx=np.array([[1,0,0],[0,cr,-sr],[0,sr,cr]])
-    t=np.eye(4);t[:3,:3]=rz@ry@rx;t[:3,3]=_translation(q,p)
+    t=np.eye(4);t[:3,:3]=rz@ry@rx;t[:3,3]=[radial*np.cos(yaw)/1000,radial*np.sin(yaw)/1000,z/1000]
     return t
 
 
