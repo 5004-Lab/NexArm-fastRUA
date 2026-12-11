@@ -162,8 +162,8 @@ class PickPlace(Hover):
                 pitches.append(float(pitch))
         return pitches
 
-    def fixed_elbow_lift(self,state,origin,goal):
-        """Keep the loaded elbow at its measured angle along the whole lift."""
+    def fixed_elbow_path(self,state,origin,goal):
+        """Keep the elbow at its measured angle along the whole path."""
         start=np.asarray(state['feedback'])[:,0]
         elbow=start[2]
         samples=[(origin,start)]
@@ -184,7 +184,7 @@ class PickPlace(Hover):
                 state=self.planned_state(state,[(point,target)])
                 break
             else:
-                raise MotionRefused('当前姿态没有可保持肘角的抬升路径')
+                raise MotionRefused('当前姿态没有可保持肘角的直线路径')
         return self.join_motion_samples(samples)
 
     def travel_pitch(self,state,goal,pitches=None):
@@ -257,6 +257,15 @@ class PickPlace(Hover):
     def grasp_and_separate(self,state):
         """Select grasp and departure together before descending to the object."""
         origin=np.asarray(state['tcp'])/1000
+        try:
+            descent=self.fixed_elbow_path(state,origin,self.grasp)
+            at_grasp=self.planned_state(state,descent)
+            pitch=float(self.robot.native.angles(at_grasp)[1:4].sum())
+            if min(self.PICK_PITCHES)<=pitch<=max(self.PICK_PITCHES):
+                _,separation=self.travel_pitch(at_grasp,self.clear,self.PICK_PITCHES)
+                return descent,self.planned_state(at_grasp,separation)
+        except (RuntimeError,ValueError):
+            pass
         best=None
         for pitch in self.PICK_PITCHES:
             try:
@@ -267,7 +276,7 @@ class PickPlace(Hover):
                 continue
             score=self.route_cost(state,descent)+self.route_cost(at_grasp,separation)+abs(pitch+90)
             if best is None or score<best[0]:
-                best=(score,pitch,self.planned_state(at_grasp,separation))
+                best=(score,descent,self.planned_state(at_grasp,separation))
         if best is None:
             raise RuntimeError('当前目标没有同时满足下探和垂直离桌的轨迹')
         return best[1],best[2]
@@ -303,6 +312,9 @@ class PickPlace(Hover):
         hover_mm=' / '.join(f'{v*1000:.1f}' for v in self.hover)
         raise RuntimeError(f'接近规划失败，悬停 TCP {hover_mm} mm。{detail}')
 
+    def move(self):
+        return super().move(accept_nearby=self.motion_stage!='grasp')
+
     def movement_plan(self,state,origin):
         if not self.closed and np.linalg.norm(self.goal-self.hover)<.002:
             measured=np.asarray(state['feedback'])[:,0]
@@ -315,9 +327,12 @@ class PickPlace(Hover):
             emit(phase='path_checked',note='接近路径已选择，发出指令前按当前反馈复查。',
                  goal=self.hover.tolist(),pitch_deg=pitch,segments=len(route))
             return route,clearance_z
+        if self.motion_stage=='grasp' and not self.closed:
+            route,_=self.grasp_and_separate(state)
+            return route,None
         if self.motion_stage=='lift' and self.closed:
             try:
-                route=self.fixed_elbow_lift(state,origin,self.goal)
+                route=self.fixed_elbow_path(state,origin,self.goal)
             except MotionRefused:
                 pitch,route=self.travel_pitch(state,self.goal)
                 emit(phase='carry_planned',note='按实测姿态选择通过路径检查的协调抬升。',
@@ -482,7 +497,7 @@ class PickPlace(Hover):
                     self.prepare_grasp(self.robot.state())
                 self.goal=self.grasp
                 args=(args[0],self.grasp.tolist())
-                self.terminal_pitch,_=self.grasp_and_separate(self.robot.state())
+                self.terminal_pitch=None
             elif stage=='clear':
                 if self.gripped_at is not None:
                     point=self.gripped_at.copy()

@@ -264,12 +264,12 @@ class Hover:
         timeout=joint_motion_timeout(np.max(np.abs(command-current)))
         return robot.wait_motion(timeout=timeout,target=command)
 
-    def move(self):
+    def move(self, *, accept_nearby=True):
         r=self.robot
         state=r.state()
         r.check_joint_readiness(state)
         origin=np.array(state["tcp"])/1000
-        if np.linalg.norm(self.goal-origin)<=.015 and self.terminal_pitch is None:
+        if accept_nearby and np.linalg.norm(self.goal-origin)<=.015 and self.terminal_pitch is None:
             return self.motion_result(state,float(np.linalg.norm(self.goal-origin)*1000))
         route,clearance_z=self.movement_plan(state,origin)
         emit(phase='path_checked',goal=self.goal.tolist(),segments=len(route))
