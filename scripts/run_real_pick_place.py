@@ -12,7 +12,8 @@ import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
-                            RemoteKernel,ScenePoseError,container_footprint,load_config,locate,forward,emit)
+                            RemoteKernel,ScenePoseError,container_footprint,load_config,locate,forward,emit,
+                            matching_masks)
 from nexarm_fastrua.real_trace import DIRECTORY, picture as trace_picture
 from nexarm_fastrua.console import GRIPPER_OPEN_PULSE,GRIPPER_CLOSE_PULSE,MotionRefused,SettledShortfall
 from nexarm_fastrua.grasp_geometry import container_opening
@@ -202,6 +203,7 @@ class PickPlace(Hover):
         self.resume_place_goal=None
         self.release_only=False
         self.observe_only=False
+        self.release_before=None
         self.block='green block'
         self.instruction='Pick the upright green block outside the container and place it in the green container.'
 
@@ -478,9 +480,20 @@ class PickPlace(Hover):
         return super().movement_plan(state,origin)
 
     def preview_pick(self,state):
+        if self.cached_container is None or self.container_opening is None:
+            route=self.carry_path(state,self.lift)
+            emit(phase='observation_reposition',note='夹取前先取得容器开口深度，并预检送达路线。',
+                 goal=self.lift.tolist(),segments=len(route))
+            state=self.follow_route(state,route,None)
+            self.cameras.invalidate()
+            measurement=self.read_container_opening()
+            if measurement is None:
+                raise ScenePoseError('尚未测到容器开口，无法在夹取前预检放置路径')
+            self.remember_container(measurement[0])
+            self.container_reference_rgb=self.cameras.capture('external',refresh=True).rgb.copy()
         route,clearance_z,pitch=self.approach_plan(state,np.asarray(state['tcp'])/1000)
         self.hover_preview=(np.asarray(state['feedback'])[:,0],route,clearance_z,pitch)
-        emit(phase='path_checked',note='已预检悬停、下探与抬升。',
+        emit(phase='path_checked',note='已预检悬停、下探、离桌、抬升和容器上方放置。',
              goal=self.hover.tolist(),grasp_xyz=self.grasp.tolist(),pitch_deg=pitch,segments=len(route))
 
     def cached_container_pose(self):
@@ -544,27 +557,36 @@ class PickPlace(Hover):
         if self.resume_place_goal is not None:
             self.place=np.array(self.resume_place_goal)
             return {'place_xyz':self.place.tolist(),'source':'resume the same previously measured and RGB-matched container destination'}
+        measurement=self.read_container_opening()
+        if measurement is None:
+            return self.cached_container_pose()
+        opening,count,score=measurement
+        self.remember_container(opening)
+        self.place=self.reachable_release(self.robot.state(),self.cached_container)
+        emit(phase='container_measured',place_xyz=self.place.tolist(),score=score,
+             opening_xy=self.container_opening,rim_z=self.container_rim_z)
+        return {'place_xyz':self.place.tolist(),'native_depth_points':count,'note':'Release above the container opening; do not insert into it'}
+
+    def remember_container(self,opening):
+        self.cached_container=opening['center'][:2]
+        self.container_rim_z=opening['top_z']
+        self.container_opening=opening['opening_xy']
+
+    def read_container_opening(self):
         f=self.cameras.capture('head',refresh=True)
         _,t=self.cameras.calibration(frame=f)
         with Sam3Client(self.robot.config['sam3_url'],timeout_s=30) as sam:
             masks=sam.segment(f.rgb,text='green container',min_score=.6)
         trace_picture(f.rgb,'SAM3 · green container',masks=masks)
-        if not masks:return self.cached_container_pose()
+        if not masks:return None
         mask=max(masks,key=lambda m:m.score)
         interior=cv2.erode(mask.mask.astype(np.uint8),np.ones((5,5),np.uint8)).astype(bool)
         y,x=np.where(interior&np.isfinite(f.depth)&(f.depth>.08)&(f.depth<1))
-        if len(x)<100:return self.cached_container_pose()
+        if len(x)<100:return None
         z=f.depth[y,x];k=f.metadata['intrinsics'];p=np.c_[(x-k['ppx'])*z/k['fx'],(y-k['ppy'])*z/k['fy'],z]
         p=p@t[:3,:3].T+t[:3,3]
         opening=container_opening(p)
-        if opening is None:
-            return self.cached_container_pose()
-        self.container_rim_z=opening['top_z']
-        self.container_opening=opening['opening_xy']
-        self.place=self.reachable_release(self.robot.state(),opening['center'][:2])
-        emit(phase='container_measured',place_xyz=self.place.tolist(),score=float(mask.score),
-             opening_xy=self.container_opening,rim_z=self.container_rim_z)
-        return {'place_xyz':self.place.tolist(),'native_depth_points':len(p),'note':'Release above the container opening; do not insert into it'}
+        return (opening,len(p),float(mask.score)) if opening is not None else None
 
     def set_jaws(self,state,goal,*,closing=False):
         started=time.monotonic()
@@ -612,6 +634,7 @@ class PickPlace(Hover):
                     raise MotionRefused('实际夹爪位置未进入容器开口的松爪区域')
             elif self.place is None or np.linalg.norm(actual-self.place)>self.CONTACT_POSITION_TOLERANCE_M:
                 raise RuntimeError('Reach above the measured container before releasing')
+            self.release_before=self.cameras.capture('external',refresh=True).rgb.copy()
         goal=self.CLOSE_PULSE if close else self.OPEN_PULSE
         reached=self.set_jaws(state,goal,closing=close)
         pulse=reached['feedback'][5][0]
@@ -623,6 +646,32 @@ class PickPlace(Hover):
         return {'opening':opening,'goal_pulse':goal,'actual_pulse':pulse,
                 'contact_candidate':close and (reached.get('jaw_contact',False) or state['feedback'][5][0]<pulse<goal-12),
                 'holding':None,'requires_visual_verification':True}
+
+    def verify_placement(self):
+        if self.release_before is None:
+            return None
+        before,self.release_before=self.release_before,None
+        state=self.robot.state()
+        if state['moving'] or state.get('settling') or abs(state['feedback'][5][0]-self.OPEN_PULSE)>12:
+            return None
+        after=self.cameras.capture('external',refresh=True).rgb
+        with Sam3Client(self.robot.config['sam3_url'],timeout_s=10) as sam:
+            initial=sam.segment(before,text=self.block,min_score=.6)
+            placed=sam.segment(after,text=self.block,min_score=.6)
+            containers=sam.segment(after,text='green container',min_score=.6)
+        footprint=container_footprint(containers)
+        if footprint is None:
+            return None
+        for candidate in placed:
+            pixels=max(1,int(candidate.mask.sum()))
+            inside=int((candidate.mask&footprint).sum())/pixels
+            unchanged=max((int((candidate.mask&old.mask).sum())/pixels for old in initial),default=0.)
+            container_alias=any(matching_masks(candidate.mask,bin_.mask) for bin_ in containers)
+            if inside>=.9 and unchanged<=.4 and not container_alias:
+                trace_picture(after,'放置视觉验收 · 外部相机',masks=[candidate],camera='external')
+                return {'status':'success','summary':'夹爪已张开，外部相机确认新出现的积木位于容器投影内。',
+                        'source':'gripper_encoder_and_fresh_sam3','container_overlap':inside}
+        return None
 
     def dispatch(self,name,args,kwargs):
         if self.observe_only and name in ('goto','gripper','home'):raise RuntimeError('Result inspection does not drive the robot')
@@ -806,10 +855,12 @@ def main():
         host.goal=grasp
         if args.automatic and objects:
             host.preview_pick(s)
+            frame=cameras.capture('head',refresh=True)
         pictures=[conversation.picture(frame.rgb,'Current real wrist D405 view',kind='look')]
         trace_picture(frame.rgb,'智能体输入 · D405')
         external=cameras.capture('external',refresh=True);pictures.append(conversation.picture(external.rgb,'Current real external view',kind='look'))
-        if frame.metadata.get('scene_container') and not args.container_reference:host.container_reference_rgb=external.rgb.copy()
+        if host.cached_container is not None and host.container_reference_rgb is None and not args.container_reference:
+            host.container_reference_rgb=external.rgb.copy()
         trace_picture(external.rgb,'智能体输入 · 外部相机',camera='external')
         conversation.user(json.dumps(host.dispatch('task',(),{})),pictures)
         if host.observe_only:
@@ -834,6 +885,15 @@ def main():
                         return
                     before_actions=host.action_count
                     cell=kernel.run(a['code']);emit(phase='python_result',output=cell.output,error=cell.error);conversation.tool(call['id'],cell.output+('\nERROR: '+cell.error if cell.error else ''))
+                    if host.released:
+                        try:
+                            verified=host.verify_placement()
+                        except (RuntimeError,ValueError,httpx.HTTPError) as exc:
+                            emit(phase='observation',note=f'松爪后的视觉验收暂未完成：{exc}')
+                        else:
+                            if verified:
+                                emit(phase='model_finish',verdict=verified,released=True)
+                                return
                     if cell.error:
                         if host.action_count>before_actions:raise RuntimeError(cell.error)
                         conversation.user('This cell did not perform any physical action. Correct the failed read or call signature using the error. goto signature is robot.goto("left",xyz), no pitch/yaw/roll or third positional argument. Do not repeat a physical grasp or release that already completed; inspect images to decide the next step.')
