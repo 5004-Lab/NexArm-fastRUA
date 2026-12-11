@@ -2,6 +2,7 @@
 
 import math
 import struct
+import threading
 import time
 
 # Allow the encoder to alternate by a couple of counts at rest. This is
@@ -12,12 +13,27 @@ CORRECTION_SPEED = 75
 TRIM_SPEED = 125
 MAX_TRIM_COUNTS = 24
 MAX_TRIMS = 2
+PRECISION_TICKS = 5
+TRANSIT_TICKS = 15
 
 
 def install_bridge_motion(server):
     """Use the installed driver's serial owner, geometry and stop handler."""
     class CalibratedController(server.Controller):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.lock = threading.RLock()
+
         def act(self, action, client, data):
+            if action == "move-joints" and type(data.get("completion_tolerance_ticks")) is int and data["completion_tolerance_ticks"] == TRANSIT_TICKS:
+                # The vendor handler checks ownership, power and the path. Keep
+                # its validation and apply the transit tolerance before the
+                # serial loop can start the checked move.
+                with self.lock:
+                    answer = super().act(action, client, {**data, "completion_tolerance_ticks": PRECISION_TICKS})
+                    self.motion["tolerance_ticks"] = TRANSIT_TICKS
+                    self.report_arrival(self.motion, self.positions(), "tracking")
+                    return answer
             if action == "disarm":
                 with self.lock:
                     now = time.monotonic()

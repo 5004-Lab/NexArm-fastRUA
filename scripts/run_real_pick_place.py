@@ -16,6 +16,7 @@ from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
                             matching_masks)
 from nexarm_fastrua.real_trace import DIRECTORY, picture as trace_picture
 from nexarm_fastrua.console import GRIPPER_OPEN_PULSE,GRIPPER_CLOSE_PULSE,MotionRefused,SettledShortfall
+from nexarm_fastrua.bridge_motion import PRECISION_TICKS, TRANSIT_TICKS
 from nexarm_fastrua.grasp_geometry import container_opening
 
 
@@ -335,6 +336,19 @@ class PickPlace(Hover):
     def lifted_distance(self,state):
         reference=self.gripped_at if self.gripped_at is not None else self.grasp
         return float(state['tcp'][2]/1000-reference[2])
+
+    def segment_tolerance(self,points):
+        if self.motion_stage in ('grasp','clear') or super().segment_tolerance(points)==PRECISION_TICKS:
+            return PRECISION_TICKS
+        if self.closed and (self.gripped_at is None or np.min(points[:,2])<self.gripped_at[2]+self.TABLE_SEPARATION_M):
+            return PRECISION_TICKS
+        if self.motion_stage=='place':
+            if self.container_opening is None or self.gripped_at is None or np.min(points[:,2])<self.transfer_height()+.008:
+                return PRECISION_TICKS
+            outline=np.asarray(self.container_opening,np.float32)
+            if any(cv2.pointPolygonTest(outline,tuple(point[:2]),True)>=-self.TRANSIT_CLEARANCE_M for point in points):
+                return PRECISION_TICKS
+        return TRANSIT_TICKS
 
     def transfer_height(self,grasp=None):
         table=self.robot.config['table_z_m']

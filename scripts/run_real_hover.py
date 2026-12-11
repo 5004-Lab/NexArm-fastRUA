@@ -17,6 +17,7 @@ import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from nexarm_fastrua import enable_upstream
 from nexarm_fastrua.cli import load_config
+from nexarm_fastrua.bridge_motion import PRECISION_TICKS, TRANSIT_TICKS
 from nexarm_fastrua.console import Console, MotionRefused, TrajectoryIncomplete, joint_motion_timeout
 from nexarm_fastrua.cameras import Cameras
 from nexarm_fastrua.grasp_geometry import block_grasp, container_opening
@@ -145,6 +146,8 @@ def locate(console,cameras,config,*,block='green block',grasp_refinement=False):
 
 
 class Hover:
+    TRANSIT_CLEARANCE_M=.055
+
     def __init__(self,console,cameras,goal,objects,conversation,execute):
         self.robot,self.cameras,self.goal=console,cameras,goal
         self.objects,self.conversation,self.execute=objects,conversation,execute
@@ -197,16 +200,11 @@ class Hover:
         """Check the smooth joint interpolation the installed controller executes."""
         robot=self.robot
         robot.vendor_model.check_path(start,target,robot.vendor_model.joint_limits(start))
-        delta=target-start
-        intervals=max(2,int(np.ceil(np.max(np.abs(delta))/8)))
         if origin is not None:
             direction=goal-origin
             distance_squared=max(float(direction@direction),1e-12)
         floor=robot.config['table_z_m']+robot.config.get('minimum_tcp_clearance_m',.01)
-        for fraction in np.linspace(0,1,intervals+1):
-            pulses=start+delta*fraction
-            angles=(pulses*robot.native.slope+robot.native.intercept)/10
-            tcp=forward(angles,robot.native.parameters)[:3,3]
+        for tcp in self.segment_tcp(start,target):
             if tcp[2]<floor:
                 raise ValueError('关节插补会低于桌面净空')
             if clearance_z is not None and tcp[2]<clearance_z:
@@ -215,6 +213,19 @@ class Hover:
                 progress=np.clip((tcp-origin)@direction/distance_squared,0,1)
                 if np.linalg.norm(tcp-origin-progress*direction)>.008:
                     raise ValueError('关节插补会离开安全的直线轨迹')
+
+    def segment_tcp(self,start,target):
+        native=self.robot.native
+        delta=target-start
+        intervals=max(2,int(np.ceil(np.max(np.abs(delta))/8)))
+        for fraction in np.linspace(0,1,intervals+1):
+            pulses=start+delta*fraction
+            angles=(pulses*native.slope+native.intercept)/10
+            yield forward(angles,native.parameters)[:3,3]
+
+    def segment_tolerance(self,points):
+        floor=self.robot.config['table_z_m']+self.TRANSIT_CLEARANCE_M
+        return TRANSIT_TICKS if np.min(points[:,2])>=floor else PRECISION_TICKS
 
     def plan_motion(self,state,origin,goal,terminal_pitch):
         robot=self.robot
@@ -286,9 +297,12 @@ class Hover:
         command=command.copy()
         command[5]=current[5]
         angles=robot.check_joint_command(state,command)
+        tolerance=self.segment_tolerance(np.asarray(list(self.segment_tcp(current,command))))
         if not robot.owned or not state['armed']:
             self.ensure_control(state)
-        robot.post("move-joints",{"angles":[*angles[:5],None]})
+        robot.post("move-joints",{"angles":[*angles[:5],None],"completion_tolerance_ticks":tolerance})
+        emit(phase='motion_command',stage=getattr(self,'motion_stage',None) or 'observation',
+             tolerance_ticks=tolerance,target_pulses=command.tolist())
         timeout=joint_motion_timeout(np.max(np.abs(command-current)))
         return robot.wait_motion(timeout=timeout,target=command)
 
@@ -363,8 +377,10 @@ class Hover:
                 self.check_joint_segment(current,command,*reference,clearance_z=clearance_z)
                 state=self.execute_segment(state,command)
                 actual=np.array(state['tcp'])/1000
+                outcome=state.get('fastrua_motion_outcome') or {}
                 emit(phase='physical_waypoint',leg=leg,goal_xyz=segment_point.tolist(),actual_xyz=actual.tolist(),
                      error_mm=float(np.linalg.norm(actual-segment_point)*1000),
+                     tolerance_ticks=outcome.get('tolerance_ticks'),residual_counts=outcome.get('residual'),
                      target_pulses=command.tolist(),
                      actual_pulses=[axis[0] for axis in state['feedback']])
         return state
