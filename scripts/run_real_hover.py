@@ -17,7 +17,7 @@ import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from nexarm_fastrua import enable_upstream
 from nexarm_fastrua.cli import load_config
-from nexarm_fastrua.console import Console, MotionRefused
+from nexarm_fastrua.console import Console, MotionRefused, TrajectoryIncomplete, joint_motion_timeout
 from nexarm_fastrua.cameras import Cameras
 from nexarm_fastrua.grasp_geometry import block_grasp
 from nexarm_fastrua.native_kinematics import inverse,forward
@@ -54,15 +54,16 @@ def outside_container(detections,footprint):
             if (item.mask&footprint).sum()/max(1,item.mask.sum())<=.3]
 
 
-def locate(console,cameras,config,*,block='green block'):
+def locate(console,cameras,config,*,block='green block',grasp_refinement=False):
     frame=cameras.capture('head',refresh=True)
     _,transform=cameras.calibration(frame=frame)
     k=frame.metadata['intrinsics']
     with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
         masks=sam.segment(frame.rgb,text=block,min_score=.6)
-        containers=sam.segment(frame.rgb,text='green container',min_score=.6)
+        containers=[] if grasp_refinement else sam.segment(frame.rgb,text='green container',min_score=.6)
     trace_picture(frame.rgb,f'SAM3 · {block} · D405',masks=masks)
-    trace_picture(frame.rgb,'SAM3 · green container',masks=containers)
+    if not grasp_refinement:
+        trace_picture(frame.rgb,'SAM3 · green container',masks=containers)
     container_mask=max(containers,key=lambda m:m.score).mask if containers else None
     if container_mask is not None:
         y,x=np.where(container_mask&np.isfinite(frame.depth)&(frame.depth>.08)&(frame.depth<1))
@@ -89,6 +90,8 @@ def locate(console,cameras,config,*,block='green block'):
         objects.append({'center':center.tolist(),'top_z':top,'grasp':grasp,
                         'score':float(mask.score),'pixel_box':list(map(int,mask.box))})
     if not objects:
+        if grasp_refinement:
+            raise ScenePoseError('悬停视角没有获得木块的有效原生深度。')
         target='蓝色积木' if block=='blue block' else '绿色积木'
         if outside_masks:
             raise ScenePoseError(f'D405 识别到{target}，但目标没有足够的有效深度')
@@ -247,13 +250,15 @@ class Hover:
 
     def execute_segment(self,state,command):
         robot=self.robot
+        current=np.array(state['feedback'])[:,0]
+        command=command.copy()
+        command[5]=current[5]
         angles=robot.check_joint_command(state,command)
         if not robot.owned or not state['armed']:
             self.ensure_control(state)
-        robot.post("move-joints",{"angles":angles})
-        current=np.array(state['feedback'])[:,0]
-        timeout=max(8,5+np.max(np.abs(command-current))/75)
-        return robot.wait_motion(timeout=timeout)
+        robot.post("move-joints",{"angles":[*angles[:5],None]})
+        timeout=joint_motion_timeout(np.max(np.abs(command-current)))
+        return robot.wait_motion(timeout=timeout,target=command)
 
     def move(self):
         r=self.robot
@@ -261,24 +266,33 @@ class Hover:
         r.check_joint_readiness(state)
         origin=np.array(state["tcp"])/1000
         if np.linalg.norm(self.goal-origin)<=.015 and self.terminal_pitch is None:
-            return {"reached":True,"actual_xyz":origin.tolist(),"error_mm":float(np.linalg.norm(self.goal-origin)*1000)}
+            return {"reached":True,"goal_xyz":self.goal.tolist(),"actual_xyz":origin.tolist(),"error_mm":float(np.linalg.norm(self.goal-origin)*1000)}
         route,clearance_z=self.movement_plan(state,origin)
         emit(phase='path_checked',goal=self.goal.tolist(),segments=len(route))
-        state=self.follow_route(state,route,clearance_z)
+        interrupted=None
+        try:
+            state=self.follow_route(state,route,clearance_z)
+        except TrajectoryIncomplete as exc:
+            interrupted=exc
+            state=r.state()
         actual=np.array(state["tcp"])/1000
         error_mm=float(np.linalg.norm(self.goal-actual)*1000)
-        if error_mm>15:
+        if interrupted is not None or error_mm>15:
             state=r.state()
             actual=np.array(state["tcp"])/1000
             error_mm=float(np.linalg.norm(self.goal-actual)*1000)
-            correction=self.arrival_correction(state,error_mm) if error_mm>15 else None
+            progress_mm=np.linalg.norm(self.goal-origin)*1000-error_mm
+            correction=self.arrival_correction(state,error_mm) if (
+                error_mm>15 and (interrupted is None or progress_mm>=10)) else None
             if correction:
                 state=self.follow_route(*correction,start_leg=len(route)+1)
                 actual=np.array(state["tcp"])/1000
                 error_mm=float(np.linalg.norm(self.goal-actual)*1000)
+            elif interrupted is not None:
+                raise interrupted
         if error_mm>15:
             raise MotionRefused(f"机械臂已停稳，末端距目标 {error_mm:.1f} mm")
-        return {"reached":True,"actual_xyz":actual.tolist(),"error_mm":error_mm}
+        return {"reached":True,"goal_xyz":self.goal.tolist(),"actual_xyz":actual.tolist(),"error_mm":error_mm}
 
     def arrival_correction(self,state,error_mm):
         return None
@@ -304,11 +318,13 @@ class Hover:
             for segment_point,command in segments:
                 actual=np.array(state['tcp'])/1000
                 current=np.array(state['feedback'])[:,0]
+                command=command.copy()
+                command[5]=current[5]
                 reference=(None,None) if clearance_z is not None else (actual,segment_point)
                 self.check_joint_segment(current,command,*reference,clearance_z=clearance_z)
                 state=self.execute_segment(state,command)
                 actual=np.array(state['tcp'])/1000
-                emit(phase='physical_waypoint',leg=leg,actual_xyz=actual.tolist(),
+                emit(phase='physical_waypoint',leg=leg,goal_xyz=segment_point.tolist(),actual_xyz=actual.tolist(),
                      error_mm=float(np.linalg.norm(actual-segment_point)*1000),
                      target_pulses=command.tolist(),
                      actual_pulses=[axis[0] for axis in state['feedback']])

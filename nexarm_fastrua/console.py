@@ -12,11 +12,42 @@ from urllib.parse import urlsplit
 import httpx
 import numpy as np
 
-_STOPPED_RESULTS = ("坐标运动已停稳", "关节运动已停稳", "坐标运动完成", "关节运动完成")
+_STOPPED_RESULTS = ("坐标运动已停稳", "关节运动已停稳", "坐标运动完成", "关节运动完成", "J6 单轴运动已停稳")
+
+
+def joint_motion_timeout(span, speed=165):
+    """Wait beyond the installed controller's trajectory deadline."""
+    return max(4.5, 3 + 2.8 * span / speed) + 2
+
+
+class JawContact:
+    """Detect a closing jaw that advanced and then stopped under command."""
+
+    def __init__(self, initial, target, pulse_for_angle):
+        self.initial, self.target, self.pulse_for_angle = initial, target, pulse_for_angle
+        self.sample = None
+
+    def __call__(self, state):
+        if not state.get("moving") or not state.get("action_angles"):
+            return False
+        revision = state["revision"]
+        pulse = state["feedback"][5][0]
+        commanded = self.pulse_for_angle(5, state["action_angles"][5])
+        if pulse - self.initial < 24 or min(self.target, commanded) - pulse < 12:
+            self.sample = None
+        elif self.sample is None or abs(pulse - self.sample[1]) > 2:
+            self.sample = revision, pulse
+        else:
+            return revision - self.sample[0] >= .45
+        return False
 
 
 class MotionRefused(RuntimeError):
     pass
+
+
+class TrajectoryIncomplete(MotionRefused):
+    """The controller stopped a timed-out trajectory and still has feedback."""
 
 
 def vector(value, length=3):
@@ -204,14 +235,16 @@ class Console:
             raise MotionRefused("Episode motion budget exhausted")
         self.motion_calls += 1
 
-    def wait_motion(self, timeout=40):
+    def wait_motion(self, timeout=40, *, target=None, contact=None):
         deadline = time.monotonic() + timeout
+        s = {}
         try:
             # The controller has a pending-command stage before moving becomes true.
             time.sleep(.25)
             while time.monotonic() < deadline:
                 s = self.state()
-                if self.motion_receipt and self.motion_receipt["status"] == "pending":
+                moving = s.get("moving") or s.get("settling") or s.get("task")
+                if not moving and self.motion_receipt and self.motion_receipt["status"] == "pending":
                     try:
                         self.receipts.finish(self.motion_receipt, s)
                     except (OSError, sqlite3.Error, ValueError) as error:
@@ -220,17 +253,48 @@ class Console:
                     # The controller already stopped and released the lease.
                     self._stop.set()
                     self.owned = False
-                    raise MotionRefused(s.get("result") or "机械臂控制权已中断")
+                    reason = s.get("result") or "机械臂控制权已中断"
+                    if (reason.endswith("（轨迹未执行完毕）") and s.get("connected")
+                            and s.get("power_ok") and not moving):
+                        raise TrajectoryIncomplete(reason)
+                    raise MotionRefused(reason)
                 if not s.get("connected") or not s.get("power_ok"):
                     raise MotionRefused(s.get("result") or "机械臂反馈或供电中断")
                 if self._heartbeat_error:
                     raise MotionRefused(f"控制心跳中断：{self._heartbeat_error}")
-                if not s.get("moving") and not s.get("settling") and not s.get("task"):
+                if not moving:
                     if not str(s.get("result", "")).startswith(_STOPPED_RESULTS):
                         raise MotionRefused(f"Controller result: {s['result']}")
                     return s
+                if contact is not None and contact(s):
+                    # The vendor stop holds measured encoder positions before
+                    # releasing the lease. No extra squeeze after contact.
+                    self.stop()
+                    stopped = None
+                    hold_deadline = time.monotonic() + 1
+                    while time.monotonic() < hold_deadline:
+                        candidate = self.state()
+                        if not candidate.get("connected") or not candidate.get("power_ok") or candidate.get("operator_busy"):
+                            break
+                        if candidate["revision"] > s["revision"] and not candidate.get("moving") and not candidate.get("settling"):
+                            stopped = candidate
+                            break
+                        time.sleep(.08)
+                    if stopped is None:
+                        raise MotionRefused("夹爪接触后未收到有效的保持反馈")
+                    reason = "夹爪接触后保持实测开度，待视觉确认夹持"
+                    if self.motion_receipt and self.motion_receipt["status"] == "pending":
+                        try:
+                            self.receipts.finish(self.motion_receipt, stopped, status="settled", reason=reason)
+                        except (OSError, sqlite3.Error, ValueError) as error:
+                            logging.warning("Could not save jaw contact receipt: %s", error)
+                    return dict(stopped, jaw_contact=True, result=reason)
                 time.sleep(.1)
-            raise TimeoutError("Robot motion timed out")
+            if target is not None and s.get("feedback") is not None:
+                measured = np.asarray(s["feedback"])[:, 0]
+                axis = int(np.argmax(np.abs(target - measured)))
+                raise TimeoutError(f"轨迹等待超时，J{axis+1} 实测 {measured[axis]} / 目标 {target[axis]} 编码器计数")
+            raise TimeoutError("轨迹等待超时，未收到控制器的完成反馈")
         except BaseException:
             try:
                 self.stop()
@@ -288,7 +352,7 @@ class Console:
             angles = self.check_joint_command(state, target)
             self._claim_control()
             self.post("move-joints", {"angles": angles})
-            state = self.wait_motion(timeout=max(8, 5 + np.max(np.abs(target - positions))/75))
+            state = self.wait_motion(timeout=joint_motion_timeout(np.max(np.abs(target - positions))),target=target)
         final_error = int(np.max(np.abs(goal - np.asarray(state["feedback"])[:,0])))
         return dict(state, park_residual_ticks=final_error)
 

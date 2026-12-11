@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import argparse
 import re
+import time
 
 import cv2
 import httpx
@@ -13,6 +14,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
                             RemoteKernel,ScenePoseError,container_footprint,load_config,locate,forward,emit)
 from nexarm_fastrua.real_trace import picture as trace_picture
+from nexarm_fastrua.console import JawContact,joint_motion_timeout
 
 
 def requested_park(task):
@@ -98,12 +100,14 @@ class PickPlace(Hover):
     WAYPOINT_TOLERANCE_M=.015
     OPEN_PULSE=1191
     CLOSE_PULSE=2350
+    JAW_SPEED=210
 
     def __init__(self,robot,cameras,objects,grasp,lift,conversation):
         super().__init__(robot,cameras,grasp,objects,conversation,True)
         self.grasp,self.lift=grasp,lift
         self.requested_grasp=grasp.copy()
         self.refine_at_hover=False
+        self.hover_preview=None
         # Lift the same grasp point vertically. The part's lowest point
         # initially rests at the table, so the rise is clearance plus
         # the permitted Cartesian tracking error.
@@ -242,14 +246,21 @@ class PickPlace(Hover):
 
     def movement_plan(self,state,origin):
         if not self.closed and np.linalg.norm(self.goal-self.hover)<.002:
-            route,clearance_z,pitch=self.approach_plan(state,origin)
-            emit(phase='path_checked',note='已按实测姿态复核接近和后续抓取路径。',
+            measured=np.asarray(state['feedback'])[:,0]
+            preview=self.hover_preview
+            self.hover_preview=None
+            if preview is not None and np.max(np.abs(measured-preview[0]))<=2:
+                _,route,clearance_z,pitch=preview
+            else:
+                route,clearance_z,pitch=self.approach_plan(state,origin)
+            emit(phase='path_checked',note='接近路径已选择，发出指令前按当前反馈复查。',
                  goal=self.hover.tolist(),pitch_deg=pitch,segments=len(route))
             return route,clearance_z
         return super().movement_plan(state,origin)
 
     def preview_pick(self,state):
         route,clearance_z,pitch=self.approach_plan(state,np.asarray(state['tcp'])/1000)
+        self.hover_preview=(np.asarray(state['feedback'])[:,0],route,clearance_z,pitch)
         emit(phase='path_checked',note='已预检悬停、下探与抬升。',
              goal=self.hover.tolist(),grasp_xyz=self.grasp.tolist(),pitch_deg=pitch,segments=len(route))
 
@@ -292,14 +303,26 @@ class PickPlace(Hover):
         emit(phase='container_measured',place_xyz=self.place.tolist(),score=float(mask.score))
         return {'place_xyz':self.place.tolist(),'native_depth_points':len(p),'note':'Release above the container opening; do not insert into it'}
 
-    def set_jaws(self,state,goal):
+    def set_jaws(self,state,goal,*,closing=False):
         r=self.robot
         target=np.array(state['feedback'])[:,0]
+        initial=int(target[5])
+        if abs(initial-goal)<=5:
+            return state
         target[5]=goal
         angles=r.check_joint_command(state,target)
         self.ensure_control(state)
-        r.post('move-joints',{'angles':[None]*5+[angles[5]]})
-        return r.wait_motion(timeout=18)
+        contact=JawContact(initial,goal,r.vendor_model.position_for_angle) if closing else None
+        started=time.monotonic()
+        r.post('jog',{'device':6,'angle':angles[5],'speed':self.JAW_SPEED})
+        reached=r.wait_motion(timeout=joint_motion_timeout(abs(goal-initial),self.JAW_SPEED),
+                              target=target,contact=contact)
+        actual=reached['feedback'][5][0]
+        elapsed=round(time.monotonic()-started,2)
+        note='接触停稳，保持开度，等待视觉确认夹持。' if reached.get('jaw_contact') else '夹爪已停稳。'
+        emit(phase='gripper_receipt',note=note,goal_pulse=goal,actual_pulse=actual,
+             residual_counts=actual-goal,elapsed_s=elapsed)
+        return reached
 
     def prepare_grasp(self,state):
         actual=np.asarray(state['tcp'])/1000
@@ -311,7 +334,7 @@ class PickPlace(Hover):
                 raise RuntimeError('夹爪张开幅度未到位，已停止下探。')
             emit(phase='gripper_prepared',note='悬停位置夹爪已张开。',actual_pulse=opened['feedback'][5][0])
         try:
-            _,objects,_=locate(self.robot,self.cameras,self.robot.config,block=self.block)
+            _,objects,_=locate(self.robot,self.cameras,self.robot.config,block=self.block,grasp_refinement=True)
         except ScenePoseError as exc:
             emit(phase='grasp_measured',note=f'悬停复测时腕部视野受限，采用初始 RGB-D 抓取点。{exc}',
                  goal=self.grasp.tolist())
@@ -333,13 +356,15 @@ class PickPlace(Hover):
         if close and np.linalg.norm(actual-self.grasp)>.03:raise RuntimeError('Reach the measured grasp pose before closing')
         if not close and (self.place is None or np.linalg.norm(actual-self.place)>.03):raise RuntimeError('Reach above the measured container before releasing')
         goal=self.CLOSE_PULSE if close else self.OPEN_PULSE
-        reached=self.set_jaws(state,goal)
+        reached=self.set_jaws(state,goal,closing=close)
+        pulse=reached['feedback'][5][0]
+        if not close and pulse>goal+12:
+            raise RuntimeError(f'夹爪松开未到位，实测 {pulse} / 目标 {goal} 编码器计数')
         self.closed=close;self.released=not close
         if close:
             self.gripped_at=np.array(reached['tcp'])/1000
-        pulse=reached['feedback'][5][0]
-        return {'opening':opening,'actual_pulse':pulse,
-                'contact_candidate':close and state['feedback'][5][0]<pulse<goal,
+        return {'opening':opening,'goal_pulse':goal,'actual_pulse':pulse,
+                'contact_candidate':close and (reached.get('jaw_contact',False) or state['feedback'][5][0]<pulse<goal-12),
                 'holding':None,'requires_visual_verification':True}
 
     def dispatch(self,name,args,kwargs):
@@ -530,7 +555,13 @@ def main():
                 emit(phase='model_decision',turn=turn+1,message=message,timing=response.get('timing'));conversation.assistant(message.get('content') or '',calls)
                 for call in calls:
                     f=call['function'];a=json.loads(f['arguments']) if isinstance(f['arguments'],str) else f['arguments']
-                    if f['name']=='finish':emit(phase='model_finish',verdict=a,released=host.released);return
+                    if f['name']=='finish':
+                        if args.automatic and not host.observe_only and a.get('status')=='success' and not host.released:
+                            a={**a,'status':'failed','summary':'未收到容器上方松爪的到位回执。'}
+                            emit(phase='model_finish',verdict=a,released=False)
+                            raise RuntimeError(a['summary'])
+                        emit(phase='model_finish',verdict=a,released=host.released)
+                        return
                     before_actions=host.action_count
                     cell=kernel.run(a['code']);emit(phase='python_result',output=cell.output,error=cell.error);conversation.tool(call['id'],cell.output+('\nERROR: '+cell.error if cell.error else ''))
                     if cell.error:
