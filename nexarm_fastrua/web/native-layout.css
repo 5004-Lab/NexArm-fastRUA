@@ -30,6 +30,31 @@
 .command-column .manual-form table { flex: initial; width: 100%; }
 .command-column .manual-form table input { width: min(100%, 70px); }
 .command-column .panel-header { min-height: 42px; }
+.coordinate-actions { flex-wrap: wrap; }
+.tcp-telemetry { border: 1px solid var(--line); min-width: 0; }
+.tcp-heading, .tcp-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 2px 8px;
+  padding: 4px 7px;
+  color: var(--blue-dark);
+  background: var(--panel-head);
+}
+.tcp-heading h3 { margin: 0; font-size: 13px; }
+.tcp-heading span, .tcp-footer { font-size: 12px; }
+.tcp-telemetry table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.tcp-telemetry :is(th, td) { padding: 3px 7px; text-align: right; border-top: 1px solid var(--line); }
+.tcp-telemetry th:first-child { text-align: left; white-space: nowrap; }
+.tcp-telemetry tbody th { font-weight: 500; }
+.tcp-telemetry tr[data-tcp-field="actual"] { color: var(--blue-dark); font-weight: 650; }
+.tcp-telemetry tr[data-tcp-field="target"] { color: #954700; }
+.tcp-command { padding: 4px 7px; font-size: 12px; }
+.tcp-command summary { cursor: pointer; }
+.tcp-command output { display: block; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.range-bound { font-variant-numeric: tabular-nums; }
+#range-source { height: auto; min-height: 22px; line-height: 1.45; white-space: normal; }
 #page-control > .visuals {
   grid-template-columns: minmax(240px, 1fr) minmax(350px, .96fr);
   grid-template-rows: minmax(0, 1fr);
@@ -80,6 +105,7 @@
   .command-column .manual-form th { font-size: 11px; }
   .command-column .manual-form td { font-size: 12px; }
   .command-column .manual-form input { font-size: 13px; min-width: 38px; }
+  .tcp-telemetry :is(th, td) { padding-inline: 5px; }
   #page-control .sensor-dock { grid-template: auto auto auto auto auto / minmax(0, 1fr); grid-template-areas: "rgb" "depth" "wrist" "external" "tools"; height: auto; }
   #page-control .sensor-dock :is(.camera-panel, .depth-panel) { grid-template-rows: auto auto auto; border: 0; border-bottom: 1px solid var(--line); }
   #page-control .sensor-dock :is(.camera-image, .depth-image) { height: auto; aspect-ratio: 4/3; }

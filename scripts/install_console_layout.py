@@ -18,6 +18,178 @@ def replace_once(source, old, new):
     return source.replace(old, new, 1)
 
 
+def edit_module(path, marker, replacements):
+    source = path.read_text(encoding="utf-8")
+    if marker in source:
+        return
+    for old, new in replacements:
+        source = replace_once(source, old, new)
+    path.write_text(source, encoding="utf-8")
+
+
+def install_endpoint(src):
+    edit_module(src / "main.js", "${tcpTelemetry}", [
+        ("import { createWorkspace }", "import { calibratedJoints, tcpTelemetry } from './fastrua-endpoint.js';\nimport { createWorkspace }"),
+        ("import workcell from './workcell.json';\n", ""),
+        ('        <div class="current-tcp"><span>当前末端</span><output id="tcp-reading">—</output></div>\n', ''),
+        ('        <p id="plan-notice"', '        ${tcpTelemetry}\n        <p id="plan-notice"'),
+        ('min="${axis === \'Z\' ? workcell.floor_mm + 5.1 : -workcell.max_reach_mm}" max="${workcell.max_reach_mm}"',
+         'min="-600" max="600"'),
+        ('<button id="preview-target" type="submit">检查路径</button><button id="move-target" class="primary-button" type="button" disabled>移动到目标</button>',
+         '<button id="move-target" class="primary-button" type="button" disabled>移动到目标</button><button id="preview-target" type="submit">预览路径</button>'),
+        ('确认目标并检查路径</button><button type="button" id="target-cancel">取消</button><span>选点只修改目标，执行仍需点击“移动到目标”</span>',
+         '应用坐标</button><button type="button" id="target-cancel">取消</button>'),
+        ('    state = latest;\n', '    state = latest;\n    twin.setJointProfile(calibratedJoints(state), state.fastrua_control_model_signature);\n'),
+    ])
+    edit_module(src / "workspace.js", "createTcpReadout", [
+        ("import workcell from './workcell.json';\nimport { targetKey, nudgeTarget } from './target-space.js';",
+         "import { createTcpReadout } from './fastrua-endpoint.js';\nimport { nudgeTarget } from './target-space.js';"),
+        ("  const form = $('#target-form');", "  const updateReadout = createTcpReadout(twin);\n  const form = $('#target-form');"),
+        ("  let validatedTarget = '';\n", ""),
+        ("  const insideWorkspace = ([x, y, z]) => Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) &&\n"
+         "    z > workcell.floor_mm + 5 && Math.hypot(x, y, z) <= workcell.max_reach_mm;",
+         "  const validTarget = xyz => xyz.every(value => Number.isFinite(value) && Math.abs(value) <= 600);"),
+        (" || !insideWorkspace(values()) || validatedTarget !== targetKey(values())", " || !validTarget(values())"),
+        ("state.remote_view || working || !state.connected || !insideWorkspace(values())",
+         "state.remote_view || working || selecting || !state.connected || !validTarget(values())"),
+        ("state.remote_view || !insideWorkspace(values())", "state.remote_view || !validTarget(values())"),
+        ("    validatedTarget = '';\n", ""),
+        ("    twin.target(insideWorkspace(xyz) ? xyz : null);\n"
+         "    const outside = xyz.every(Number.isFinite) && !insideWorkspace(xyz);\n"
+         "    setNotice(outside ? '目标超出模型工作空间，请调整坐标' : '', outside ? 'error' : '');",
+         "    twin.target(validTarget(xyz) ? xyz : null);\n"
+         "    setNotice('');\n"
+         "    updateReadout(getState(), xyz);"),
+        ("insideWorkspace(values()) ? values() : measured && insideWorkspace(measured)", "validTarget(values()) ? values() : measured && validTarget(measured)"),
+        ("        setNotice(insideWorkspace(values()) ? '目标尚未确认。请从不同角度检查 XYZ，再确认并检查路径' : '目标超出模型工作空间，请调整 XYZ', insideWorkspace(values()) ? '' : 'error');\n", ""),
+        ("      setNotice('已进入三维编辑：拖动红 X、绿 Y、蓝 Z 箭头，或用毫米步长微调。确认后预检路径');\n", ""),
+        ("  $('#target-confirm').onclick = () => request(false);", "  $('#target-confirm').onclick = () => pickMode(false);"),
+        ("    setNotice('目标已调整，请确认 XYZ 并重新检查路径');\n", ""),
+        ("if (working || getState().remote_view || (move && (!canMove() || selecting || validatedTarget !== targetKey(values()))) || !form.reportValidity()) return;",
+         "if (working || selecting || !getState().connected || getState().remote_view || (move && !canMove()) || !form.reportValidity()) return;"),
+        ("if (!insideWorkspace(xyz)) return;", "if (!validTarget(xyz)) return;"),
+        ("      if (!move && selecting) pickMode(false);\n      validatedTarget = targetKey(xyz);\n", ""),
+        ("setNotice(move ? '正在校验并启动…' : '检查路径…');", "setNotice(move ? '正在规划并提交运动…' : '正在预览路径…');"),
+        ("运动已提交，等待实测到位", "运动已提交"),
+        ("      twin.setPath([]);\n      setNotice(error.message, 'error');",
+         "      if (requestRevision === targetRevision) {\n        twin.setPath([]);\n        setNotice(error.message, 'error');\n      }"),
+        ("  let showingPhase = false;\n", ""),
+        ("      if (state.motion_phase) {\n"
+         "        const { name, index, total } = state.motion_phase;\n"
+         "        const text = `第 ${index}/${total} 段 · ${name}`;\n"
+         "        if (planStatus.textContent !== text) setNotice(text);\n"
+         "        showingPhase = true;\n"
+         "      } else if (showingPhase) {\n"
+         "        setNotice('');\n"
+         "        showingPhase = false;\n"
+         "      }\n"
+         "      if (!state.connected || !state.angles || !state.tcp) {\n"
+         "        $('#tcp-reading').textContent = '—';\n"
+         "        return;\n"
+         "      }\n"
+         "      $('#tcp-reading').textContent = state.tcp.map((value, i) => `${axes[i]} ${value.toFixed(1)}`).join('   ');",
+         "      updateReadout(state, values());\n"
+         "      if (!state.connected || !state.angles || !state.tcp) return;"),
+    ])
+    install_twin(src)
+    install_ranges(src)
+
+
+def install_twin(src):
+    edit_module(src / "twin.js", "setJointProfile", [
+        ("import { toScene, fromScene } from './target-space.js';",
+         "import { toScene, fromScene } from './target-space.js';\nimport { toPulse, toRadians } from './fastrua-endpoint.js';"),
+        ("return { update() {}, view()", "return { update() {}, setJointProfile() {}, commandPosition() {}, view()"),
+        ("  let readings;\n", "  let readings;\n  let jointProfile = joints;\n  let profileSignature;\n  let lastCommandKey;\n  let lastCommandPoint;\n"),
+        ("  function applyReadings() {\n"
+         "    if (!robot || !readings) return;\n"
+         "    const values = Object.fromEntries(joints.map((joint, i) => [\n"
+         "      joint.joint, joint.sign * (readings[i][0] - joint.zero) / joint.ticks,\n"
+         "    ]));\n"
+         "    robot.setJointValues(values);\n"
+         "  }",
+         "  function setEncoderPose(pulses) {\n"
+         "    robot.setJointValues(Object.fromEntries(jointProfile.map((joint, i) => [\n"
+         "      joint.joint, toRadians(joint, pulses[i]),\n"
+         "    ])));\n"
+         "  }\n\n"
+         "  function applyReadings() {\n"
+         "    if (robot && readings) setEncoderPose(readings.map(([pulse]) => pulse));\n"
+         "  }"),
+        ("  return {\n    update(value) {",
+         "  return {\n"
+         "    setJointProfile(profile, signature) {\n"
+         "      if (signature === profileSignature && Boolean(profile) === (jointProfile !== joints)) return;\n"
+         "      profileSignature = signature;\n"
+         "      jointProfile = profile ?? joints;\n"
+         "      lastCommandKey = undefined;\n"
+         "      applyReadings();\n"
+         "      invalidate();\n"
+         "    },\n"
+         "    commandPosition(angles) {\n"
+         "      if (!robot || !readings || angles.length !== jointProfile.length || !angles.every(Number.isFinite)) return null;\n"
+         "      // The controller reports rounded angles. Recover its last integer encoder command.\n"
+         "      const pulses = angles.map((degrees, i) => toPulse(jointProfile[i], degrees));\n"
+         "      const key = pulses.join(',');\n"
+         "      if (key === lastCommandKey) return lastCommandPoint;\n"
+         "      setEncoderPose(pulses);\n"
+         "      const point = robot.links.base_link.worldToLocal(flange.getWorldPosition(new THREE.Vector3()));\n"
+         "      applyReadings();\n"
+         "      lastCommandKey = key;\n"
+         "      lastCommandPoint = point.toArray().map(value => value * 1000);\n"
+         "      return lastCommandPoint;\n"
+         "    },\n"
+         "    update(value) {"),
+    ])
+
+
+def install_ranges(src):
+    edit_module(src / "telemetry.js", "calibratedJoints", [
+        ("import { jointAngle } from './joint-units.js';",
+         "import { calibratedJoints, jointBounds } from './fastrua-endpoint.js';"),
+        ("const limits = joints.map((joint, i) => [jointAngle(i, joint.min), jointAngle(i, joint.max)].sort((a, b) => a - b));",
+         "const configuredLimits = jointBounds(joints);"),
+        ("const closedAngle = limits[5][1];", "const closedAngle = configuredLimits[5][1];"),
+        ('六轴运动范围</h2><span class="chart-unit">模型角度 (°)', '六轴运动范围</h2><span class="chart-unit">软件行程 (°)'),
+        ('<table aria-label="各舵机常规角度范围与实测">', '<table aria-label="六轴软件行程上下限与实测">'),
+        ('<td>${limits[i][0].toFixed(1)}</td><td><output>—</output></td><td>${limits[i][1].toFixed(1)}</td>',
+         '<td class="range-bound">${configuredLimits[i][0].toFixed(1)}</td><td><output>—</output></td><td class="range-bound">${configuredLimits[i][1].toFixed(1)}</td>'),
+        ('<footer class="figure-note">常规行程 · 红色实测值表示超出范围</footer>',
+         '<footer class="figure-note" id="range-source">来源：本机 joints.json · 红色表示实测超出软件行程</footer>'),
+        ("function rangeOption(measured) {", "function rangeOption(measured, limits) {"),
+        ("常规范围  ", "软件行程  "),
+        ("  const limitRows = [...document.querySelectorAll('[data-limit]')];",
+         "  const limitRows = [...document.querySelectorAll('[data-limit]')];\n"
+         "  const rangeSource = document.querySelector('#range-source');\n"
+         "  let limits = configuredLimits;\n"
+         "  let rangeSignature;\n"
+         "  let hasProfile = false;"),
+        ("rangeOption(angles)", "rangeOption(angles, limits)"),
+        ("() => angles?.join(',')", "() => `${hasProfile}:${rangeSignature}:${angles?.join(',')}`"),
+        ("      const live = state.connected && state.angles;\n"
+         "      if (live && revision === state.revision) return;\n"
+         "      if (!live && angles === null) return;",
+         "      const profile = calibratedJoints(state);\n"
+         "      const signature = state.fastrua_control_model_signature;\n"
+         "      const rangeChanged = Boolean(profile) !== hasProfile || signature !== rangeSignature;\n"
+         "      if (rangeChanged) {\n"
+         "        rangeSignature = signature;\n"
+         "        hasProfile = Boolean(profile);\n"
+         "        limits = profile ? jointBounds(profile) : configuredLimits;\n"
+         "        rangeSource.textContent = (profile ? '控制器标定：J1–J5 原机配置 + 实测，J6 原机配置' : '来源：本机 joints.json') + ' · 红色表示超出软件行程';\n"
+         "        limitRows.forEach((row, i) => {\n"
+         "          row.cells[1].textContent = limits[i][0].toFixed(1);\n"
+         "          row.cells[3].textContent = limits[i][1].toFixed(1);\n"
+         "          const joint = (profile ?? joints)[i];\n"
+         "          row.title = `配置编码器计数 ${joint.min}–${joint.max}`;\n"
+         "        });\n"
+         "      }\n"
+         "      const live = state.connected && state.angles;\n"
+         "      if (!rangeChanged && (live ? revision === state.revision : angles === null)) return;"),
+        ("      if (live && !archiveMode) {", "      if (live && !archiveMode && revision !== state.revision) {"),
+    ])
+
+
 def install_layout(console):
     path = console / "src/main.js"
     source = path.read_text(encoding="utf-8")
@@ -43,9 +215,11 @@ def install_layout(console):
         source = source.replace("<h3>关节控制</h3>", "<h3>关节目标</h3>", 1)
     if "import './fastrua-layout.css';" not in source:
         source = replace_once(source, "import './workbench.css';", "import './workbench.css';\nimport './fastrua-shell.css';\nimport './fastrua-layout.css';")
-    for filename, destination in (("shell.css", "fastrua-shell.css"), ("native-layout.css", "fastrua-layout.css")):
+    for filename, destination in (("shell.css", "fastrua-shell.css"), ("native-layout.css", "fastrua-layout.css"),
+                                  ("native-endpoint.js", "fastrua-endpoint.js")):
         copyfile(ROOT / "nexarm_fastrua/web" / filename, path.with_name(destination))
     path.write_text(source, encoding="utf-8")
+    install_endpoint(path.parent)
 
 
 if __name__ == "__main__":
