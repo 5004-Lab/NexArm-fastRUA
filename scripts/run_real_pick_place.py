@@ -1,5 +1,6 @@
 """Execute a measured tabletop pick and place with real Fast-RUA tools."""
 import json
+import itertools
 from pathlib import Path
 import sys
 import argparse
@@ -154,7 +155,7 @@ def resolve_transfer(config,task):
         return None
     targets=plan.get('targets')
     destination=plan.get('destination')
-    if (isinstance(targets,list) and 1<=len(targets)<=8 and isinstance(destination,str)
+    if (isinstance(targets,list) and targets and isinstance(destination,str)
             and all(isinstance(label,str) and 0<len(label.strip())<=120 for label in [*targets,destination])):
         targets=[label.strip().casefold() for label in targets]
         destination=destination.strip().casefold()
@@ -428,6 +429,7 @@ class PickPlace(Hover):
         self.place=None;self.closed=False;self.released=False
         self.grasp_completed=False
         self.place_completed=False
+        self.place_settled=False
         self.gripped_at=None
         self.action_count=0
         self.cached_container=None
@@ -441,6 +443,8 @@ class PickPlace(Hover):
         self.observe_only=False
         self.release_before=None
         self.release_deferred=False
+        self.last_grip=None
+        self.release_time=None
         self.block='green block'
         self.destination='green container'
         self.memory=None
@@ -452,9 +456,9 @@ class PickPlace(Hover):
         delta=np.diff(pulses[:,:5],axis=0)
         travel=np.abs(delta).sum(axis=0)
         retracing=travel-np.abs(pulses[-1,:5]-start[:5])
-        tiny_steps=np.count_nonzero((np.abs(delta)>0)&(np.abs(delta)<=5),axis=0)
+        reversals=np.sum(delta[1:]*delta[:-1]<0,axis=0)
         weights=np.array([.25,1.,1.4,.35,.25])
-        return float(weights@(travel+.5*retracing+8*tiny_steps)+12*len(route))
+        return float(weights@(travel+retracing+12*reversals)+20*len(route))
 
     def planned_state(self,state,route):
         native=self.robot.native
@@ -573,6 +577,7 @@ class PickPlace(Hover):
         receipt.update(stage=self.motion_stage,stage_complete=True)
         if self.motion_stage=='place':
             status=self.release_status(state)
+            self.place_settled=True
             self.place_completed=status['release_ready']
             receipt.update(stage_complete=self.place_completed,**status)
         emit(phase='waypoint_receipt',**receipt)
@@ -603,28 +608,31 @@ class PickPlace(Hover):
                 centered=self.planned_state(raised_state,first)
                 last=self.plan_motion(centered,np.asarray(centered['tcp'])/1000,self.grasp,pitch)
                 source=np.asarray(centered['feedback'])[:,0]
+                drift=0.
                 for _,pulses in last:
-                    if any(np.linalg.norm(point[:2]-self.grasp[:2])>.004
-                           for point in self.segment_tcp(source,pulses)):
-                        raise MotionRefused('最后下探段偏离夹持点的垂直方向')
+                    drift=max(drift,max(np.linalg.norm(point[:2]-self.grasp[:2])
+                                        for point in self.segment_tcp(source,pulses)))
                     source=pulses
                 descent=retreat+first+last
                 at_grasp=self.planned_state(state,descent)
                 separation=self.carry_path(at_grasp,self.clear_goal(self.grasp),self.PICK_PITCHES)
             except (RuntimeError,ValueError):
                 continue
-            score=self.route_cost(state,descent)+self.route_cost(at_grasp,separation)
+            score=self.route_cost(state,descent)+self.route_cost(at_grasp,separation)+10000*drift
             if best is None or score<best[0]:
                 best=(score,descent,self.planned_state(at_grasp,separation))
         if best is None:
-            raise MotionRefused('靠近底座的目标没有同时满足垂直下探和抬升的轨迹')
+            raise MotionRefused('当前姿态未找到可执行的分段下探和抬升路径')
         return best[1],best[2]
 
     def grasp_and_separate(self,state):
         """Select grasp and departure together before descending to the object."""
         origin=np.asarray(state['tcp'])/1000
         if np.linalg.norm(self.grasp[:2])<self.NEAR_BASE_M or np.linalg.norm(origin[:2]-self.grasp[:2])>.016:
-            return self.staged_grasp(state,origin)
+            try:
+                return self.staged_grasp(state,origin)
+            except MotionRefused:
+                pass
         try:
             descent=self.fixed_elbow_path(state,origin,self.grasp)
             at_grasp=self.planned_state(state,descent)
@@ -1089,7 +1097,7 @@ class PickPlace(Hover):
 
     def set_jaws(self,state,goal,*,closing=False):
         started=time.monotonic()
-        reached=self.robot.move_jaw(state,goal,closing=closing,accept_settled=not closing)
+        reached=self.robot.move_jaw(state,goal,closing=closing,accept_settled=True)
         actual=reached['feedback'][5][0]
         elapsed=round(time.monotonic()-started,2)
         note='接触停稳，保持开度，等待视觉确认夹持。' if reached.get('jaw_contact') else '夹爪已停稳，待相机确认物体状态。'
@@ -1109,11 +1117,13 @@ class PickPlace(Hover):
             emit(phase='grasp_measured',note=f'悬停复测时腕部视野受限，采用初始 RGB-D 抓取点。{exc}',
                  goal=self.grasp.tolist())
             return
-        nearby=[item['grasp'] for item in objects if item['grasp'] is not None
-                and np.linalg.norm(np.asarray(item['grasp']['grasp_xyz'])[:2]-self.requested_grasp[:2])<=.035]
-        if not nearby:
-            raise ScenePoseError('悬停复测未能匹配原目标的有效抓取截面。')
-        selected=min(nearby,key=lambda item:np.linalg.norm(np.asarray(item['grasp_xyz'])-self.requested_grasp))
+        valid=[item['grasp'] for item in objects if item['grasp'] is not None]
+        if len(valid)!=1 or np.linalg.norm(np.asarray(valid[0]['grasp_xyz'])[:2]-self.requested_grasp[:2])>.035:
+            # Resolve a shifted or ambiguous detection against the entire scene.
+            _,objects,_=locate(self.robot,self.cameras,self.robot.config,block=self.block,
+                               destination=self.destination,require_grasp=True)
+            valid=[item['grasp'] for item in objects if item['grasp'] is not None]
+        selected=valid[0]
         self.grasp=np.asarray(selected['grasp_xyz'])
         emit(phase='grasp_measured',note='按悬停复测的木块截面更新夹持点。',
              goal=self.grasp.tolist(),tilt_deg=selected['tilt_deg'],depth_samples=selected['grasp_samples'])
@@ -1132,13 +1142,18 @@ class PickPlace(Hover):
     def grip(self,opening):
         close=opening=='close'
         if opening not in ('open','close'):raise RuntimeError('Use open or close')
+        if self.last_grip and self.last_grip['opening']==opening:
+            return {**self.last_grip,'reused':True,'motion_executed':False}
+        if self.released or (self.closed and close):
+            return {'motion_executed':False,'already_held':self.closed,'already_released':self.released}
         state=self.robot.state()
         if close and not self.grasp_completed:
-            raise MotionRefused('请先执行抓取路径，再闭合夹爪')
+            return {'motion_executed':False,'stage_complete':False,
+                    'next_action':'Use robot.goto("left", robot.task["grasp_xyz"]) before closing.'}
         if not close:
             self.robot.check_joint_readiness(state)
-            if not (self.place_completed or self.release_only):
-                return self.defer_release(state,self.release_status(state).get('reason','placement_required'))
+            if not (self.place_settled or self.place_completed or self.release_only):
+                return self.defer_release(state,'placement_required')
             before=self.cameras.capture('external',refresh=True).rgb.copy()
             trace_picture(before,'松爪前 · 外部相机',camera='external')
             state=self.robot.state()
@@ -1158,11 +1173,56 @@ class PickPlace(Hover):
             self.gripped_at=np.array(reached['tcp'])/1000
             if self.memory is not None:
                 self.memory.mark(self.block,'grasp_attempted')
-        elif self.memory is not None:
-            self.memory.mark(self.block,'released',destination=self.destination)
-        return {'opening':opening,'goal_pulse':goal,'actual_pulse':pulse,
-                'contact_candidate':close and reached.get('jaw_contact',False),
-                'holding':None,'requires_visual_verification':True}
+        else:
+            self.release_time=time.monotonic()
+            if self.memory is not None:
+                self.memory.mark(self.block,'released',destination=self.destination)
+        self.last_grip={'opening':opening,'goal_pulse':goal,'actual_pulse':pulse,
+                        'contact_candidate':close and reached.get('jaw_contact',False),
+                        'holding':None,'requires_visual_verification':True}
+        return self.last_grip
+
+    def released_frame(self,camera):
+        frame=self.cameras.cache.get(camera)
+        if frame is None or frame.stamp<self.release_time:
+            frame=self.cameras.capture(camera,not_before=self.release_time)
+        return frame
+
+    def verify_wrist_placement(self,sam):
+        """Use native depth in the measured opening, including when the arm hides the bin."""
+        if self.container_opening is None or self.container_rim_z is None:
+            return None
+        frame=self.released_frame('head')
+        _,transform=self.cameras.calibration(frame=frame)
+        k=frame.metadata['intrinsics']
+        outline=np.asarray(self.container_opening,np.float32)
+        targets=segment_target(sam,frame.rgb,self.block)
+        if not targets:
+            return None
+        bins=sam.segment(frame.rgb,text=self.destination,min_score=.6)
+        footprint=container_footprint(bins)
+        if footprint is None:
+            return None
+        for part in targets:
+            if any(matching_masks(part.mask,container.mask) for container in bins):
+                continue
+            pixels=max(1,int(part.mask.sum()))
+            overlap=float((part.mask&footprint).sum())/pixels
+            if overlap<.9:
+                continue
+            inner=cv2.erode(part.mask.astype(np.uint8),np.ones((5,5),np.uint8)).astype(bool)
+            y,x=np.where(inner&np.isfinite(frame.depth)&(frame.depth>0))
+            if len(x)<30:
+                continue
+            z=frame.depth[y,x]
+            points=np.c_[(x-k['ppx'])*z/k['fx'],(y-k['ppy'])*z/k['fy'],z]
+            center=np.median(points@transform[:3,:3].T+transform[:3,3],axis=0)
+            if (self.robot.config['table_z_m']<=center[2]<self.container_rim_z
+                    and cv2.pointPolygonTest(outline,tuple(center[:2]),False)>0):
+                trace_picture(frame.rgb,'放置验收 · D405',masks=[part])
+                return {'status':'success','summary':'松爪后腕部 RGB-D 确认目标位于容器开口内、盒沿下方。',
+                        'source':'wrist_rgbd','object_xyz':center.tolist(),'container_overlap':overlap}
+        return None
 
     def verify_placement(self):
         if self.release_before is None:
@@ -1171,8 +1231,16 @@ class PickPlace(Hover):
         state=self.robot.state()
         if state['moving'] or state.get('settling') or not state['connected'] or not state['power_ok']:
             return None
-        after=self.cameras.capture('external',refresh=True).rgb
         with Sam3Client(self.robot.config['sam3_url'],timeout_s=10) as sam:
+            try:
+                verified=self.verify_wrist_placement(sam)
+            except (RuntimeError,ValueError,httpx.HTTPError,cv2.error) as exc:
+                emit(phase='observation',note=f'腕部视角不可用，改用外部画面。{exc}')
+            else:
+                if verified:
+                    self.release_before=None
+                    return verified
+            after=self.released_frame('external').rgb
             initial=segment_target(sam,before,self.block)
             placed=segment_target(sam,after,self.block)
             containers=sam.segment(after,text=self.destination,min_score=.6)
@@ -1252,19 +1320,30 @@ class PickPlace(Hover):
                 return result
             raise RuntimeError(f'Measure the active target {self.block!r} or destination {self.destination!r}')
         if name=='gripper':
-            if self.released or (self.closed and args[1]=='close'):
-                raise MotionRefused('当前抓放阶段不允许重复夹取或松爪')
             return self.grip(args[1])
         if name=='goto':
             point=np.asarray(args[1],float)
+            if point.shape!=(3,) or not np.isfinite(point).all():
+                raise ValueError('Use a finite three-coordinate task waypoint')
             waypoints={'hover':self.hover,'grasp':self.requested_grasp,'clear':self.clear,'lift':self.lift,'place':self.place}
-            stage=next((key for key,value in waypoints.items() if value is not None and np.linalg.norm(point-value)<.002),None)
-            if stage is None:raise RuntimeError('Use one of the measured task waypoints')
+            # Resolve a tool argument to a measured waypoint. A repeated receipt
+            # or an obsolete goal never becomes an arbitrary motion command.
+            distances=[(float(np.linalg.norm(point-value)),key) for key,value in waypoints.items() if value is not None]
+            distance,stage=min(distances)
+            if distance>=.002:
+                return {'stage_complete':False,'motion_executed':False,'next_action':'Use the latest measured waypoint from robot.task or robot.measure().'}
             if self.released or (self.closed and stage in ('hover','grasp')) or (self.place_only and stage!='place'):
-                raise MotionRefused(f'The object is already held or released. For placement use p = robot.measure({self.destination!r}); robot.goto("left", p["place_xyz"]).')
+                return {'stage_complete':False,'motion_executed':False,'already_held':self.closed,
+                        'already_released':self.released,'next_action':'Inspect the current stage with robot.task.'}
+            if (not kwargs.get('dry_run') and self.result and self.result.get('stage_complete')
+                    and stage==self.motion_stage==self.result.get('stage') and stage!='place'):
+                return {**self.result,'motion_executed':False,'reused':True}
+            point=np.asarray(waypoints[stage])
+            args=(args[0],point.tolist())
             self.motion_stage=stage
             self.grasp_completed=False
             self.place_completed=False
+            self.place_settled=False
             self.release_deferred=False
             self.goal=point
             if stage in ('lift','place'):
@@ -1289,6 +1368,7 @@ class PickPlace(Hover):
             else:
                 self.terminal_pitch=None
             self.action_count+=1
+            self.result=None
             return super().dispatch(name,args,kwargs)
         return super().dispatch(name,args,kwargs)
 
@@ -1362,9 +1442,6 @@ def main():
         robot=Console(config)
         try:
             return_to_initial(robot,when='requested')
-        except Exception as exc:
-            emit(phase='failed',note=str(exc))
-            raise
         finally:
             robot.close()
         return
@@ -1376,13 +1453,11 @@ def main():
         transfer=resolve_transfer(config,args.task)
         if transfer is None:
             message='任务未解析为明确的桌面物体和开口容器，无法执行该动作。'
-            emit(phase='failed',note=message)
             raise MotionRefused(message)
         targets,destination=transfer
         named=requested_targets(args.task)
         if len(targets)<len(named) or (batch and batch[1] is not None and len(targets)!=batch[1]):
             message='Fast-RUA 解析的物体数量与指令不一致，未开始运动。'
-            emit(phase='failed',note=message)
             raise MotionRefused(message)
         if destination in GREEN_RECEPTACLE_NAMES:
             destination='green container'
@@ -1394,11 +1469,7 @@ def main():
             return run_batch(args,config,(targets,len(targets)),destination=destination)
         return run_pick(args,config,targets[0],destination=destination)
     if batch is not None:
-        try:
-            return run_batch(args,config,batch)
-        except Exception as exc:
-            emit(phase='failed',note=str(exc))
-            raise
+        return run_batch(args,config,batch)
     return run_pick(args,config,block)
 
 
@@ -1408,7 +1479,7 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
     memory=SceneMemory(config) if memory is None else memory
     reset_before,reset_after=requested_resets(args.task) if auto_home else (False,False)
     try:
-        if args.automatic:
+        if args.automatic and auto_home:
             from nexarm_fastrua.model_runtime import ensure_models
             ensure_models(config['model_url'],lambda phase,note:emit(phase=phase,note=note))
         if args.automatic and not (observe_only or args.resume_grasp or args.continue_held):
@@ -1554,17 +1625,24 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
             if prepared.error:
                 raise RuntimeError(f'无法初始化 Fast-RUA 的任务坐标：{prepared.error}')
         with httpx.Client(timeout=180,trust_env=False) as api:
-            for turn in range(6):
-                emit(phase='model_request',turn=turn+1)
-                conversation.trim();response=api.post(config['model_url']+'/v1/chat/completions',json={'model':config['model'],'messages':conversation.wire(),'tools':REAL_TOOLS,'max_tokens':512,'temperature':0}).raise_for_status().json()
+            for turn in itertools.count(1):
+                emit(phase='model_request',turn=turn)
+                for number in conversation.trim():
+                    conversation.pictures.pop(number,None)
+                # After a real release only a visual verdict is outstanding.
+                available=[t for t in REAL_TOOLS if t['function']['name']=='finish'] if host.released else REAL_TOOLS
+                response=api.post(config['model_url']+'/v1/chat/completions',json={'model':config['model'],'messages':conversation.wire(),'tools':available,'max_tokens':512,'temperature':0}).raise_for_status().json()
                 message=response['choices'][0]['message'];calls=message.get('tool_calls') or []
-                emit(phase='model_decision',turn=turn+1,message=message,timing=response.get('timing'));conversation.assistant(message.get('content') or '',calls)
+                emit(phase='model_decision',turn=turn,message=message,timing=response.get('timing'));conversation.assistant(message.get('content') or '',calls)
                 for call in calls:
                     f=call['function'];a=json.loads(f['arguments']) if isinstance(f['arguments'],str) else f['arguments']
                     if f['name']=='finish':
                         if a.get('status')=='success' and not host.observe_only and not host.released:
                             a={**a,'status':'failed','summary':'未收到容器上方松爪的到位回执。'}
                         return finish(a)
+                    if host.released:
+                        conversation.tool(call['id'],'Already released. Report the visual outcome using finish.')
+                        continue
                     before_actions=host.action_count
                     cell=kernel.run(a['code']);emit(phase='python_result',output=cell.output,error=cell.error);conversation.tool(call['id'],cell.output+('\nERROR: '+cell.error if cell.error else ''))
                     if host.released:
@@ -1575,6 +1653,16 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
                         else:
                             if verified:
                                 return finish(verified)
+                        host.attached.clear()
+                        for camera in ('head','external'):
+                            try:
+                                frame=host.released_frame(camera)
+                                host.attached.append(conversation.picture(frame.rgb,'After opening: '+camera,kind='look'))
+                            except (RuntimeError,ValueError,httpx.HTTPError) as exc:
+                                emit(phase='observation',note=f'{camera} 松爪后画面不可用。{exc}')
+                        if not host.attached:
+                            return finish({'status':'stuck','summary':'松爪后两路图像均不可用，放置结果未核实。'})
+                        continue
                     if cell.error:
                         if host.action_count>before_actions:raise RuntimeError(cell.error)
                         conversation.user('This cell performed no physical action. Correct the failed read or call '
@@ -1584,7 +1672,7 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
                 if host.attached or host.release_deferred:
                     next_step='Fresh physical execution images. Check the actual outcome.' if host.attached else ''
                     if host.closed and not host.release_only:
-                        if host.place_completed and host.release_ready(robot.state()):
+                        if host.place_completed:
                             next_step+=' Live pose confirms release_ready at the measured opening. If the view agrees, use print(robot.gripper("left","open")); robot.look("all").'
                         elif host.motion_stage=='place' or host.release_deferred:
                             next_step+=(' The jaws stayed closed. Do not pick again. Use:\n'
@@ -1593,20 +1681,21 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container',me
                                         'if r.get("release_ready"):\n    print(robot.gripper("left","open"))\n'
                                         'robot.look("all")')
                     elif host.released:
-                        next_step+=' The gripper already opened. Inspect the result and call finish. Do not issue another motion or gripper action.'
+                        next_step+=f' The gripper already opened. Inspect both views for the {block} in the {destination}. The wrist view may see inside when the external view is obstructed. Call finish with the observed result. Do not repeat measurements.'
                     elif host.release_deferred:
                         next_step+=' No release was sent. Inspect robot.task and the live images before picking.'
                     conversation.user(next_step,host.attached[:])
                     host.attached.clear()
                 if not calls:
                     return finish({'status':'stuck','summary':'模型未提交任务完成回执。'})
-            return finish({'status':'stuck','summary':'模型轮次用尽，尚未确认任务完成。'})
-    except Exception as exc:
-        emit(phase='failed',note=str(exc))
-        raise
     finally:
         robot.close()
         if kernel:kernel.close()
 
 
-if __name__=='__main__':main()
+if __name__=='__main__':
+    try:
+        main()
+    except Exception as exc:
+        emit(phase='failed',note=str(exc))
+        raise

@@ -70,10 +70,28 @@ def matching_motion_target(outcome, target, *, jaw_only=False):
     if target is None or len(reported) != 6:
         return False
     if jaw_only:
-        return outcome.get("active_axes") == [6] and reported[5] == target[5]
+        axes=outcome.get("active_axes")
+        return reported[5] == target[5] and (axes==[6] or (axes==[] and outcome.get("actual")==reported))
     # Joint moves leave J6 alone. Its feedback can change between reading the
     # pose and submitting the first five joint commands.
-    return reported[:5] == list(target[:5])
+    return 6 not in (outcome.get("active_axes") or []) and reported[:5] == list(target[:5])
+
+
+def settled_receipt(state, target, *, jaw_only=False):
+    """Associate a final stationary report with this command, never a prior stop."""
+    outcome = state.get("fastrua_motion_outcome") or {}
+    if not outcome.get("settled") or not matching_motion_target(outcome, target, jaw_only=jaw_only):
+        return False
+    if outcome.get("leg") != outcome.get("legs"):
+        return False
+    reason = state.get("result") or ""
+    if outcome.get("status") == "not_reached":
+        # Older bridges release ownership on a terminal encoder shortfall.
+        # A collision rejection or an unfinished trajectory is not a receipt.
+        return (reason.startswith(("关节运动停稳未到位（", "J6 单轴运动停稳未到位（"))
+                or reason in ("关节运动超时（停稳未到位）", "J6 单轴运动超时（停稳未到位）"))
+    return (state.get("armed") and outcome.get("status") in ("settled_pose", "arrived")
+            and reason.startswith(_STOPPED_RESULTS))
 
 
 def vector(value, length=3):
@@ -256,11 +274,6 @@ class Console:
                     pass
                 return
 
-    def _budget(self):
-        if self.motion_calls >= int(self.config.get("max_motion_calls", 30)):
-            raise MotionRefused("Episode motion budget exhausted")
-        self.motion_calls += 1
-
     def wait_motion(self, timeout=40, *, target=None, contact=None, settle_to_pose=False, jaw_only=False):
         deadline = time.monotonic() + timeout
         s = {}
@@ -275,6 +288,13 @@ class Console:
                         self.receipts.finish(self.motion_receipt, s)
                     except (OSError, sqlite3.Error, ValueError) as error:
                         logging.warning("Could not finalize motion receipt: %s", error)
+                if (settle_to_pose and not moving and not self._heartbeat_error
+                        and settled_receipt(s,target,jaw_only=jaw_only)):
+                    if not s.get("armed"):
+                        self._stop.set()
+                        self.owned = False
+                    self.check_joint_readiness(s)
+                    return dict(s, fastrua_pose_validation_pending=True)
                 if not s.get("armed"):
                     # The controller already stopped and released the lease.
                     self._stop.set()
@@ -288,9 +308,6 @@ class Console:
                             or reason in ("关节运动超时（停稳未到位）","J6 单轴运动超时（停稳未到位）"))
                             and outcome.get("status")=="not_reached"
                             and outcome.get("settled") and s.get("connected") and s.get("power_ok") and not moving):
-                        if settle_to_pose and matching_motion_target(outcome, target, jaw_only=jaw_only):
-                            self.check_joint_readiness(s)
-                            return dict(s, fastrua_pose_validation_pending=True)
                         raise SettledShortfall(reason)
                     raise MotionRefused(reason)
                 if not s.get("connected") or not s.get("power_ok"):
@@ -301,9 +318,8 @@ class Console:
                     if not str(s.get("result", "")).startswith(_STOPPED_RESULTS):
                         raise MotionRefused(f"Controller result: {s['result']}")
                     outcome = s.get("fastrua_motion_outcome") or {}
-                    if (settle_to_pose and outcome.get("status") == "settled_pose" and outcome.get("settled")
-                            and matching_motion_target(outcome, target, jaw_only=jaw_only)):
-                        return dict(s, fastrua_pose_validation_pending=True)
+                    if settle_to_pose and s.get("fastrua_pose_settling"):
+                        raise MotionRefused("停稳回执与本次运动指令不匹配")
                     if (s.get("fastrua_bridge_completion") == "encoder_arrival"
                             and not outcome.get("arrived")):
                         raise MotionRefused("控制器未确认关节到位")
@@ -428,25 +444,29 @@ class Console:
         angles = self.check_joint_command(state, target)
         self._claim_control()
         contact = JawContact(initial, goal, self.vendor_model.position_for_angle) if closing else None
-        settle_to_pose=accept_settled and not closing
-        payload={"device":6,"angle":angles[5],"speed":GRIPPER_SPEED}
-        if settle_to_pose:
-            payload["completion_mode"]="settled_pose"
-        self.post("jog",payload)
+        # The installed bridge honors completion_mode on move-joints only.
+        # Leave J1–J5 unspecified so the controller holds its live arm pose.
+        if accept_settled and state.get("fastrua_pose_settling"):
+            self.post("move-joints", {"angles":[None]*5+[angles[5]],"completion_mode":"settled_pose"})
+            timeout=joint_motion_timeout(abs(goal-initial))
+        else:
+            self.post("jog",{"device":6,"angle":angles[5],"speed":GRIPPER_SPEED})
+            timeout=joint_motion_timeout(abs(goal-initial), GRIPPER_SPEED)
         try:
-            stopped=self.wait_motion(timeout=joint_motion_timeout(abs(goal-initial), GRIPPER_SPEED),
-                                     target=target,contact=contact,settle_to_pose=settle_to_pose,jaw_only=True)
-            if stopped.get("fastrua_pose_validation_pending"):
+            stopped=self.wait_motion(timeout=timeout,target=target,contact=contact,
+                                     settle_to_pose=accept_settled,jaw_only=True)
+            if not closing and stopped.get("fastrua_pose_validation_pending"):
                 return dict(stopped,jaw_open_attempt_settled=True)
             return stopped
         except SettledShortfall as exc:
             stopped=self.state()
             outcome=stopped.get("fastrua_motion_outcome") or {}
-            if (not accept_settled or closing or not motion_failure_matches(stopped, exc)
+            if (not accept_settled or not motion_failure_matches(stopped, exc)
+                    or outcome.get("settled") is False or self._heartbeat_error
                     or not matching_motion_target(outcome, target, jaw_only=True)):
                 raise
             self.check_joint_readiness(stopped)
-            return dict(stopped,jaw_open_attempt_settled=True)
+            return dict(stopped,fastrua_pose_validation_pending=True,jaw_open_attempt_settled=not closing)
 
     def move(self, xyz):
         failures = self.gates()
@@ -459,18 +479,20 @@ class Console:
         plan=self.preview(target)
         if self.native is not None:
             angles = self.check_joint_command(self.state(), plan["positions"])
-            action, payload = "move-joints", {"angles": angles}
+            action, payload = "move-joints", {"angles":[*angles[:5],None],"completion_mode":"settled_pose"}
         else:
             action, payload = "move-target", {"xyz": (target * 1000).tolist()}
         self.arm()
-        self._budget()
+        self.motion_calls += 1
         self.post(action, payload)
-        result = self.wait_motion()
+        if self.native is not None:
+            result = self.wait_motion(target=plan["positions"], settle_to_pose=True)
+        else:
+            result = self.wait_motion()
         measured = vector(result["tcp"]) / 1000
-        if np.linalg.norm(measured - target) > .003:
-            self.stop()
-            raise MotionRefused("Measured TCP missed the target by more than 3 mm")
-        return {"reached": True, "xyz_m": measured.tolist(), "motion_executed": True}
+        self.target(measured)
+        return {"settled": True, "xyz_m": measured.tolist(), "goal_xyz":target.tolist(),
+                "error_mm":float(np.linalg.norm(measured-target)*1000), "motion_executed": True}
 
     def gripper(self, opening):
         if isinstance(opening, str):
@@ -483,14 +505,15 @@ class Console:
         closed, opened = self.config["gripper_closed_deg"], self.config["gripper_open_deg"]
         target = closed + value * (opened - closed)
         if self.vendor_model is not None:
-            state = self.state()
-            positions = np.asarray(state["feedback"])[:, 0].copy()
-            positions[5] = self.vendor_model.position_for_angle(5, target)
-            self.check_joint_command(state, positions)
+            pulse = self.vendor_model.position_for_angle(5, target)
         self.arm()
-        self._budget()
-        self.post("move-joints", {"angles": [None] * 5 + [target]})
-        s = self.wait_motion()
+        self.motion_calls += 1
+        if self.vendor_model is not None:
+            state = self.state()
+            s = self.move_jaw(state, pulse, closing=pulse>state["feedback"][5][0], accept_settled=True)
+        else:
+            self.post("move-joints", {"angles": [None] * 5 + [target]})
+            s = self.wait_motion()
         actual = float(s["angles"][5])
         return {"opening": (actual - closed) / (opened - closed), "holding": None,
                 "warning": "No force/contact sensor; visually verify grasp"}

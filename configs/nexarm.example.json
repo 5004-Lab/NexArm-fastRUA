@@ -22,6 +22,5 @@
   "gripper_closed_deg": 28.6478897565,
   "gripper_open_deg": 0.0,
   "table_z_m": null,
-  "minimum_tcp_clearance_m": 0.01,
-  "max_motion_calls": 30
+  "minimum_tcp_clearance_m": 0.01
 }

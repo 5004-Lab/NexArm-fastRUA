@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from itertools import count
 import json
 from pathlib import Path
 import time
@@ -14,7 +15,7 @@ from .console import Console, MotionRefused
 from .cameras import Cameras
 
 
-def run_episode(config, instruction, output, *, execute=False, turns=10):
+def run_episode(config, instruction, output, *, execute=False, turns=None):
     enable_upstream()
     from .remote_kernel import RemoteKernel
     from rua_harness.runtime.conversation import Conversation
@@ -34,10 +35,9 @@ def run_episode(config, instruction, output, *, execute=False, turns=10):
               "model": config["model"], "turns": [], "motion_calls": 0}
 
     def attach(kind, rgb, caption):
-        n = len(conversation.pictures) + 1
-        path = output/f"observation-{n:03d}.jpg"
-        Image.fromarray(rgb).save(path)
         pic = conversation.picture(rgb, caption, kind=kind)
+        path = output/f"observation-{pic.number:03d}.jpg"
+        Image.fromarray(rgb).save(path)
         pic.file = path.name
         attached.append(pic)
 
@@ -54,8 +54,9 @@ def run_episode(config, instruction, output, *, execute=False, turns=10):
         attached.clear()
         kernel = RemoteKernel(config["model_url"], host.dispatch)
         with httpx.Client(timeout=240, trust_env=False) as api:
-            for turn in range(turns):
-                conversation.trim()
+            for turn in (count() if turns is None else range(turns)):
+                for number in conversation.trim():
+                    conversation.pictures.pop(number, None)
                 t0 = time.perf_counter()
                 r = api.post(config["model_url"].rstrip("/")+"/v1/chat/completions", json={
                     "model": config["model"], "messages": conversation.wire(), "tools": TOOLS,

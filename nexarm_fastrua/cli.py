@@ -84,7 +84,7 @@ def main():
     r = commands.add_parser("run", help="real-camera code agent; shadow by default")
     r.add_argument("--task", required=True)
     r.add_argument("--execute", action="store_true", help="enable real arm/gripper motion after all gates pass")
-    r.add_argument("--turns", type=int, default=10)
+    r.add_argument("--turns", type=int, help="Optional explicit limit; default runs until finish or stop")
     r.add_argument("--output", default=".runs/episode-"+datetime.now().strftime("%Y%m%d-%H%M%S"))
     c = commands.add_parser("calibrate", help="fit camera-to-base transform with held-out physical points")
     c.add_argument("--points", required=True)

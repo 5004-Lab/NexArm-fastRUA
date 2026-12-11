@@ -6,6 +6,7 @@ validates a target above an object; it does not certify calibration or grasp.
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 from pathlib import Path
 import sys
@@ -248,9 +249,10 @@ class Hover:
         raise MotionRefused('原生逆解无法通过路径检查：'+'；'.join(dict.fromkeys(failures)))
 
     def check_joint_segment(self, start, target, origin=None, goal=None):
-        """Check the smooth joint interpolation the installed controller executes."""
+        """Enforce collisions and table clearance. Return bend for route ranking."""
         robot=self.robot
         robot.vendor_model.check_path(start,target,robot.vendor_model.joint_limits(start))
+        bend=0.
         if origin is not None:
             direction=goal-origin
             distance_squared=max(float(direction@direction),1e-12)
@@ -260,8 +262,8 @@ class Hover:
                 raise ValueError('关节插补会低于桌面净空')
             if origin is not None:
                 progress=np.clip((tcp-origin)@direction/distance_squared,0,1)
-                if np.linalg.norm(tcp-origin-progress*direction)>.008:
-                    raise ValueError('关节插补会离开安全的直线轨迹')
+                bend=max(bend,float(np.linalg.norm(tcp-origin-progress*direction)))
+        return bend
 
     def segment_tcp(self,start,target):
         native=self.robot.native
@@ -277,10 +279,13 @@ class Hover:
         start=np.array(state['feedback'])[:,0]
         pitch=float(robot.native.angles(state)[1:4].sum())
         end_pitch=pitch if terminal_pitch is None else terminal_pitch
+        direct=None
         try:
             target=self.pulse_goal(state,goal,end_pitch)
-            self.check_joint_segment(start,target,origin,goal)
-            return [(goal,target)]
+            bend=self.check_joint_segment(start,target,origin,goal)
+            direct=[(goal,target)]
+            if bend<=.008:
+                return direct
         except (ValueError,RuntimeError):
             # A joint-space chord can bend away from a vertical or narrow
             # approach. Keep the intermediate poses where the curve needs them.
@@ -288,31 +293,47 @@ class Hover:
 
         count=max(2,int(np.ceil(np.linalg.norm(goal-origin)/.025)))
         samples=[(origin,start)]
-        for i,point in enumerate(np.linspace(origin,goal,count+1)[1:],1):
-            target=self.pulse_goal(state,point,pitch+(end_pitch-pitch)*i/count)
-            angles=np.rint(target*robot.native.slope+robot.native.intercept).astype(int)
-            state={**state,'feedback':np.c_[target,angles].tolist()}
-            samples.append((point,target))
-        return self.join_motion_samples(samples)
+        try:
+            for i,point in enumerate(np.linspace(origin,goal,count+1)[1:],1):
+                target=self.pulse_goal(state,point,pitch+(end_pitch-pitch)*i/count)
+                angles=np.rint(target*robot.native.slope+robot.native.intercept).astype(int)
+                state={**state,'feedback':np.c_[target,angles].tolist()}
+                samples.append((point,target))
+            return self.join_motion_samples(samples)
+        except (ValueError,RuntimeError):
+            if direct is None:
+                raise
+            return direct
 
     def join_motion_samples(self,samples):
         count=len(samples)-1
-        route=[]
-        current=0
-        while current<count:
-            origin,start=samples[current]
-            for next_index in range(count,current,-1):
-                point,target=samples[next_index]
+        # A stop has a cost, as does bending away from the Cartesian path.
+        # Prefer one smooth stroke to a series of short stop/start commands.
+        best={0:(0.,[])}
+        for end in range(1,count+1):
+            point,target=samples[end]
+            for begin in range(end):
+                if begin not in best:
+                    continue
+                cost,route=best[begin]
+                if end in best and cost+1>=best[end][0]:
+                    continue
+                origin,start=samples[begin]
                 try:
-                    self.check_joint_segment(start,target,origin,point)
+                    bend=self.check_joint_segment(start,target,origin,point)
                 except ValueError:
                     continue
-                route.append((point,target))
-                current=next_index
-                break
-            else:
-                raise MotionRefused('无法在当前姿态规划可执行的移动轨迹')
-        return route
+                previous=samples[0][1] if len(route)<2 else route[-2][1]
+                reverse=0.
+                if route:
+                    a,b=(start-previous)[:5],(target-start)[:5]
+                    reverse=float(np.minimum(abs(a),abs(b))[a*b<0].sum())
+                score=cost+1+(bend/.008)**2+reverse/16
+                if end not in best or score<best[end][0]:
+                    best[end]=(score,route+[(point,target)])
+        if count not in best:
+            raise MotionRefused('无法在当前姿态规划可执行的移动轨迹')
+        return best[count][1]
 
     def preview_path(self,state,origin,goal,terminal_pitch):
         route=self.plan_motion(state,origin,goal,terminal_pitch)
@@ -452,7 +473,9 @@ def main():
         conversation.user('Execute the approved hover. Measured task: '+json.dumps(host.dispatch('task',(),{})),pictures)
         kernel=RemoteKernel(config['model_url'],host.dispatch)
         with httpx.Client(timeout=180,trust_env=False) as api:
-            for turn in range(3):
+            for turn in itertools.count():
+                for number in conversation.trim():
+                    conversation.pictures.pop(number,None)
                 response=api.post(config['model_url']+'/v1/chat/completions',json={'model':config['model'],'messages':conversation.wire(),'tools':TOOLS,'max_tokens':384,'temperature':0}).raise_for_status().json()
                 message=response['choices'][0]['message'];calls=message.get('tool_calls') or []
                 conversation.assistant(message.get('content') or '',calls);emit(phase='model_decision',turn=turn+1,message=message,timing=response.get('timing'))
