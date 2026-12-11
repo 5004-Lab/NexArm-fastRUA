@@ -10,7 +10,7 @@ import pytest
 
 from nexarm_fastrua.cameras import decode_depth, load_calibration
 from nexarm_fastrua.calibration import calibrate
-from nexarm_fastrua.console import Console, MotionRefused
+from nexarm_fastrua.console import Console, MotionRefused, SettledShortfall
 from nexarm_fastrua.gpu_server import hf_messages, parse_reply
 
 
@@ -50,6 +50,36 @@ def test_shadow_gripper_never_posts_motion():
     with pytest.raises(MotionRefused, match="Read-only"):
         console.gripper("close")
     assert not any(x[0] == "POST" for x in seen)
+    console.close()
+
+
+@pytest.mark.parametrize("axes,accepted", [([6], True), ([3, 6], False)])
+def test_opening_shortfall_preserves_feedback_for_visual_verification(monkeypatch, axes, accepted):
+    console, seen = fake_console()
+    reason = "J6 单轴运动停稳未到位（J6 实测 1250 / 目标 1191）"
+    initial = {"feedback": [[2000, 0]] * 5 + [[1834, 0]]}
+    stopped = {
+        "feedback": [[2003, 0]] * 5 + [[1250, 0]],
+        "fastrua_motion_outcome": {"active_axes": axes, "target": [2003] * 5 + [1191]},
+        "result": reason, "connected": True, "power_ok": True, "hz": 10,
+        "operator_busy": False, "moving": False,
+    }
+
+    def shortfall(**kwargs):
+        raise SettledShortfall(reason)
+
+    monkeypatch.setattr(console, "_claim_control", lambda: None)
+    monkeypatch.setattr(console, "check_joint_command", lambda state, target: [0] * 6)
+    monkeypatch.setattr(console, "state", lambda: stopped)
+    monkeypatch.setattr(console, "wait_motion", shortfall)
+    if accepted:
+        result = console.move_jaw(initial, 1191, accept_settled=True)
+        assert result["jaw_open_attempt_settled"]
+        assert result["feedback"][5][0] == 1250
+    else:
+        with pytest.raises(SettledShortfall):
+            console.move_jaw(initial, 1191, accept_settled=True)
+    assert len([request for request in seen if request[1] == "/api/jog"]) == 1
     console.close()
 
 

@@ -242,7 +242,7 @@ class Console:
             raise MotionRefused("Episode motion budget exhausted")
         self.motion_calls += 1
 
-    def wait_motion(self, timeout=40, *, target=None, contact=None, settle_to_pose=False):
+    def wait_motion(self, timeout=40, *, target=None, contact=None, settle_to_pose=False, jaw_only=False):
         deadline = time.monotonic() + timeout
         s = {}
         try:
@@ -279,8 +279,13 @@ class Console:
                     if not str(s.get("result", "")).startswith(_STOPPED_RESULTS):
                         raise MotionRefused(f"Controller result: {s['result']}")
                     outcome = s.get("fastrua_motion_outcome") or {}
+                    reported = outcome.get("target") or []
+                    same_command = target is not None and (
+                        (outcome.get("active_axes") == [6] and len(reported) == 6 and reported[5] == target[5])
+                        if jaw_only else reported == list(target)
+                    )
                     if (settle_to_pose and outcome.get("status") == "settled_pose" and outcome.get("settled")
-                            and target is not None and outcome.get("target") == list(target)):
+                            and same_command):
                         return s
                     if (s.get("fastrua_bridge_completion") == "encoder_arrival"
                             and not outcome.get("arrived")):
@@ -411,12 +416,13 @@ class Console:
         self.post("jog",payload)
         try:
             return self.wait_motion(timeout=joint_motion_timeout(abs(goal-initial), GRIPPER_SPEED),
-                                    target=target,contact=contact,settle_to_pose=settle_to_pose)
+                                    target=target,contact=contact,settle_to_pose=settle_to_pose,jaw_only=True)
         except SettledShortfall as exc:
             stopped=self.state()
             outcome=stopped.get("fastrua_motion_outcome") or {}
+            reported=outcome.get("target") or []
             if (not accept_settled or closing or stopped.get("result")!=str(exc)
-                    or outcome.get("active_axes")!=[6] or outcome.get("target")!=list(target)):
+                    or outcome.get("active_axes")!=[6] or len(reported)!=6 or reported[5]!=goal):
                 raise
             self.check_joint_readiness(stopped)
             return dict(stopped,jaw_open_attempt_settled=True)
