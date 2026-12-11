@@ -227,8 +227,8 @@ class Cameras:
             raise RuntimeError("Actual wrist joint angles are unavailable")
         return not (state.get("moving") or state.get("settling"))
 
-    def calibration(self):
-        f = self.capture("head")
+    def calibration(self, *, frame=None):
+        f = self.capture("head") if frame is None else frame
         if not f.metadata.get("rgb_depth_registered"):
             raise ValueError("RGB/native depth are not registered; export this D405's factory geometry first")
         cal,t = load_calibration(self.config.get("calibration"), serial=f.metadata.get("serial"),

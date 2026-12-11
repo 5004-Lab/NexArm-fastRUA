@@ -55,8 +55,7 @@ def outside_container(detections,footprint):
 
 def locate(console,cameras,config,*,block='green block'):
     frame=cameras.capture('head',refresh=True)
-    calibration=json.loads(Path(config['calibration']).read_text())
-    transform=np.array(frame.metadata['T_base_mounts']['firmware_tcp'])@np.array(calibration['T_mount_camera'])
+    _,transform=cameras.calibration(frame=frame)
     k=frame.metadata['intrinsics']
     with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
         masks=sam.segment(frame.rgb,text=block,min_score=.6)
@@ -142,18 +141,25 @@ class Hover:
             return self.result
         raise RuntimeError('This supervised hover exposes only task, state, look and goto; gripper remains unchanged')
 
-    def pulse_goal(self,state,point,pitch=None):
-        r=self.robot;start=np.array(state['feedback'])[:,0];bounds=r.vendor_model.joint_limits(start)
+    def pulse_goal(self,state,point,pitch=None,*,clearance_z=None):
+        r=self.robot;start=np.array(state['feedback'])[:,0]
         current=r.native.angles(state).copy()
         if pitch is not None:current[3]=pitch-current[1]-current[2]
+        failures=[]
         for q in inverse(point,current,r.native.parameters):
             target=r.native.pulses(q);target[4:]=start[4:]
-            try:r.vendor_model.check_path(start,target,bounds)
-            except ValueError:continue
+            try:
+                if clearance_z is None:
+                    r.vendor_model.check_path(start,target,r.vendor_model.joint_limits(start))
+                else:
+                    self.check_joint_segment(start,target,clearance_z=clearance_z)
+            except ValueError as exc:
+                failures.append(str(exc))
+                continue
             return target
-        raise RuntimeError('No collision-checked native IK path for the approved hover')
+        raise MotionRefused('原生逆解无法通过路径检查：'+'；'.join(dict.fromkeys(failures)))
 
-    def check_joint_segment(self, start, target, origin=None, goal=None):
+    def check_joint_segment(self, start, target, origin=None, goal=None, *, clearance_z=None):
         """Check the smooth joint interpolation the installed controller executes."""
         robot=self.robot
         robot.vendor_model.check_path(start,target,robot.vendor_model.joint_limits(start))
@@ -169,6 +175,8 @@ class Hover:
             tcp=forward(angles,robot.native.parameters)[:3,3]
             if tcp[2]<floor:
                 raise ValueError('关节插补会低于桌面净空')
+            if clearance_z is not None and tcp[2]<clearance_z:
+                raise ValueError('关节插补会低于悬停接近净空')
             if origin is not None:
                 progress=np.clip((tcp-origin)@direction/distance_squared,0,1)
                 if np.linalg.norm(tcp-origin-progress*direction)>.008:
@@ -221,8 +229,11 @@ class Hover:
     def preview(self):
         state=self.robot.state()
         origin=np.array(state['tcp'])/1000
-        _,count=self.preview_path(state,origin,self.goal,self.terminal_pitch)
-        emit(phase='path_checked',goal=self.goal.tolist(),segments=count)
+        route,_=self.movement_plan(state,origin)
+        emit(phase='path_checked',goal=self.goal.tolist(),segments=len(route))
+
+    def movement_plan(self,state,origin):
+        return self.plan_motion(state,origin,self.goal,self.terminal_pitch),None
 
     def ensure_control(self,state):
         self.robot.check_joint_readiness(state)
@@ -248,17 +259,20 @@ class Hover:
         origin=np.array(state["tcp"])/1000
         if np.linalg.norm(self.goal-origin)<=.015 and self.terminal_pitch is None:
             return {"reached":True,"actual_xyz":origin.tolist(),"error_mm":float(np.linalg.norm(self.goal-origin)*1000)}
-        route=self.plan_motion(state,origin,self.goal,self.terminal_pitch)
+        route,clearance_z=self.movement_plan(state,origin)
         emit(phase='path_checked',goal=self.goal.tolist(),segments=len(route))
         for leg,(point,pulses) in enumerate(route,1):
             state=r.state()
             r.check_joint_readiness(state)
             actual=np.array(state['tcp'])/1000
             current=np.array(state['feedback'])[:,0]
+            reference=(None,None) if clearance_z is not None else (actual,point)
             try:
-                self.check_joint_segment(current,pulses,actual,point)
+                self.check_joint_segment(current,pulses,*reference,clearance_z=clearance_z)
                 segments=[(point,pulses)]
-            except ValueError:
+            except ValueError as exc:
+                if clearance_z is not None:
+                    raise MotionRefused(f'悬停路径按实测姿态重检失败：{exc}') from exc
                 pitch=float(((pulses*r.native.slope+r.native.intercept)/10)[1:4].sum())
                 segments=self.plan_motion(state,actual,point,pitch)
                 emit(phase='joint_replan',goal=point.tolist(),
@@ -266,7 +280,8 @@ class Hover:
             for segment_point,command in segments:
                 actual=np.array(state['tcp'])/1000
                 current=np.array(state['feedback'])[:,0]
-                self.check_joint_segment(current,command,actual,segment_point)
+                reference=(None,None) if clearance_z is not None else (actual,segment_point)
+                self.check_joint_segment(current,command,*reference,clearance_z=clearance_z)
                 state=self.execute_segment(state,command)
                 actual=np.array(state['tcp'])/1000
                 emit(phase='physical_waypoint',leg=leg,actual_xyz=actual.tolist(),

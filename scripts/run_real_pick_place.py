@@ -93,6 +93,7 @@ def locate_for_pick(robot,cameras,config,block,*,automatic):
 
 class PickPlace(Hover):
     PICK_PITCHES=(-90.,-86.,-94.,-82.,-98.)
+    HOVER_PITCHES=(-65.,-70.,-75.,-80.,-85.,-90.,-95.)
     TABLE_SEPARATION_M=.040
     WAYPOINT_TOLERANCE_M=.015
 
@@ -168,18 +169,49 @@ class PickPlace(Hover):
             raise RuntimeError('当前目标没有同时满足下探和垂直离桌的轨迹')
         return best[1],best[2]
 
+    def approach_plan(self,state,origin):
+        # Crossing the base axis can invalidate a Cartesian straight line.
+        # For an elevated start, check the controller's joint interpolation
+        # from the real start pose while keeping TCP above the hover height.
+        clearance_z=self.hover[2]-.005 if origin[2]>=self.hover[2]-.005 else None
+        current_pitch=float(self.robot.native.angles(state)[1:4].sum())
+        candidates=[]
+        failures=[]
+        for pitch in dict.fromkeys((current_pitch,*self.HOVER_PITCHES)):
+            try:
+                if clearance_z is None:
+                    route=self.plan_motion(state,origin,self.hover,pitch)
+                else:
+                    target=self.pulse_goal(state,self.hover,pitch,clearance_z=clearance_z)
+                    route=[(self.hover,target)]
+            except (ValueError,RuntimeError) as exc:
+                failures.append(f'{pitch:.1f}° · {exc}')
+                continue
+            candidates.append((self.route_cost(state,route),pitch,route))
+        for _,pitch,route in sorted(candidates,key=lambda item:item[0]):
+            try:
+                _,at_clear=self.grasp_and_separate(self.planned_state(state,route))
+                self.travel_pitch(at_clear,self.lift)
+            except (ValueError,RuntimeError) as exc:
+                failures.append(f'{pitch:.1f}° · {exc}')
+                continue
+            return route,clearance_z,pitch
+        detail='；'.join(failures[:3])
+        hover_mm=' / '.join(f'{v*1000:.1f}' for v in self.hover)
+        raise RuntimeError(f'接近规划失败，悬停 TCP {hover_mm} mm。{detail}')
+
+    def movement_plan(self,state,origin):
+        if not self.closed and np.linalg.norm(self.goal-self.hover)<.002:
+            route,clearance_z,pitch=self.approach_plan(state,origin)
+            emit(phase='path_checked',note='已按实测姿态复核接近和后续抓取路径。',
+                 goal=self.hover.tolist(),pitch_deg=pitch,segments=len(route))
+            return route,clearance_z
+        return super().movement_plan(state,origin)
+
     def preview_pick(self,state):
-        origin=np.array(state['tcp'])/1000
-        try:
-            approach=self.plan_motion(state,origin,self.hover,None)
-            at_hover=self.planned_state(state,approach)
-        except (RuntimeError,ValueError) as exc:
-            raise RuntimeError(f'接近规划失败：{exc}') from exc
-        _,at_clear=self.grasp_and_separate(at_hover)
-        try:
-            self.travel_pitch(at_clear,self.lift)
-        except (RuntimeError,ValueError) as exc:
-            raise RuntimeError(f'抬升规划失败：{exc}') from exc
+        route,clearance_z,pitch=self.approach_plan(state,np.asarray(state['tcp'])/1000)
+        emit(phase='path_checked',note='已预检悬停、下探与抬升。',
+             goal=self.hover.tolist(),grasp_xyz=self.grasp.tolist(),pitch_deg=pitch,segments=len(route))
 
     def cached_container_pose(self):
         if self.cached_container is None or (self.container_reference is None and self.container_reference_rgb is None):raise RuntimeError('Container depth unavailable and no measured scene memory was supplied')
@@ -204,6 +236,7 @@ class PickPlace(Hover):
             self.place=np.array(self.resume_place_goal)
             return {'place_xyz':self.place.tolist(),'source':'resume the same previously measured and RGB-matched container destination'}
         f=self.cameras.capture('head',refresh=True)
+        _,t=self.cameras.calibration(frame=f)
         with Sam3Client(self.robot.config['sam3_url'],timeout_s=30) as sam:
             masks=sam.segment(f.rgb,text='green container',min_score=.6)
         trace_picture(f.rgb,'SAM3 · green container',masks=masks)
@@ -213,7 +246,6 @@ class PickPlace(Hover):
         y,x=np.where(interior&np.isfinite(f.depth)&(f.depth>.08)&(f.depth<1))
         if len(x)<100:return self.cached_container_pose()
         z=f.depth[y,x];k=f.metadata['intrinsics'];p=np.c_[(x-k['ppx'])*z/k['fx'],(y-k['ppy'])*z/k['fy'],z]
-        cal=json.loads(Path(self.robot.config['calibration']).read_text());t=np.array(f.metadata['T_base_mounts']['firmware_tcp'])@np.array(cal['T_mount_camera'])
         p=p@t[:3,:3].T+t[:3,3]
         center=(np.percentile(p,5,axis=0)+np.percentile(p,95,axis=0))/2
         self.place=np.array([center[0],center[1],max(.22,float(np.percentile(p[:,2],95))+.14)])
