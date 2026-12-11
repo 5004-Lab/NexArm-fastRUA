@@ -901,7 +901,7 @@ class PickPlace(Hover):
         if center is None:
             center=next((item['center'] for _,item in recent_container_geometry(self.destination)),None)
         away=1 if center is None or np.arctan2(origin[1],origin[0])<np.arctan2(center[1],center[0]) else -1
-        clearance=origin[2]-.006
+        clearance=max(origin[2]-.020,self.transfer_height()+.008)
         for turn in (12*away,22*away,-12*away):
             state=self.robot.state()
             self.robot.check_joint_readiness(state)
@@ -1197,24 +1197,32 @@ def main():
             robot.close()
         return
     batch=None if args.continue_release else requested_batch(args.task)
-    if batch is not None:
-        try:
-            return run_batch(args,config,batch)
-        except Exception as exc:
-            emit(phase='failed',note=str(exc))
-            raise
     block=requested_block(args.task)
-    if (args.automatic and args.task and not block and not (args.continue_held or args.resume_grasp)
-            and transfer_instruction(args.task)):
+    continuing=args.continue_held or args.resume_grasp
+    if (args.automatic and args.task and not continuing and transfer_instruction(args.task)
+            and not (batch is not None and not batch[0])):
         transfer=resolve_transfer(config,args.task)
         if transfer is None:
             message='任务未解析为明确的桌面物体和开口容器，无法执行该动作。'
             emit(phase='failed',note=message)
             raise MotionRefused(message)
         targets,destination=transfer
+        named=requested_targets(args.task)
+        if len(targets)<len(named) or (batch and batch[1] is not None and len(targets)!=batch[1]):
+            message='Fast-RUA 解析的物体数量与指令不一致，未开始运动。'
+            emit(phase='failed',note=message)
+            raise MotionRefused(message)
+        if destination in ('green container','open green container'):
+            destination='green container'
         if len(targets)>1:
             return run_batch(args,config,(targets,len(targets)),destination=destination)
         return run_pick(args,config,targets[0],destination=destination)
+    if batch is not None:
+        try:
+            return run_batch(args,config,batch)
+        except Exception as exc:
+            emit(phase='failed',note=str(exc))
+            raise
     return run_pick(args,config,block)
 
 
