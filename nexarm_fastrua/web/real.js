@@ -38,6 +38,14 @@ function timeline(s){const rows=[];for(const e of s.events||[]){
  else if(e.phase==='gripper_receipt')rows.push(entry('夹爪回执',
    `目标 ${e.goal_pulse} · 实测 ${e.actual_pulse} 计数 · ${e.elapsed_s.toFixed(2)} s · ${e.note}`,
    e,null));
+ else if(e.phase==='waypoint_receipt'&&(!e.reached||e.stage==='clear')){
+   const stages={hover:'悬停',grasp:'下探',clear:'离桌',lift:'抬升',place:'放置'};
+   const height=Number.isFinite(e.lifted_mm)?`实际抬高 ${e.lifted_mm.toFixed(1)} mm · `:'';
+   const title=`${stages[e.stage]||'路点'} · ${e.stage_complete?'可继续':'待对准'}`;
+   rows.push(entry(title,`${height}TCP 残差 ${e.error_mm.toFixed(1)} mm`,e,
+     a=>detail(a,'目标与实测',e),!e.stage_complete));
+ }
+ else if(e.phase==='waypoint_receipt')continue;
  else if(e.phase==='sam3')rows.push(entry(e.label||'SAM3 分割',`返回 ${e.detections?.length||0} 个真实分割实例`,e,a=>detail(a,'分割置信度与像素框',e.detections)));
  else if(e.phase==='python_result')rows.push(entry('Python 工具调用已结束',e.error?'执行返回错误':'已收到真实工具反馈',e,a=>{
    if(e.output?.trim()){

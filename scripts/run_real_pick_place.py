@@ -14,7 +14,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
                             RemoteKernel,ScenePoseError,container_footprint,load_config,locate,forward,emit)
 from nexarm_fastrua.real_trace import picture as trace_picture
-from nexarm_fastrua.console import GRIPPER_OPEN_PULSE,GRIPPER_CLOSE_PULSE
+from nexarm_fastrua.console import GRIPPER_OPEN_PULSE,GRIPPER_CLOSE_PULSE,MotionRefused
 
 
 def requested_park(task):
@@ -97,7 +97,8 @@ class PickPlace(Hover):
     PICK_PITCHES=(-90.,-86.,-94.,-82.,-98.)
     HOVER_PITCHES=(-65.,-70.,-75.,-80.,-85.,-90.,-95.)
     TABLE_SEPARATION_M=.040
-    WAYPOINT_TOLERANCE_M=.015
+    CLEARANCE_MARGIN_M=.015
+    CONTACT_POSITION_TOLERANCE_M=.030
     OPEN_PULSE=GRIPPER_OPEN_PULSE
     CLOSE_PULSE=GRIPPER_CLOSE_PULSE
 
@@ -105,18 +106,20 @@ class PickPlace(Hover):
         super().__init__(robot,cameras,grasp,objects,conversation,True)
         self.grasp,self.lift=grasp,lift
         self.requested_grasp=grasp.copy()
+        self.motion_stage=None
         self.refine_at_hover=False
         self.hover_preview=None
         # Lift the same grasp point vertically. The part's lowest point
         # initially rests at the table, so the rise is clearance plus
         # the permitted Cartesian tracking error.
         self.clear=grasp.copy()
-        self.clear[2]+=self.TABLE_SEPARATION_M+self.WAYPOINT_TOLERANCE_M
+        self.clear[2]+=self.TABLE_SEPARATION_M+self.CLEARANCE_MARGIN_M
         self.hover=grasp.copy();self.hover[2]+=.115
         self.place=None;self.closed=False;self.released=False
         self.gripped_at=None
         self.action_count=0
         self.cached_container=None
+        self.container_rim_z=None
         self.container_reference=None
         self.container_reference_rgb=None
         self.place_only=False
@@ -183,16 +186,48 @@ class PickPlace(Hover):
 
     def arrival_correction(self,state,error_mm):
         goal=self.goal
-        transport=np.linalg.norm(goal-self.lift)<.002 or (self.place is not None and np.linalg.norm(goal-self.place)<.002)
-        if not transport or error_mm>2*self.WAYPOINT_TOLERANCE_M*1000:
+        pitches=None
+        if self.motion_stage=='clear':
+            if self.lifted_distance(state)>=self.TABLE_SEPARATION_M:
+                return None
+            # Recover the missing vertical clearance over the measured pose.
+            goal=np.asarray(state['tcp'],float)/1000
+            goal[2]=self.goal[2]
+            pitches=self.PICK_PITCHES
+        elif self.motion_stage not in ('lift','place') or error_mm>self.CONTACT_POSITION_TOLERANCE_M*1000:
             return None
         try:
-            pitch,route=self.travel_pitch(state,goal)
+            pitch,route=self.travel_pitch(state,goal,pitches)
         except (RuntimeError,ValueError):
             return None
         emit(phase='arrival_correction',note=f'停稳残差 {error_mm:.1f} mm，按最新编码器反馈规划一次到位修正。',
              goal=goal.tolist(),pitch_deg=pitch,segments=len(route))
         return state,route,None
+
+    def lifted_distance(self,state):
+        reference=self.gripped_at if self.gripped_at is not None else self.grasp
+        return float(state['tcp'][2]/1000-reference[2])
+
+    def transfer_height(self):
+        table=self.robot.config['table_z_m']
+        rim=table if self.container_rim_z is None else max(table,self.container_rim_z)
+        overhang=max(0.,self.gripped_at[2]-table)
+        return rim+overhang+self.robot.config.get('minimum_tcp_clearance_m',.01)
+
+    def motion_result(self,state,error_mm):
+        receipt=self.motion_receipt(state,error_mm)
+        if self.motion_stage=='clear':
+            rise=self.lifted_distance(state)
+            if rise<self.TABLE_SEPARATION_M:
+                raise MotionRefused(f'实际抬高 {rise*1000:.1f} mm，离桌净空不足以继续搬运')
+            receipt.update(lifted_mm=round(rise*1000,1),minimum_lift_mm=self.TABLE_SEPARATION_M*1000)
+        elif self.motion_stage=='lift' and self.gripped_at is not None and state['tcp'][2]/1000<self.transfer_height():
+            raise MotionRefused('实际抬升高度不足以越过容器边缘')
+        contact=self.motion_stage in ('grasp','place')
+        receipt.update(stage=self.motion_stage,
+                       stage_complete=not contact or error_mm<=self.CONTACT_POSITION_TOLERANCE_M*1000)
+        emit(phase='waypoint_receipt',**receipt)
+        return receipt
 
     def grasp_and_separate(self,state):
         """Select grasp and departure together before descending to the object."""
@@ -298,7 +333,8 @@ class PickPlace(Hover):
         z=f.depth[y,x];k=f.metadata['intrinsics'];p=np.c_[(x-k['ppx'])*z/k['fx'],(y-k['ppy'])*z/k['fy'],z]
         p=p@t[:3,:3].T+t[:3,3]
         center=(np.percentile(p,5,axis=0)+np.percentile(p,95,axis=0))/2
-        self.place=np.array([center[0],center[1],max(.22,float(np.percentile(p[:,2],95))+.14)])
+        self.container_rim_z=float(np.percentile(p[:,2],95))
+        self.place=np.array([center[0],center[1],max(.22,self.container_rim_z+.14)])
         emit(phase='container_measured',place_xyz=self.place.tolist(),score=float(mask.score))
         return {'place_xyz':self.place.tolist(),'native_depth_points':len(p),'note':'Release above the container opening; do not insert into it'}
 
@@ -341,8 +377,8 @@ class PickPlace(Hover):
         if opening not in ('open','close'):raise RuntimeError('Use open or close')
         state=self.robot.state()
         actual=np.array(state['tcp'])/1000
-        if close and np.linalg.norm(actual-self.grasp)>.03:raise RuntimeError('Reach the measured grasp pose before closing')
-        if not close and (self.place is None or np.linalg.norm(actual-self.place)>.03):raise RuntimeError('Reach above the measured container before releasing')
+        if close and np.linalg.norm(actual-self.grasp)>self.CONTACT_POSITION_TOLERANCE_M:raise RuntimeError('Reach the measured grasp pose before closing')
+        if not close and (self.place is None or np.linalg.norm(actual-self.place)>self.CONTACT_POSITION_TOLERANCE_M):raise RuntimeError('Reach above the measured container before releasing')
         goal=self.CLOSE_PULSE if close else self.OPEN_PULSE
         reached=self.set_jaws(state,goal,closing=close)
         pulse=reached['feedback'][5][0]
@@ -388,25 +424,31 @@ class PickPlace(Hover):
             return self.grip(args[1])
         if name=='goto':
             point=np.asarray(args[1],float)
-            allowed=[self.hover,self.requested_grasp,self.clear,self.lift]+([self.place] if self.place is not None else [])
-            if not any(np.linalg.norm(point-p)<.002 for p in allowed):raise RuntimeError('Use one of the measured task waypoints')
+            waypoints={'hover':self.hover,'grasp':self.requested_grasp,'clear':self.clear,'lift':self.lift,'place':self.place}
+            stage=next((key for key,value in waypoints.items() if value is not None and np.linalg.norm(point-value)<.002),None)
+            if stage is None:raise RuntimeError('Use one of the measured task waypoints')
+            self.motion_stage=stage
             self.goal=point
-            is_carry=np.linalg.norm(point-self.lift)<.002 or (self.place is not None and np.linalg.norm(point-self.place)<.002)
-            if is_carry:
-                self.terminal_pitch,_=self.travel_pitch(self.robot.state(),point)
+            if stage in ('lift','place'):
+                state=self.robot.state()
+                if stage=='place' and self.gripped_at is not None:
+                    # The checked Cartesian path allows up to 8 mm of chord deviation.
+                    if min(state['tcp'][2]/1000,point[2])<self.transfer_height()+.008:
+                        raise MotionRefused('搬运起点高度不足，请先抬升至容器上方净空')
+                self.terminal_pitch,_=self.travel_pitch(state,point)
                 emit(phase='carry_planned',note='从实际关节姿态选择肩肘转动较少的搬运轨迹。',
                      goal=point.tolist(),pitch_deg=self.terminal_pitch)
-            elif np.linalg.norm(point-self.requested_grasp)<.002:
+            elif stage=='grasp':
                 if self.refine_at_hover and not self.closed and not kwargs.get('dry_run'):
                     self.action_count+=1
                     self.prepare_grasp(self.robot.state())
                 self.goal=self.grasp
                 args=(args[0],self.grasp.tolist())
                 self.terminal_pitch,_=self.grasp_and_separate(self.robot.state())
-            elif np.linalg.norm(point-self.clear)<.002:
+            elif stage=='clear':
                 if self.gripped_at is not None:
                     point=self.gripped_at.copy()
-                    point[2]+=self.TABLE_SEPARATION_M+self.WAYPOINT_TOLERANCE_M
+                    point[2]+=self.TABLE_SEPARATION_M+self.CLEARANCE_MARGIN_M
                     self.goal=point
                     args=(args[0],point.tolist())
                 self.terminal_pitch,_=self.travel_pitch(self.robot.state(),point,self.PICK_PITCHES)
@@ -508,6 +550,8 @@ def main():
             )
         if args.verify_only:
             prompt='You are Fast-RUA inspecting the actual result of a completed physical NexArm pick/place. The gripper already opened above the green container. Inspect BOTH current real images: determine whether the transferred green block is visible inside the green container and the gripper is empty. Do NOT move anything. Tools allowed: robot.look("all"), robot.measure("green block") returns external RGB pixel detections, robot.state(). Then call finish(status="success" or "failed" or "stuck", summary="what the real images show"). Never call goto or gripper during inspection. Do not assume success merely because commands completed.'
+        if not observe_only and not args.continue_release:
+            prompt+='\nIn goto receipts, reached reports nominal TCP accuracy. Continue to the next task waypoint after stage_complete is true. For grasp and release, follow the actual pose and live images.'
         conversation=Conversation(prompt,images_max=4,images_low=2);host=PickPlace(robot,cameras,objects,grasp,lift,conversation)
         if args.task:host.instruction=args.task
         if block:host.block=block
@@ -519,7 +563,9 @@ def main():
         if args.continue_release:host.place=current.copy();host.release_only=True
         host.cached_container=args.container_center
         host.container_reference=args.container_reference
-        if frame.metadata.get('scene_container') and not args.container_center:host.cached_container=frame.metadata['scene_container']['center'][:2]
+        if container:
+            host.container_rim_z=container['top_z']
+            if not args.container_center:host.cached_container=container['center'][:2]
         if args.continue_held:host.clear[2]=max(float(host.clear[2]),float(current[2]))
         host.goal=grasp
         if args.automatic and objects:

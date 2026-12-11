@@ -266,7 +266,7 @@ class Hover:
         r.check_joint_readiness(state)
         origin=np.array(state["tcp"])/1000
         if np.linalg.norm(self.goal-origin)<=.015 and self.terminal_pitch is None:
-            return {"reached":True,"goal_xyz":self.goal.tolist(),"actual_xyz":origin.tolist(),"error_mm":float(np.linalg.norm(self.goal-origin)*1000)}
+            return self.motion_result(state,float(np.linalg.norm(self.goal-origin)*1000))
         route,clearance_z=self.movement_plan(state,origin)
         emit(phase='path_checked',goal=self.goal.tolist(),segments=len(route))
         interrupted=None
@@ -290,9 +290,16 @@ class Hover:
                 error_mm=float(np.linalg.norm(self.goal-actual)*1000)
             elif interrupted is not None:
                 raise interrupted
+        return self.motion_result(state,error_mm)
+
+    def motion_result(self,state,error_mm):
         if error_mm>15:
             raise MotionRefused(f"机械臂已停稳，末端距目标 {error_mm:.1f} mm")
-        return {"reached":True,"goal_xyz":self.goal.tolist(),"actual_xyz":actual.tolist(),"error_mm":error_mm}
+        return self.motion_receipt(state,error_mm)
+
+    def motion_receipt(self,state,error_mm):
+        return {"reached":error_mm<=15,"goal_xyz":self.goal.tolist(),"actual_xyz":(np.asarray(state['tcp'])/1000).tolist(),
+                "error_mm":error_mm}
 
     def arrival_correction(self,state,error_mm):
         return None
