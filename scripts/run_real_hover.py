@@ -417,6 +417,23 @@ class Hover:
             return False
         return np.linalg.norm(actual-point)<=.008 and angle<=5.
 
+    def move_for_observation(self,state,route,clearance_z=None):
+        """Use a safe stopped pose as a new camera viewpoint."""
+        try:
+            state=self.follow_route(state,route,clearance_z)
+        except (SettledShortfall,TrajectoryIncomplete) as exc:
+            state=self.robot.state()
+            self.robot.check_joint_readiness(state)
+            if not motion_failure_matches(state,exc):
+                raise
+            measured=np.asarray(state['feedback'])[:,0]
+            self.check_joint_segment(measured,measured,clearance_z=clearance_z)
+            emit(phase='observation_reposition',note='机械臂已停稳，用当前实测位姿重新取景。',
+                 actual_xyz=(np.asarray(state['tcp'])/1000).tolist(),
+                 residual_counts=(state.get('fastrua_motion_outcome') or {}).get('residual'))
+        self.cameras.invalidate()
+        return state
+
     def follow_route(self,state,route,clearance_z,start_leg=1):
         r=self.robot
         for leg,(point,pulses) in enumerate(route,start_leg):

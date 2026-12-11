@@ -331,8 +331,7 @@ def locate_for_pick(robot,cameras,config,block,*,automatic,destination='green co
         else:
             emit(phase='observation_reposition',note=f'{reason}。保持夹爪开度，先垂直退出近景后重新测量。',
                  goal=goal.tolist(),segments=len(route))
-            retreat.follow_route(state,route,None)
-            cameras.invalidate()
+            retreat.move_for_observation(state,route)
             try:
                 return measure()
             except ScenePoseError as exc:
@@ -365,18 +364,7 @@ def locate_for_pick(robot,cameras,config,block,*,automatic,destination='green co
         planned_views+=1
         emit(phase='observation_reposition',note='回到曾取得有效观测的姿态，再用实时 RGB-D 重新定位。',
              view=planned_views,goal=tcp.tolist())
-        try:
-            host.execute_segment(state,target)
-        except SettledShortfall as exc:
-            # A view only needs fresh usable depth. Keep the joint arrival
-            # receipt as a shortfall and measure at the current stopped pose.
-            state=robot.state()
-            robot.check_joint_readiness(state)
-            if not motion_failure_matches(state,exc):
-                raise
-            emit(phase='perception',note='观测关节已停稳，先从实测位置重新取景。',
-                 actual_xyz=(np.asarray(state['tcp'])/1000).tolist())
-        cameras.invalidate()
+        host.move_for_observation(state,[(tcp,target)],clearance)
         try:
             return measure()
         except ScenePoseError as exc:
@@ -393,14 +381,7 @@ def locate_for_pick(robot,cameras,config,block,*,automatic,destination='green co
                 pass
             else:
                 emit(phase='scene_memory',note='移到上次目标位置上方取景。',target=block,goal=point.tolist())
-                try:
-                    host.follow_route(state,route,None)
-                except SettledShortfall as exc:
-                    actual=robot.state()
-                    robot.check_joint_readiness(actual)
-                    if not motion_failure_matches(actual,exc):
-                        raise
-                cameras.invalidate()
+                host.move_for_observation(state,route)
                 try:
                     return measure()
                 except ScenePoseError as exc:
@@ -425,8 +406,8 @@ def locate_for_pick(robot,cameras,config,block,*,automatic,destination='green co
         planned_views+=1
         emit(phase='observation_reposition',note=f'{reason}。调整腕部视角后重新测量。',
              view=planned_views,pitch_deg=view_pitch+offset)
-        host.execute_segment(state,target)
-        cameras.invalidate()
+        point=forward((target*native.slope+native.intercept)/10,native.parameters)[:3,3]
+        host.move_for_observation(state,[(point,target)])
         emit(phase='perception',note=f'SAM3 · {block} · 第 {planned_views} 个自动视角')
         try:
             return measure()
@@ -864,25 +845,78 @@ class PickPlace(Hover):
 
     def preview_pick(self,state):
         if self.cached_container is None or self.container_opening is None:
-            route=self.carry_path(state,self.lift)
-            emit(phase='observation_reposition',note='夹取前先取得容器开口深度，并预检送达路线。',
-                 goal=self.lift.tolist(),segments=len(route))
-            state=self.follow_route(state,route,None)
-            self.cameras.invalidate()
-            measurement=self.read_container_opening()
-            if measurement is None:
-                raise ScenePoseError('尚未测到容器开口，无法在夹取前预检放置路径')
-            self.remember_container(measurement[0])
-            self.container_reference_rgb=self.cameras.capture('external',refresh=True).rgb.copy()
-            reference=trace_picture(self.container_reference_rgb,'容器开口测量参考',camera='external')
-            emit(phase='container_geometry',opening_xy=self.container_opening,rim_z=self.container_rim_z,destination=self.destination,
-                 external_reference=reference)
+            if self.verified_container_opening() is None:
+                self.find_container_view()
+            state=self.robot.state()
+            self.robot.check_joint_readiness(state)
+            self.lift[2]=max(self.lift[2],self.container_rim_z+.14)
         route,clearance_z,pitch=self.approach_plan(state,np.asarray(state['tcp'])/1000)
         self.hover_preview=(np.asarray(state['feedback'])[:,0],route,clearance_z,pitch)
         emit(phase='path_checked',note='已预检悬停、下探、离桌、抬升和容器上方放置。',
              goal=self.hover.tolist(),grasp_xyz=self.grasp.tolist(),pitch_deg=pitch,segments=len(route))
 
-    def cached_container_pose(self):
+    def find_container_view(self):
+        """Search checked observation poses while the gripper is still empty."""
+        native=self.robot.native
+        known=self.robot.config.get('observation_pose_pulses')
+        state=self.robot.state()
+        base_angles=native.angles(state)
+        for view in ('lift','known','tilt_up','tilt_down'):
+            state=self.robot.state()
+            self.robot.check_joint_readiness(state)
+            current=np.asarray(state['feedback'])[:,0]
+            try:
+                if view=='lift':
+                    route=self.carry_path(state,self.lift)
+                    clearance=None
+                else:
+                    target=current.copy()
+                    if view=='known':
+                        if not isinstance(known,list) or len(known)!=5:
+                            continue
+                        target[:5]=known
+                    else:
+                        angles=native.angles(state).copy()
+                        angles[3]=base_angles[3]+(12 if view=='tilt_up' else -12)
+                        target[3]=native.pulses(angles)[3]
+                    if np.array_equal(target,current):
+                        continue
+                    point=forward((target*native.slope+native.intercept)/10,native.parameters)[:3,3]
+                    clearance=min(state['tcp'][2]/1000,point[2])-.008
+                    self.check_joint_segment(current,target,clearance_z=clearance)
+                    route=[(point,target)]
+            except (ValueError,RuntimeError):
+                continue
+            emit(phase='observation_reposition',note='换一个通过路径检查的视角观察容器开口。',
+                 goal=route[-1][0].tolist())
+            self.move_for_observation(state,route,clearance)
+            if self.verified_container_opening() is not None:
+                return
+        raise ScenePoseError('已从可执行的视角复测，仍无法确认容器开口的三维位置')
+
+    def verified_container_opening(self):
+        """Acquire fresh opening geometry or revalidate a previous measurement."""
+        measurement=self.read_container_opening()
+        if measurement is None:
+            try:
+                match=self.match_container_memory()
+            except ScenePoseError:
+                return None
+            emit(phase='container_scene_memory',note='已用当前外部画面核对容器开口。',**match)
+            return {'source':'measured D405 opening matched in current external RGB',**match}
+        opening,count,score=measurement
+        self.remember_container(opening)
+        current=self.cameras.capture('external',refresh=True).rgb
+        self.record_container_reference(current,'容器开口测量参考')
+        return {'native_depth_points':count,'score':score}
+
+    def record_container_reference(self,rgb,label):
+        self.container_reference_rgb=rgb.copy()
+        reference=trace_picture(rgb,label,camera='external')
+        emit(phase='container_geometry',opening_xy=self.container_opening,rim_z=self.container_rim_z,
+             destination=self.destination,external_reference=reference)
+
+    def match_container_memory(self):
         from PIL import Image
         current=self.cameras.capture('external',refresh=True).rgb
         matched_opening=None
@@ -914,13 +948,8 @@ class PickPlace(Hover):
                 raise ScenePoseError('当前外部画面无法核对已测容器开口')
         self.remember_container(matched_opening)
         if not match['partially_occluded']:
-            self.container_reference_rgb=current.copy()
-            reference=trace_picture(current,'容器开口复核',camera='external')
-            emit(phase='container_geometry',opening_xy=self.container_opening,rim_z=self.container_rim_z,
-                 destination=self.destination,external_reference=reference)
-        self.place=self.reachable_release(self.robot.state(),self.cached_container)
-        emit(phase='container_scene_memory',place_xyz=self.place.tolist(),**match)
-        return {'place_xyz':self.place.tolist(),'source':'measured D405 opening matched in current external RGB',**match}
+            self.record_container_reference(current,'容器开口复核')
+        return match
 
     def reachable_release(self,state,center,grasp=None):
         grasp=self.gripped_at if grasp is None else grasp
@@ -1023,20 +1052,15 @@ class PickPlace(Hover):
         if self.resume_place_goal is not None:
             self.place=np.array(self.resume_place_goal)
             return {'place_xyz':self.place.tolist(),'source':'resume the same previously measured and RGB-matched container destination'}
-        measurement=self.read_container_opening()
-        if measurement is None:
-            try:
-                return self.cached_container_pose()
-            except ScenePoseError:
-                if not self.closed or self.gripped_at is None:
-                    raise
-                return self.observe_container_with_load()
-        opening,count,score=measurement
-        self.remember_container(opening)
+        evidence=self.verified_container_opening()
+        if evidence is None:
+            if not self.closed or self.gripped_at is None:
+                raise ScenePoseError('当前视角未确认容器开口')
+            evidence=self.observe_container_with_load()
         self.place=self.reachable_release(self.robot.state(),self.cached_container)
-        emit(phase='container_measured',place_xyz=self.place.tolist(),score=score,
-             opening_xy=self.container_opening,rim_z=self.container_rim_z,destination=self.destination)
-        return {'place_xyz':self.place.tolist(),'native_depth_points':count,'note':'Release above the container opening; do not insert into it'}
+        emit(phase='container_measured',place_xyz=self.place.tolist(),opening_xy=self.container_opening,
+             rim_z=self.container_rim_z,destination=self.destination,**evidence)
+        return {'place_xyz':self.place.tolist(),'note':'Release above the container opening; do not insert into it',**evidence}
 
     def observe_container_with_load(self):
         """Recover a view when the wrist or arm occludes a known receptacle."""
@@ -1068,12 +1092,10 @@ class PickPlace(Hover):
             emit(phase='observation_reposition',note='机械臂遮挡容器，保持抬升高度调整观察视角。',
                  goal=point.tolist())
             self.action_count+=1
-            self.follow_route(state,[(point,target)],clearance)
-            self.cameras.invalidate()
-            try:
-                return self.cached_container_pose()
-            except ScenePoseError:
-                continue
+            self.move_for_observation(state,[(point,target)],clearance)
+            evidence=self.verified_container_opening()
+            if evidence is not None:
+                return evidence
         raise ScenePoseError('已调整观察视角，仍无法用当前画面确认容器位置')
 
     def remember_container(self,opening):
