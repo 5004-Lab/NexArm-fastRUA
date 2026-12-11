@@ -685,6 +685,8 @@ class PickPlace(Hover):
                 receipt=self.usable_stopped_pose(state)
                 if receipt is not None:
                     return receipt
+                if self.motion_stage=='place':
+                    self.restore_transfer_height(state)
             return super().move()
         except (SettledShortfall,TrajectoryIncomplete) as exc:
             if self.motion_stage=='grasp' and not self.closed:
@@ -701,6 +703,9 @@ class PickPlace(Hover):
                 return receipt
             if self.motion_stage!='clear' and self.lifted_distance(state)<self.TABLE_SEPARATION_M:
                 raise
+            if self.motion_stage=='place':
+                state=self.restore_transfer_height(state)
+                self.goal=self.reachable_release(state,self.cached_container)
             route,clearance=self.movement_plan(state,np.asarray(state['tcp'])/1000)
             if np.array_equal(route[0][1][:5],failed['target'][:5]):
                 raise
@@ -772,16 +777,7 @@ class PickPlace(Hover):
         if self.motion_stage in ('clear','lift','place') and self.closed:
             pitches=self.PICK_PITCHES if self.motion_stage=='clear' else None
             clearance=self.transfer_height() if self.motion_stage=='place' and self.gripped_at is not None else None
-            route=[]
-            carry_start=state
-            if clearance is not None and origin[2]<clearance+.008:
-                if origin[2]<clearance:
-                    return self.release_retreat(state,self.goal),None
-                raised=origin.copy()
-                raised[2]=max(self.goal[2],clearance+.018)
-                route=self.carry_path(state,raised,clearance_z=clearance)
-                carry_start=self.planned_state(state,route)
-            route.extend(self.carry_path(carry_start,self.goal,pitches,clearance_z=clearance))
+            route=self.carry_path(state,self.goal,pitches,clearance_z=clearance)
             elbow=[int(target[2]) for _,target in route]
             emit(phase='carry_planned',note='按实测姿态选择通过路径检查的搬运路线。',
                  goal=self.goal.tolist(),j3_pulses=elbow,segments=len(route))
@@ -908,14 +904,7 @@ class PickPlace(Hover):
         if origin[2]<clearance:
             if self.gripped_at is None:
                 raise MotionRefused('预检时搬运高度低于容器边缘净空')
-            for height in (max(.19,clearance+.025),clearance+.018):
-                target=np.array([*origin[:2],height])
-                try:
-                    self.release_retreat(state,target)
-                except (RuntimeError,ValueError):
-                    continue
-                return target
-            raise MotionRefused('末端低于搬运净空，当前姿态无法沿容器开口内侧竖直抬高')
+            state=self.planned_state(state,self.release_retreat(state,clearance))
         heights=dict.fromkeys((max(.22,rim+.10,clearance+.018),max(.20,clearance+.018),
                               max(.19,clearance+.018),clearance+.018))
         options=[center]
@@ -933,9 +922,10 @@ class PickPlace(Hover):
                     route=self.carry_path(state,target,clearance_z=clearance)
                 except (RuntimeError,ValueError):
                     continue
-                feasible.append((self.route_cost(state,route),target))
+                elbow_travel=abs(int(route[-1][1][2])-state['feedback'][2][0])
+                feasible.append((elbow_travel,self.route_cost(state,route),target))
             if feasible:
-                return min(feasible,key=lambda item:item[0])[1]
+                return min(feasible,key=lambda item:item[:2])[2]
         raise MotionRefused('容器开口内未找到满足净空和关节行程的放置位置')
 
     def release_ready(self,state):
@@ -946,27 +936,43 @@ class PickPlace(Hover):
         inside=cv2.pointPolygonTest(np.asarray(self.container_opening,np.float32),tuple(tcp[:2]),False)>=0
         return inside and tcp[2]>=self.transfer_height()
 
-    def release_retreat(self,state,target):
-        """Lift in place if a stop left the held object low inside the opening."""
+    def release_retreat(self,state,clearance):
+        """Find an upward path that stays on its side of the rim until clear."""
         origin=np.asarray(state['tcp'])/1000
-        outline=np.asarray(self.container_opening,np.float32)
-        inside=cv2.pointPolygonTest(outline,tuple(origin[:2]),False)>=0
-        if (not inside or np.linalg.norm(origin[:2]-target[:2])>.002
-                or target[2]<self.transfer_height()+.008):
-            raise MotionRefused('只允许在容器开口内侧竖直抬高以恢复净空')
-        route=self.carry_path(state,target)
-        self.check_carry_height(state,route,origin[2]-.001)
-        self.check_opening_path(state,route)
-        return route
+        for height in (max(.20,clearance+.045),clearance+.030):
+            target=np.array([*origin[:2],height])
+            try:
+                route=self.carry_path(state,target)
+                self.check_carry_height(state,route,origin[2]-.001)
+                source=np.asarray(state['feedback'])[:,0]
+                for _,pulses in route:
+                    self.check_rim_retreat(source,pulses,clearance)
+                    source=pulses
+                return route
+            except (RuntimeError,ValueError):
+                continue
+        raise MotionRefused('从实测位置未找到能避开容器边缘的抬升轨迹')
 
-    def check_opening_path(self,state,route):
+    def check_rim_retreat(self,start,target,clearance):
         outline=np.asarray(self.container_opening,np.float32)
-        source=np.asarray(state['feedback'])[:,0]
-        for _,target in route:
-            if any(cv2.pointPolygonTest(outline,tuple(point[:2]),False)<0
-                   for point in self.segment_tcp(source,target)):
-                raise MotionRefused('抬升轨迹会越过容器边缘')
-            source=target
+        points=self.segment_tcp(start,target)
+        origin=next(points)
+        inside=cv2.pointPolygonTest(outline,tuple(origin[:2]),False)>=0
+        for point in points:
+            if point[2]<clearance and (cv2.pointPolygonTest(outline,tuple(point[:2]),False)>=0)!=inside:
+                raise ValueError('抬升到实物净空前会掠过容器边缘')
+
+    def restore_transfer_height(self,state):
+        clearance=self.transfer_height()
+        if state['tcp'][2]/1000>=clearance:
+            return state
+        route=self.release_retreat(state,clearance)
+        emit(phase='arrival_correction',note='从实测位置抬高，恢复越过容器边沿所需净空。',
+             actual_xyz=(np.asarray(state['tcp'])/1000).tolist(),goal=route[-1][0].tolist())
+        state=self.follow_route(state,route,None,validate_segment=lambda a,b:self.check_rim_retreat(a,b,clearance))
+        if state['tcp'][2]/1000<clearance:
+            raise MotionRefused('抬高后实测高度仍不足以越过容器边缘')
+        return state
 
     def release_pose_receipt(self,state):
         self.place_completed=True

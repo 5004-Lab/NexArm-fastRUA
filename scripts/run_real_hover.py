@@ -396,9 +396,9 @@ class Hover:
         self.cameras.invalidate()
         return state
 
-    def follow_route(self,state,route,clearance_z,start_leg=1):
+    def follow_route(self,state,route,clearance_z,*,validate_segment=None):
         r=self.robot
-        for leg,(point,pulses) in enumerate(route,start_leg):
+        for leg,(point,pulses) in enumerate(route,1):
             segments=[(point,pulses)]
             replanned=False
             while segments:
@@ -411,6 +411,8 @@ class Hover:
                 command[5]=current[5]
                 try:
                     self.check_joint_segment(current,command,clearance_z=clearance_z)
+                    if validate_segment is not None:
+                        validate_segment(current,command)
                 except ValueError as exc:
                     if clearance_z is not None or replanned:
                         raise MotionRefused(f'后续路径按实测姿态检查失败：{exc}') from exc
