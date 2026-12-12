@@ -64,18 +64,31 @@ class Records:
         self.archive = inside(self.root, key(self.config["archive"]))
         self.collection = inside(self.root, key(self.config["collection"]))
         self.base = base or Path(
-            os.environ.get("WELD_RUA_BASE", ROOT.parent.parent / "models" / "Fast-RUA-4B-SFT")
+            os.environ.get(
+                "WELD_RUA_BASE", ROOT.parent.parent / "models" / "Fast-RUA-4B-SFT"
+            )
         )
         self.work = self.root / "live"
         self.work.mkdir(exist_ok=True, parents=True)
 
     def clips(self):
-        return index(self.archive / "ledger.jsonl")
+        ledger = self.archive / "ledger.jsonl"
+        clips = dict(index(ledger)) if ledger.is_file() else {}
+        for directory in catalog(self.work / "library", "WLD-VID-", "record.json"):
+            row = read(directory / "record.json")
+            if row["id"] == directory.name:
+                clips[row["id"]] = row
+        return clips
 
-    def video(self, uid):
-        r = self.clips()[key(uid)]
-        version = key(read(self.archive / "summary.json")["version"])
-        path = inside(self.study / "04_dataset", version + "/videos/" + key(uid) + ".mp4")
+    def video(self, uid, row=None):
+        r = row or self.clips()[key(uid)]
+        if r.get("imported"):
+            path = inside(self.work / "library", key(uid) + "/video.mp4")
+        else:
+            version = key(read(self.archive / "summary.json")["version"])
+            path = inside(
+                self.study / "04_dataset", version + "/videos/" + key(uid) + ".mp4"
+            )
         if checksum(path) != r["sha256"]:
             raise ValueError("视频与索引版本不一致")
         return path
@@ -132,13 +145,21 @@ class Records:
         return {
             "archive": summary,
             "plan": read(self.collection / "plan.json"),
-            "text": dict(Counter(r["split"] for r in index(self.archive / "text.jsonl").values())),
+            "text": dict(
+                Counter(r["split"] for r in index(self.archive / "text.jsonl").values())
+            ),
             "clips": [
-                pick(r, "id caption process title quality source_id source_hash start end split")
+                pick(
+                    r,
+                    "id caption process title quality source_id source_hash start end split",
+                )
                 for r in clips
             ],
             "samples": [
-                pick(r, "id pair side geometry kind region condition split operator seam_mm duration")
+                pick(
+                    r,
+                    "id pair side geometry kind region condition split operator seam_mm duration",
+                )
                 for r in demos.values()
             ],
             "selected": model.name,
@@ -147,20 +168,30 @@ class Records:
             "models": self.models(),
             "can_generate": (self.base / "model.safetensors").is_file(),
             "kind": next(iter(demos.values()))["kind"],
-            "pairs": dict(Counter(r["split"] for r in demos.values() if r["side"] == "A")),
+            "pairs": dict(
+                Counter(r["split"] for r in demos.values() if r["side"] == "A")
+            ),
             "operators": len({r["operator"] for r in demos.values()}),
             "time": time.time(),
         }
 
+    def annotations(self, uid):
+        root = self.work / "notes" / key(uid)
+        revisions = sorted(root.glob("*.json"), reverse=True)
+        unique = {}
+        for revision in revisions:
+            n = read(revision)
+            unique.setdefault((n["phase"], n["start"], n["end"]), n)
+        return list(unique.values())
+
     def annotation(self, uid):
         self.clips()[key(uid)]
-        root = self.work / "notes" / uid
-        revisions = sorted(root.glob("*.json"), reverse=True)
+        items = self.annotations(uid)
         latest = {}
-        for revision in revisions:
-            item = read(revision)
+        for item in items:
             latest.setdefault(item["phase"], item)
-        return {"latest": latest, "revisions": len(revisions)}
+        count = sum(1 for _ in (self.work / "notes" / uid).glob("*.json"))
+        return {"latest": latest, "intervals": items, "revisions": count}
 
     def note(self, body):
         uid = key(body["id"])
@@ -257,12 +288,25 @@ class Records:
                 custom_image=orig["custom_image"],
                 model=model.name,
                 **pick(req, "instruction geometry condition region seam_mm"),
-                **pick(obj, "features duration graph tokens controls language_state outside_geometry"),
+                **pick(
+                    obj,
+                    "features duration graph tokens controls language_state outside_geometry",
+                ),
             )
         r = self.samples()[uid]
         p = index(model / "all.jsonl")[uid]
         if any(
-            p[k] != r[k] for k in ("id", "kind", "side", "pair", "split", "mask", "geometry", "region")
+            p[k] != r[k]
+            for k in (
+                "id",
+                "kind",
+                "side",
+                "pair",
+                "split",
+                "mask",
+                "geometry",
+                "region",
+            )
         ):
             raise ValueError("示范与预测不匹配")
         result = {
@@ -281,7 +325,10 @@ class Records:
         if not expected:
             return None
         stamp = key(model.name).removeprefix("WLD-RUA-")
-        for folder in (self.archive, self.work / "jobs" / ("JOB-" + stamp) / "captions"):
+        for folder in (
+            self.archive,
+            self.work / "jobs" / ("JOB-" + stamp) / "captions",
+        ):
             path = folder / "text.jsonl"
             if path.is_file() and checksum(path) == expected:
                 return folder
@@ -296,18 +343,26 @@ class Records:
     def verified_frame(self, source, uid):
         row = index(source / "text.jsonl")[key(uid)]
         path = inside(source, row["image"])
-        if checksum(path) != row["image_hash"] or self.clips()[uid]["sha256"] != row["sha256"]:
+        if (
+            checksum(path) != row["image_hash"]
+            or self.clips()[uid]["sha256"] != row["sha256"]
+        ):
             raise ValueError("训练图文与原始视频版本不符")
         return path
 
     def history(self, model):
         m = self.model(model)
-        histories = {"trajectory": log_rows(m / "epochs.jsonl"), "steps": log_rows(m / "steps.jsonl")}
+        histories = {
+            "trajectory": log_rows(m / "epochs.jsonl"),
+            "steps": log_rows(m / "steps.jsonl"),
+        }
         init = self.root / key(self.config["baseline"])
         baseline = None
         if (init / "result.json").is_file():
             baseline = read(init / "result.json")
-            if baseline["data_sha256"] != checksum(self.dataset / "demonstrations.jsonl"):
+            if baseline["data_sha256"] != checksum(
+                self.dataset / "demonstrations.jsonl"
+            ):
                 baseline = None
         policies = self.policies(m)
         folder = self.caption_source(m)
@@ -315,7 +370,8 @@ class Records:
             [
                 pick(r, "id caption split revisions")
                 for r in index(folder / "text.jsonl").values()
-                if r["id"] in self.clips() and r["sha256"] == self.clips()[r["id"]]["sha256"]
+                if r["id"] in self.clips()
+                and r["sha256"] == self.clips()[r["id"]]["sha256"]
             ]
             if folder
             else []

@@ -10,19 +10,24 @@ import {
   fmt,
   url,
   primitives,
-  fields,
+  load,
   stageTitle,
 } from './research.js'
 import Plate from './Plate.vue'
 import { series } from './paper.js'
 import Pane from './Pane.vue'
-import EvidenceGraph from './EvidenceGraph.vue'
-import Process from './Process.vue'
+
 import SpatialPlot from './SpatialPlot.vue'
-const props = defineProps({ page: String })
 const activeTime = ref(0)
 
 const ov = computed(() => studio.overview)
+const catalog = computed(() => {
+  const analyzed = new Map((studio.report?.clips || []).map((c) => [c.id, c]))
+  return ov.value.clips.map((c) => {
+    const result = analyzed.get(c.id)
+    return result ? { ...c, quality: result.segments.length ? 'tracked' : 'untracked' } : c
+  })
+})
 const screen = ref(''),
   source = ref(''),
   video = ref(),
@@ -47,7 +52,7 @@ const roi = ref(),
   })
 let anchor, callback, current
 const clips = computed(() =>
-  ov.value.clips.filter(
+  catalog.value.filter(
     (r) =>
       (!screen.value || r.quality === screen.value) && (!source.value || source.value === r.source_id),
   ),
@@ -56,15 +61,87 @@ const sources = computed(() =>
   Array.from(new Map(ov.value.clips.map((r) => [r.source_id, r.title])).entries()),
 )
 const {
-  data: v,
+  data: raw,
   error: fetchError,
   reload,
 } = useRecord('clip', () => (clips.value.length ? { id: studio.clip } : null))
+const evidence = computed(() => studio.report?.clips.find((c) => c.id === studio.clip))
+const reading = computed(() =>
+  evidence.value?.windows.find((w) => w.start <= time.value && time.value < w.end),
+)
+const readings = ref()
+watch(
+  reading,
+  () => {
+    const box = readings.value,
+      row = box?.querySelector('.active')
+    if (!box || !row) return
+    const offset = row.getBoundingClientRect().top - box.getBoundingClientRect().top
+    if (offset < 0 || offset + row.offsetHeight > box.clientHeight) box.scrollTop += offset
+  },
+  { flush: 'post' },
+)
+const spanIndex = ref(0)
+const run = computed(() => evidence.value?.intervals[spanIndex.value] || evidence.value?.intervals[0])
+const segments = computed(() => evidence.value?.segments.filter((p) => p.run === spanIndex.value) || [])
+const v = computed(() => {
+  const a = raw.value
+  if (!a || a.id !== studio.clip) return null
+  const span = run.value
+  const q = segments.value.flatMap((s) => s.curve)
+  return {
+    ...a,
+    tracking: span,
+    roi: span?.roi || evidence.value?.roi || [0, 0, 1, 1],
+    points: span?.trace || [],
+    span: span ? [span.start, span.end] : null,
+    profile: q.length ? q.map((p) => p.slice(1)) : null,
+  }
+})
+watch(
+  () => studio.clip,
+  () => {
+    spanIndex.value = 0
+    if (!clips.value.some((c) => c.id === studio.clip)) {
+      screen.value = ''
+      source.value = ''
+    }
+  },
+)
+watch(
+  () => studio.seek,
+  (request) => {
+    if (!request) return
+    screen.value = source.value = ''
+    if (video.value && raw.value?.id === request.id) goTo(request.time)
+  },
+)
+function goTo(t) {
+  stopTime = null
+  const k = evidence.value?.intervals.findIndex((s) => s.start <= t && s.end >= t)
+  if (k >= 0) spanIndex.value = k
+  showAt(t, true)
+  studio.seek = null
+}
+let stopTime
+function replay(w) {
+  goTo(w.start)
+  stopTime = w.end
+  video.value?.play()?.catch(() => {})
+}
 const { data: segmentation, error: detError } = useRecord('detection', () =>
-  v.value ? { id: v.value.id, time: activeTime.value } : null,
+  v.value ? { id: v.value.id, time: activeTime.value, run: studio.report?.id || '' } : null,
 )
 let timer
 watch(time, (n) => {
+  if (stopTime != null && n >= stopTime) {
+    stopTime = null
+    video.value?.pause()
+  }
+  if (!video.value?.paused) {
+    const s = evidence.value?.intervals.findIndex((span) => n >= span.start && n <= span.end)
+    if (s >= 0) spanIndex.value = s
+  }
   if (!video.value?.paused) return
   clearTimeout(timer)
   timer = setTimeout(() => (activeTime.value = n), 135)
@@ -92,13 +169,7 @@ const trackPanels = computed(() => {
     ),
   }))
 })
-const profile = computed(
-  () =>
-    v.value?.profile?.map((p, i) => [
-      v.value.span[0] + ((v.value.span[1] - v.value.span[0]) * i) / (v.value.profile.length - 1),
-      ...p,
-    ]) || [],
-)
+const profile = computed(() => segments.value.flatMap((s) => s.curve))
 const motionPanels = computed(() => {
   const a = profile.value
   if (!a.length) return []
@@ -117,7 +188,7 @@ const motionPanels = computed(() => {
   })
   const channel = (data, i) => data.map((p) => [p[0], p[i]])
   return [
-    make('局部轨迹', 'Transverse / L', v.value.profile, 'Longitudinal / L', { marks: [0.3, 0.7] }),
+    make('局部轨迹', 'Transverse / L', v.value.profile, 'Longitudinal / L'),
     make('纵向推进', 's / L', channel(a, 1)),
     make('横向摆动', 'd / L', channel(a, 2)),
     make('纵向速度', '(ds/dt) / L (s⁻¹)', channel(speed, 1)),
@@ -160,8 +231,7 @@ function next(d) {
   const rows = clips.value
   studio.clip = rows[(where.value + d + rows.length) % rows.length].id
 }
-function restore(phase) {
-  const n = v.value?.notes.latest[phase]
+function restore(phase, n = v.value?.notes.latest[phase]) {
   Object.assign(note, {
     phase,
     start: 0,
@@ -174,7 +244,9 @@ function restore(phase) {
   })
   if (n) for (const k of Object.keys(note)) note[k] = n[k]
 }
-watch(v, (r) => {
+watch(raw, (data) => {
+  stopTime = null
+  const r = v.value
   cancel()
   clearTimeout(timer)
   time.value = 0
@@ -182,10 +254,7 @@ watch(v, (r) => {
   editing.value = false
   if (!r) return
   error.value = ''
-  roi.value =
-    r.roi ||
-    r.region_review?.roi ||
-    (r.source_id === 'h1' ? [0.51, 0.51, 0.99, 0.97] : [0.04, 0.04, 0.96, 0.93])
+  roi.value = r.roi
   restore(note.phase)
 })
 watch(
@@ -193,7 +262,7 @@ watch(
   () => (msg.value = ''),
 )
 watch(recent, (j) => {
-  if (j?.job === 'extract' && j.output === studio.clip && j.status === 'complete') {
+  if (j?.job === 'extract' && j.source === studio.clip && j.status === 'complete') {
     screen.value = ''
     reload()
     msg.value = '已按新工作区分析，原始记录保留。'
@@ -237,7 +306,8 @@ const width = ref(1),
 function loaded() {
   width.value = video.value.videoWidth
   height.value = video.value.videoHeight
-  if (v.value?.span?.[0]) jump(v.value.span[0])
+  if (studio.seek?.id === studio.clip) goTo(studio.seek.time)
+  else if (v.value?.span?.[0]) jump(v.value.span[0])
 }
 const path = computed(() =>
   (v.value?.points || [])
@@ -270,15 +340,15 @@ function draw(e) {
     [a, b] = anchor
   roi.value = [Math.min(x, a), Math.min(y, b), Math.max(x, a), Math.max(y, b)]
 }
-async function extract() {
+async function extract(auto = false) {
   error.value = msg.value = ''
-  const [x, y, a, b] = roi.value
+  const [x, y, a, b] = roi.value || [0, 0, 1, 1]
   if (a - x < 0.04 || b - y < 0.04) {
     error.value = '请重新框选清晰的操作区域。'
     return
   }
   try {
-    await submit({ job: 'extract', id: studio.clip, roi: roi.value })
+    await submit({ job: 'extract', id: studio.clip, roi: auto ? null : roi.value })
     editing.value = false
   } catch (e) {
     error.value = e.message
@@ -289,7 +359,8 @@ async function annotate() {
   saving.value = true
   try {
     const n = await request('note', {}, { id: studio.clip, ...note })
-    msg.value = n.trainable ? '已记录，将作为下一轮微调的文字监督。' : '已保存本次标注，未加入训练组。'
+    msg.value = '讲解已存档，正在更新经验图谱。'
+    await submit({ job: 'discover' })
     reload()
   } catch (e) {
     error.value = e.message
@@ -299,15 +370,8 @@ async function annotate() {
 }
 </script>
 <template>
-  <h1>操作经验提炼</h1>
-  <Process
-    goal="提取焊工的推进、摆动和停留特征"
-    problem="弧光、遮挡和镜头运动干扰工作点跟踪"
-    input="焊接视频、片段描述、仿真工况对"
-    output="二维观测轨迹、动作特征、操作经验图谱"
-  />
-  <section id="input-video">
-    <h2>01　焊接视频</h2>
+  <div id="input-video">
+    <h2>01　示范视频</h2>
     <div class="controls filters">
       <select aria-label="筛选视频来源" v-model="source">
         <option value="">全部来源</option>
@@ -316,12 +380,22 @@ async function annotate() {
       <select aria-label="筛选跟踪状态" v-model="screen">
         <option value="">全部状态</option>
         <option v-for="(t, k) in quality" :key="k" :value="k">
-          {{ t }} · {{ ov.clips.filter((r) => r.quality === k).length }}
+          {{ t }} · {{ catalog.filter((r) => r.quality === k).length }}
         </option>
       </select>
       <select class="choose" aria-label="示范片段" v-model="studio.clip">
         <option v-for="c in clips" :value="c.id" :key="c.id">
-          {{ c.source_id }} · {{ fmt(c.start, 1) }}–{{ fmt(c.end, 1) }} s · {{ c.process }}
+          {{
+            c.imported
+              ? c.title
+              : c.source_id +
+                ' · ' +
+                fmt(c.start, 1) +
+                '–' +
+                fmt(c.end, 1) +
+                ' s · ' +
+                c.process.split(' · 仅')[0]
+          }}
         </option>
       </select>
       <div class="seg">
@@ -329,14 +403,23 @@ async function annotate() {
         ><button @click="next(1)" :disabled="!clips.length" aria-label="下一段">→</button>
       </div>
     </div>
-  </section>
+  </div>
   <p v-if="!clips.length">
     此来源没有符合筛选条件的片段。<button class="textbtn" @click="source = screen = ''">清除筛选</button>
   </p>
   <p v-if="fetchError || error" class="error" role="alert">{{ fetchError || error }}</p>
   <p v-if="msg" class="notice" role="status">{{ msg }}</p>
   <template v-if="v">
-    <Pane :title="where + 1 + ' / ' + clips.length + '　' + quality[v.quality]">
+    <Pane
+      :title="
+        where +
+        1 +
+        ' / ' +
+        clips.length +
+        '　' +
+        (evidence ? evidence.segments.length + ' 个基元' : quality[v.quality])
+      "
+    >
       <template #tools>
         <label class="inline"><input type="checkbox" v-model="overlay" />观测轨迹</label>
         <button
@@ -351,8 +434,9 @@ async function annotate() {
           {{ editing ? '结束框选' : '框选工作区' }}
         </button>
         <button v-if="v.span" class="textbtn" @click="jump(v.span[0])">有效段</button>
-        <button :disabled="!!studio.busy" class="textbtn" @click="extract">重新提取</button>
-        <a v-if="studio.history.captions?.some((row) => row.id === v.id)" href="#training">图文样本</a>
+        <button :disabled="!!studio.busy" class="textbtn" @click="extract(!editing)">
+          {{ editing ? '按框选区提取' : '自动分析此段' }}
+        </button>
       </template>
       <div class="film">
         <div
@@ -428,86 +512,141 @@ async function annotate() {
           </svg>
         </div>
       </div>
-      <template #caption v-if="editing">拖选工作区后点击重新提取</template>
+      <template #caption v-if="editing || evidence?.windows.length">
+        <span v-if="editing">拖选工作区后点击重新提取</span>
+        <div v-else-if="reading" class="live-reading">
+          <b>模型解读　{{ fmt(reading.start) }} – {{ fmt(reading.end) }} s</b>
+          {{ reading.text || reading.error }}
+        </div>
+      </template>
     </Pane>
 
-    <div class="explanation" :class="{ single: !v.notes.revisions }">
-      <div>
-        <b>片段描述</b>
-        <p>{{ v.caption }}</p>
+    <section class="chapter" id="timeline">
+      <div class="split">
+        <h2>02　时序解读</h2>
+        <span class="source" v-if="evidence?.model"
+          >{{ evidence.model }} · {{ (evidence.precision || 'BF16').toUpperCase() }} · 模型解读</span
+        >
       </div>
-      <div v-if="v.notes.revisions">
-        <b>专家讲解</b>
-        <p v-for="n in v.notes.latest" :key="n.revision">
-          <button
-            @click="
-              () => {
-                showAt(n.start, true)
-                restore(n.phase)
-              }
-            "
+      <div class="readings" ref="readings" v-if="evidence?.windows?.length">
+        <button
+          v-for="w in evidence.windows"
+          :key="w.id"
+          :class="{ active: w.start <= time && time < w.end }"
+          @click="replay(w)"
+        >
+          <span
+            >▶　{{ fmt(w.start, 2) }} – {{ fmt(w.end, 2) }} s<br /><small v-if="evidence.start"
+              >原片 {{ fmt(w.source_start, 2) }} s<br /></small
+            ><small>{{ w.activity || '待复核' }} · {{ w.samples.length }} 帧</small><br />
+            <small v-if="w.human">人员{{ w.human }}</small></span
           >
-            {{ fmt(n.start) }}–{{ fmt(n.end) }} s
-          </button>
-          {{ n.text }}　{{ n.reviewed ? '已复核' : '待复核' }}
-        </p>
+          <span
+            >{{ w.text || w.error }}
+            <small class="measure" v-for="m in w.measurements" :key="m.run"
+              >工作点测量　{{ fmt(m.start) }}–{{ fmt(m.end) }} s　Δu {{ fmt(m.du_px, 1) }} px　Δv
+              {{ fmt(m.dv_px, 1) }} px　{{ m.count }} 点</small
+            >
+          </span>
+        </button>
       </div>
-    </div>
-    <details>
-      <summary>标注专家讲解</summary>
-      <form @submit.prevent="annotate">
-        <div class="formgrid">
-          <label
-            >阶段<select :value="note.phase" @change="restore($event.target.value)">
-              <option v-for="(label, k) in stageTitle" :value="k">{{ label }}</option>
-            </select></label
-          >
-          <label
-            >动作基元<select v-model="note.primitive">
-              <option v-for="(name, k) in primitives" :value="k">{{ name }}</option>
-            </select></label
-          >
-          <div class="controls">
+      <p v-else-if="evidence?.interpret_error" class="notice">{{ evidence.interpret_error }}</p>
+      <button v-else class="textbtn" :disabled="!!studio.busy" @click="extract(true)">
+        分析此视频 →
+      </button>
+      <p v-if="evidence?.interpret_from" class="notice">
+        沿用原视频上一次解读 · {{ evidence.interpret_from }}
+      </p>
+      <div
+        v-if="v.caption || v.notes.revisions"
+        class="explanation"
+        :class="{ single: !v.notes.revisions || !v.caption }"
+      >
+        <div v-if="v.caption">
+          <b>原始片段描述</b>
+          <p>{{ v.caption }}</p>
+        </div>
+        <div v-if="v.notes.revisions">
+          <b>专家讲解</b>
+          <p v-for="n in v.notes.intervals" :key="n.revision">
+            <button
+              @click="
+                () => {
+                  showAt(n.start, true)
+                  restore(n.phase, n)
+                }
+              "
+            >
+              {{ fmt(n.start) }}–{{ fmt(n.end) }} s
+            </button>
+            {{ n.text }}　{{ n.reviewed ? '已复核' : '待复核' }}
+          </p>
+        </div>
+      </div>
+      <details>
+        <summary>标注专家讲解</summary>
+        <form @submit.prevent="annotate">
+          <div class="formgrid">
             <label
-              >起点 / s<input
-                required
-                type="number"
-                min="0"
-                step=".01"
-                v-model.number="note.start" /></label
-            ><button type="button" class="textbtn" @click="note.start = +fmt(time)">取当前帧</button>
+              >阶段<select :value="note.phase" @change="restore($event.target.value)">
+                <option v-for="(label, k) in stageTitle" :value="k">{{ label }}</option>
+              </select></label
+            >
+            <label
+              >动作基元<select v-model="note.primitive">
+                <option v-for="(name, k) in primitives" :value="k">{{ name }}</option>
+              </select></label
+            >
+            <div class="controls">
+              <label
+                >起点 / s<input
+                  required
+                  type="number"
+                  min="0"
+                  step=".01"
+                  v-model.number="note.start" /></label
+              ><button type="button" class="textbtn" @click="note.start = +fmt(time)">取当前帧</button>
+            </div>
+            <div class="controls">
+              <label
+                >终点 / s<input
+                  required
+                  type="number"
+                  min=".01"
+                  step=".01"
+                  v-model.number="note.end" /></label
+              ><button type="button" class="textbtn" @click="note.end = +fmt(time)">取当前帧</button>
+            </div>
+            <label>操作情境<input required maxlength="200" v-model="note.condition" /></label
+            ><label>记录人标识<input required v-model="note.reviewer" maxlength="50" /></label>
+            <label
+              >讲解原文<textarea rows="3" v-model="note.text" required maxlength="700"></textarea>
+            </label>
+            <label
+              >判断依据<textarea rows="3" v-model="note.reason" required maxlength="500"></textarea>
+            </label>
           </div>
           <div class="controls">
-            <label
-              >终点 / s<input
-                required
-                type="number"
-                min=".01"
-                step=".01"
-                v-model.number="note.end" /></label
-            ><button type="button" class="textbtn" @click="note.end = +fmt(time)">取当前帧</button>
+            <label><input type="checkbox" v-model="note.reviewed" />已经专家复核</label>
+            <button class="primary" :disabled="saving">保存标注</button>
           </div>
-          <label>条件变化<input required maxlength="200" v-model="note.condition" /></label
-          ><label>记录人标识<input required v-model="note.reviewer" maxlength="50" /></label>
-          <label
-            >讲解原文<textarea rows="3" v-model="note.text" required maxlength="700"></textarea>
-          </label>
-          <label
-            >判断依据<textarea rows="3" v-model="note.reason" required maxlength="500"></textarea>
-          </label>
-        </div>
-        <div class="controls">
-          <label><input type="checkbox" v-model="note.reviewed" />已经专家复核</label>
-          <button class="primary" :disabled="saving">保存标注</button>
-          <span>{{ v.split === 'train' ? '复核后用于下一轮文字监督' : '非训练组，仅记录' }}</span>
-        </div>
-      </form>
-    </details>
-
+        </form>
+      </details>
+    </section>
     <section class="chapter" id="detect">
-      <h2>02　工作点跟踪</h2>
+      <h2>03　工作点跟踪</h2>
 
       <div class="controls">
+        <select
+          v-if="evidence?.intervals.length > 1"
+          v-model.number="spanIndex"
+          aria-label="连续轨迹区间"
+          @change="showAt(run.start)"
+        >
+          <option v-for="(span, i) in evidence.intervals" :key="i" :value="i">
+            {{ fmt(span.start) }}–{{ fmt(span.end) }} s
+          </option>
+        </select>
         <button @click="showAt(time)">分析当前帧</button>
         <input
           aria-label="逐帧查看"
@@ -554,10 +693,8 @@ async function annotate() {
         </figure>
       </div>
       <p class="caption" v-if="segmentation">
-        第 {{ segmentation.frame + 1 }} 帧 · {{ fmt(segmentation.time) }} s　峰值
-        {{ segmentation.peak }} / 255　候选 {{ segmentation.components }} 个　{{
-          segmentation.point ? '有效观测' : '无可靠点'
-        }}
+        观测时刻 {{ fmt(segmentation.time, 3) }} s　峰值 {{ segmentation.peak }} / 255　候选
+        {{ segmentation.components }} 个　{{ segmentation.point ? '有效观测' : '无可靠点' }}
       </p>
       <Pane
         v-if="v.tracking?.measured.length"
@@ -567,7 +704,7 @@ async function annotate() {
       >
         <Plate :panels="trackPanels" :columns="2" interactive @seek="(p) => showAt(p.x)" />
       </Pane>
-      <p v-else class="notice">此段没有连续可靠的观测点。{{ v.reason }}</p>
+      <p v-else class="notice">{{ evidence?.reason || '未获得连续工作点' }}</p>
       <Pane v-if="temporal" title="视频工作点的时空轨迹" graphic
         ><SpatialPlot
           :traces="temporal.traces"
@@ -576,44 +713,110 @@ async function annotate() {
           :scale="[1, 1, temporal.slope]"
       /></Pane>
     </section>
-    <section class="chapter" id="decompose" v-if="v.profile">
-      <h2>03　动作分解</h2>
+    <section class="chapter" id="decompose">
+      <h2>04　动作基元</h2>
       <template v-if="v.profile">
         <Pane title="工作点的相对运动" :name="v.id + '-motion'" graphic>
           <Plate
             :panels="motionPanels"
             :legend="false"
             interactive
-            @seek="(p) => showAt(profile[p.index][0])"
+            @seek="(p) => showAt(profile[Math.min(profile.length - 1, p.index)][0])"
           />
         </Pane>
         <div class="tablebox">
           <table>
             <thead>
               <tr>
-                <th>纵向区间</th>
-                <th v-for="s in fields.slice(0, 4)" :key="s">{{ s }}</th>
+                <th>时间 / s</th>
+                <th>观测点</th>
+                <th>相对推进速率</th>
+                <th>横向范围 / L</th>
+                <th>低速占比</th>
+                <th>模式</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(values, k, i) in v.features" :key="k">
-                <td>{{ ['前 30%', '中间 40%', '后 30%'][i] }}</td>
-                <td v-for="val in Object.values(values).slice(0, 4)">{{ fmt(val, 5) }}</td>
+              <tr v-for="s in segments" :key="s.id">
+                <td>
+                  <button class="textbtn" @click="replay(s)">
+                    ▶ {{ fmt(s.start) }}–{{ fmt(s.end) }}
+                  </button>
+                </td>
+                <td>{{ s.count }}</td>
+                <td>{{ fmt(s.features.advance, 3) }}</td>
+                <td>{{ fmt(s.features.lateral, 4) }}</td>
+                <td>{{ fmt(s.features.slow * 100, 1) }}%</td>
+                <td>{{ s.pattern || (s.eligible ? '单段观测' : '仅观测') }}</td>
               </tr>
             </tbody>
           </table>
         </div>
       </template>
-    </section>
-    <section class="chapter" id="net">
-      <h2>{{ v.profile ? '04' : '03' }}　视频观测图谱</h2>
-
-      <EvidenceGraph :row="v" @jump="showAt" />
-      <div class="next"><a href="#pairs">查看仿真配对经验图谱 →</a></div>
+      <p v-else>{{ evidence?.reason || '无连续位移记录' }}</p>
     </section>
   </template>
 </template>
 <style scoped>
+#input-video {
+  scroll-margin-top: 72px;
+  margin-top: 24px;
+}
+.live-reading {
+  font-size: 16px;
+  text-align: left;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  color: #18384f;
+}
+.live-reading b {
+  display: inline-block;
+  margin-right: 12px;
+  color: #007572;
+}
+.readings {
+  max-height: 430px;
+  overflow: auto;
+  margin: 12px 0 20px;
+}
+.readings button {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
+  gap: 14px;
+  text-align: left;
+  border: none;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+  width: 100%;
+  line-height: 1.7;
+  padding: 13px;
+}
+.readings button span:first-child {
+  color: var(--blue);
+  font-weight: 600;
+}
+.readings button.active,
+.readings button:hover {
+  background: #ebf4f8;
+}
+.readings small {
+  color: var(--muted);
+  font-weight: 400;
+}
+.readings .measure {
+  display: block;
+  margin-top: 5px;
+  color: #007572;
+}
+@media (max-width: 680px) {
+  .readings button {
+    grid-template-columns: 1fr;
+  }
+}
+
 .explanation {
   display: grid;
   grid-template-columns: 1fr 1fr;

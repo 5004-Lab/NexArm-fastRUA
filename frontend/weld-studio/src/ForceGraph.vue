@@ -25,7 +25,8 @@ const colors = {
   phase: ['区间', '#5fc3b5'],
   feature: ['特征', '#d8ccf4'],
   primitive: ['动作', '#81ccc5'],
-  text: ['解释', '#ef91a1'],
+  text: ['描述', '#ef91a1'],
+  interpretation: ['模型解读', '#b0db83'],
   track: ['轨迹', '#a1cb77'],
   note: ['专家标注', '#e7889d'],
 }

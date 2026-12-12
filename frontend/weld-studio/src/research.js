@@ -3,6 +3,9 @@ import { reactive, computed, markRaw, shallowRef, watch, ref, onScopeDispose } f
 export const root = '/fastrua/rl/'
 export const studio = reactive({
   overview: null,
+  report: null,
+  seek: null,
+  version: '',
   model: '',
   policy: '',
   selected: '',
@@ -16,10 +19,18 @@ export const studio = reactive({
 })
 export const sample = computed(() => studio.overview?.samples.find((d) => d.id === studio.selected))
 export const trackId = computed(() => studio.generated || studio.selected)
-export const stageTitle = { before: '进入前', during: '变化段', after: '离开后' }
+export const stageTitle = { before: '准备', during: '操作', after: '结束' }
 export const condition = { width_step: '局部增宽', uniform: '等宽基准', curvature_step: '曲率变化' }
 export const primitives = { advance: '推进', weave: '摆动', pause: '停留', lift: '提枪', orient: '调姿' }
-export const quality = { whole: '全段候选', partial: '局部候选', image: '图像跟踪', review: '待复核' }
+export const quality = {
+  tracked: '已有稳定轨迹',
+  untracked: '无稳定轨迹',
+  pending: '待分析',
+  whole: '全段候选',
+  partial: '局部候选',
+  image: '图像跟踪',
+  review: '待复核',
+}
 export const fields = ['推进速率', '横向幅度', '相对频率', '停留比例', '相对高度', '工作角', '前进角']
 export const splitName = { train: '训练', val: '验证', test: '留出', archive: '存档' }
 export const names = ['纵向位移', '横向位移', '法向高度', '工作角', '前进角']
@@ -109,19 +120,17 @@ export async function* simulate(body, signal) {
     reader.releaseLock()
   }
 }
-export async function load() {
-  const data = await request('overview')
+export async function load(id = '') {
+  const [data, report] = await Promise.all([request('overview'), request('discovery', id ? { id } : {})])
   studio.overview = markRaw(data)
-  studio.selected ||= (
-    data.samples.find((r) => r.split === 'test' && r.geometry === 'arc' && r.side === 'B') ||
-    data.samples[0]
-  ).id
-  studio.clip ||= (
-    data.clips.find((r) => r.process.includes('MAG') && r.quality === 'whole') || data.clips[0]
-  )?.id
-  studio.model ||= data.selected
-  studio.policy ||= data.policy
-  await loadModel(studio.model)
+  studio.report = report ? markRaw(report) : null
+  studio.version = id
+  if (!data.clips.some((v) => v.id === studio.clip)) {
+    studio.clip =
+      [...(report?.clips || [])].sort((a, b) => b.segments.length - a.segments.length)[0]?.id ||
+      data.clips[0]?.id ||
+      ''
+  }
 }
 export async function loadModel(name) {
   const r = await request('model', { model: name })
@@ -162,13 +171,7 @@ export function useRecord(page, query) {
   )
   return { data, error, loading, reload: () => refresh.value++ }
 }
-export const jobLabels = {
-  pilot: '小样本训练',
-  extract: '视频分析',
-  generate: '参考轨迹生成',
-  train: '联合微调',
-  ppo: '策略训练',
-}
+export const jobLabels = { discover: '经验发现', extract: '重新跟踪' }
 export async function submit(body) {
   const job = await request('job', {}, body)
   studio.busy = job
@@ -185,14 +188,7 @@ export async function poll() {
     const done = jobs.recent.find((x) => x.id === studio.busy?.id)
     if (done) {
       recent.value = done
-      if (done.status === 'complete' && done.job !== 'pilot') {
-        await load()
-        if (done.job === 'generate' && studio.history.generated.includes(done.output))
-          studio.generated = done.output
-        if (done.job === 'train') await loadModel(done.output)
-        if (done.job === 'ppo' && studio.history.policies.some((p) => p.name === done.output))
-          studio.policy = done.output
-      }
+      if (done.status === 'complete') await load()
     }
     studio.busy = jobs.active
     studio.modelError = ''

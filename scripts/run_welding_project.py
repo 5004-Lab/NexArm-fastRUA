@@ -295,7 +295,10 @@ def main():
         parser.error("离线存档和研究目录只能选择一种")
     if args.methods_root:
         viewer.lookup(args.methods_root)
-    data = None if args.methods_root or args.live_root else prepare()
+    if not args.methods_root and not args.live_root:
+        from nexarm_fastrua.weld_rua.files import DEFAULT
+        args.live_root = DEFAULT
+    data = None
     app = create_app(
         str(args.bind),
         args.port,

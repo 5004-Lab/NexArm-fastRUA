@@ -24,11 +24,7 @@ def track_data(rec, clip):
 
 
 def work_area(row):
-    return (
-        row.get("roi")
-        or (row.get("region_review") or {}).get("roi")
-        or ([0.51, 0.51, 0.99, 0.97] if row["source_id"] == "h1" else [0.04, 0.04, 0.96, 0.93])
-    )
+    return row.get("roi") or (row.get("region_review") or {}).get("roi") or [0, 0, 1, 1]
 
 
 def observations(rec, row):
@@ -55,11 +51,16 @@ def observations(rec, row):
         return info
     index = rec.study / "01_sources/index.json"
     sources = read(index) if index.exists() else []
-    fixed = next((bool(x.get("static")) for x in sources if x["id"] == row["source_id"]), None)
+    fixed = next(
+        (bool(x.get("static")) for x in sources if x["id"] == row["source_id"]), None
+    )
     if fixed is None:
         from ... import ROOT
 
-        for path in [ROOT / "configs/welding_sources.json", ROOT / "configs/welding_expansion.json"]:
+        for path in [
+            ROOT / "configs/welding_sources.json",
+            ROOT / "configs/welding_expansion.json",
+        ]:
             if path.exists():
                 group = read(path)
                 if isinstance(group, dict):
@@ -75,7 +76,9 @@ def observations(rec, row):
     info.update(
         static=fixed,
         filtered=valid,
-        measured=np.column_stack((p[:, 0] - row["start"], raw, displaced, smooth, raw - displaced))
+        measured=np.column_stack(
+            (p[:, 0] - row["start"], raw, displaced, smooth, raw - displaced)
+        )
         .round(6)
         .tolist(),
     )
@@ -87,31 +90,64 @@ def observations(rec, row):
     return info
 
 
-def detection(rec, uid, seconds):
+def detection(rec, uid, seconds, run=None):
     """Decode from the original clip at the requested presentation time. Keep overlays separate."""
     import cv2
 
     row = rec.clip(uid)
+    if run:
+        from .discovery import latest
+
+        data = latest(rec, run)
+        item = next((c for c in data["clips"] if c["id"] == uid), None)
+        if item:
+            span = next(
+                (
+                    v
+                    for v in item["intervals"]
+                    if v["start"] - 0.04 <= seconds <= v["end"] + 0.04
+                ),
+                None,
+            )
+            row["points"] = span["trace"] if span else []
+            row["roi"] = span["roi"] if span else item.get("roi") or [0, 0, 1, 1]
     if not 0 <= seconds <= row["end"] - row["start"] + 0.15:
         raise ValueError("时间超出片段")
-    cap = cv2.VideoCapture(str(rec.video(uid)))
-    try:
-        frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        fps = float(cap.get(cv2.CAP_PROP_FPS))
-        number = min(max(0, round(seconds * fps)), frames - 1)
-        cap.set(cv2.CAP_PROP_POS_FRAMES, number)
-        ok, im = cap.read()
-        at = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
-        if not ok:
+    import av
+
+    with av.open(str(rec.video(uid))) as media:
+        stream = media.streams.video[0]
+        fps = float(stream.average_rate or 15)
+        origin = stream.start_time or 0
+        media.seek(
+            origin + int(seconds / stream.time_base), stream=stream, backward=True
+        )
+        best = None
+        for frame in media.decode(stream):
+            if frame.pts is None:
+                continue
+            t = float((frame.pts - origin) * stream.time_base)
+            if best is None or abs(t - seconds) < abs(best[0] - seconds):
+                best = t, frame
+            if t >= seconds:
+                break
+        if best is None:
             raise ValueError("请求帧不存在")
-    finally:
-        cap.release()
+        at, frame = best
+        im = frame.to_ndarray(format="bgr24")
+    if run:
+        scale = min(1.0, 640 / max(im.shape[:2]))
+        if scale < 1:
+            im = cv2.resize(im, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     score, mask, (x, y, right, bottom) = luminous_core(im, work_area(row))
     h, w = im.shape[:2]
     n, _, _, _ = cv2.connectedComponentsWithStats(mask)
 
     def png(matrix):
-        return "data:image/png;base64," + base64.b64encode(cv2.imencode(".png", matrix)[1]).decode()
+        return (
+            "data:image/png;base64,"
+            + base64.b64encode(cv2.imencode(".png", matrix)[1]).decode()
+        )
 
     loc = None
     if row.get("points"):
@@ -119,7 +155,7 @@ def detection(rec, uid, seconds):
         if abs(t - at) <= 0.55 / max(1.0, fps):
             loc = [round(u * w - x, 2), round(v * h - y, 2)]
     return {
-        "frame": number,
+        "pts": frame.pts,
         "time": round(at, 5),
         "fps": fps,
         "rect": list(map(int, (x, y, right, bottom))),
