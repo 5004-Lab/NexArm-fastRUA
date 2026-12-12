@@ -23,6 +23,7 @@ from nexarm_fastrua.bridge_motion import PRECISION_TICKS
 from nexarm_fastrua.console import (GRIPPER_OPEN_PULSE,GRIPPER_CLOSE_PULSE,MotionRefused,
                                    SettledShortfall,TrajectoryIncomplete,motion_failure_matches)
 from nexarm_fastrua.grasp_geometry import container_opening, match_receptacle
+from nexarm_fastrua.tabletop_tools import screwdriver_group, same_handle
 
 
 REAL_TOOLS=[
@@ -252,7 +253,7 @@ def locate_for_pick(robot,cameras,config,block,*,automatic,destination='green co
             reason=str(exc)
             if opening:
                 view.remember_container(opening)
-    raise ScenePoseError(f'就近取景后仍未取得有效三维位置：{reason}。')
+    raise ScenePoseError(f'多视角复核未通过：{reason}。')
 
 
 class PickPlace(Hover):
@@ -1070,6 +1071,19 @@ class PickPlace(Hover):
         else:
             opened=self.set_jaws(state,self.OPEN_PULSE)
             emit(phase='gripper_prepared',note='悬停位置已执行张开夹爪指令。',actual_pulse=opened['feedback'][5][0])
+        if self.block in ('screwdriver','yellow screwdriver'):
+            # Once hovering, do not switch to another handle or fall back to a
+            # stale height when the first handle is lost.
+            _,objects,_=locate(self.robot,self.cameras,self.robot.config,block=self.block,
+                               destination=self.destination)
+            try:
+                selected=same_handle(objects,self.requested_grasp)
+            except ValueError as error:
+                raise ScenePoseError(str(error)) from error
+            self.grasp=np.asarray(selected['grasp_xyz'])
+            emit(phase='grasp_measured',note='悬停复测已确认同一手柄和桌面净空。',
+                 depth_samples=selected['grasp_samples'])
+            return
         try:
             _,objects,_=locate(self.robot,self.cameras,self.robot.config,block=self.block,
                                destination=self.destination,grasp_refinement=True)
@@ -1244,6 +1258,58 @@ class PickPlace(Hover):
         return super().dispatch(name,args,kwargs)
 
 
+def count_tools(robot,label,destination):
+    """Fresh external census only. Never use RGB coordinates for a pick."""
+    frame=Cameras(robot,robot.config).capture('external',refresh=True)
+    with Sam3Client(robot.config['sam3_url'],timeout_s=15) as sam:
+        bins=sam.segment(frame.rgb,text=destination,min_score=.6)
+        tools=segment_target(sam,frame.rgb,label)
+    if len(bins)!=1 or (footprint:=container_footprint(bins)) is None:
+        raise ScenePoseError('外部相机未能唯一确认绿色容器，无法清点螺丝刀')
+    outside=outside_container(tools,footprint)
+    return len(distinct_inventory([(label,tool) for tool in outside]))
+
+
+def confirmed_count(robot,label,destination):
+    previous=None
+    for _ in range(3):
+        current=count_tools(robot,label,destination)
+        if current==previous:
+            return current
+        previous=current
+    raise ScenePoseError('连续取景的螺丝刀数量不一致，已停止本组任务')
+
+
+def run_tool_group(args,config,group):
+    from nexarm_fastrua.model_runtime import ensure_models
+    ensure_models(config['model_url'],lambda phase,note:emit(phase=phase,note=note))
+    label=group['targets'][0]
+    destination=group['destination']
+    robot=Console(config)
+    try:
+        robot.check_joint_readiness(robot.state())
+        total=confirmed_count(robot,label,destination)
+        if not total or group['count'] not in (None,total):
+            raise ScenePoseError(f"容器外确认 {total} 把螺丝刀，请检查遮挡和任务数量")
+        emit(phase='batch_plan',note=f'容器外确认 {total} 把螺丝刀，逐把测量手柄并抓放。')
+        # Bound attempts to the initial census. Re-measure, never replay a
+        # previously stored grasp or count a release as a successful transfer.
+        for remaining in range(total,0,-1):
+            index=total-remaining+1
+            emit(phase='batch_item',note=f'第 {index}/{total} 把螺丝刀',index=index,total=total)
+            item=argparse.Namespace(**{**vars(args),
+                                      'task':f'抓起当前选定的一把 {label}，放入绿色容器'})
+            run_pick(item,config,label,auto_home=False,destination=destination)
+            current=confirmed_count(robot,label,destination)
+            if current!=remaining-1:
+                raise ScenePoseError(f'松爪后容器外仍识别到 {current} 把，预期 {remaining-1} 把，停止继续抓取并请核对现场')
+            emit(phase='perception',note=f'复核完毕，容器外还剩 {current} 把螺丝刀。')
+        emit(phase='model_finish',verdict={'status':'completed','visual_verified':False,
+             'summary':f'已执行 {total} 次松爪，外部相机未再检测到盒外螺丝刀，盒内状态待确认。'},released=True)
+    finally:
+        robot.close()
+
+
 def run_batch(args,config,batch,*,destination='green container',order=None,resets=None,grouped=False):
     from nexarm_fastrua.model_runtime import ensure_models
     ensure_models(config['model_url'],lambda phase,note:emit(phase=phase,note=note))
@@ -1309,6 +1375,11 @@ def main():
         if plan['kind']=='observe':
             return run_pick(args,config,None,auto_home=False)
         if plan['kind']=='transfer':
+            if any(g['order']=='one_by_one' for g in plan['steps']):
+                group=screwdriver_group(args.task)
+                if not group or plan['steps']!=[group]:
+                    raise MotionRefused('逐件执行需要明确的同类物体指令')
+                return run_tool_group(args,config,group)
             releases=0
             for i,group in enumerate(plan['steps']):
                 emit(phase='task_group',note=f"第 {i+1}/{len(plan['steps'])} 组 · 放入 {group['destination']}",**group)

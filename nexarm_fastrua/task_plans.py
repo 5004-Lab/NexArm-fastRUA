@@ -5,6 +5,8 @@ import json
 import re
 import unicodedata
 
+from .tabletop_tools import screwdriver_group
+
 PROMPT = """Parse a tabletop instruction. Output only JSON. Do not write code.
 Use {"kind":"observe","steps":[]} for questions and inspections. For transfers use
 {"kind":"transfer","steps":[{"targets":["blue cup","red cylinder"],"destination":"green container","order":"given","count":2}]}.
@@ -60,6 +62,12 @@ def checked_plan(value):
             raise ValueError('物体和容器需要简短的英文视觉描述')
         if not re.search(DEST,dest) or dest in names or len(set(names))!=len(names):
             raise ValueError('请区分每个物体，并指定开口容器')
+        if order=='one_by_one':
+            if (len(value['steps'])!=1 or names not in (['screwdriver'],['yellow screwdriver']) or
+                    dest!='green container' or (n is not None and (type(n) is not int or n<2))):
+                raise ValueError('逐件任务需要一种螺丝刀、绿色容器和有效数量')
+            steps.append(dict(item))
+            continue
         if order not in ('given','left_to_right','right_to_left') or (not names and order=='given'):
             raise ValueError('未指定物体时，请说明按哪个方向依次抓取积木')
         if n is not None and (type(n) is not int or n<1):
@@ -145,6 +153,9 @@ def normalized(text):
 
 def parse_task(task,model=None):
     text=normalized(task)
+    group=screwdriver_group(task)
+    if group:
+        return dict(kind='transfer',steps=[group],source='规则',reset_before=False,reset_after=False)
     if re.fullmatch(r'(?:请|让|把|将|机械臂|机器人|真机|nexarm|\s)*(?:'+RESET+r')',text):
         return {'kind':'park','steps':[],'source':'规则'}
     if re.search(ASK,text) or re.match(r'^(?:只看|只观察|不要动|只识别)',text):
@@ -175,6 +186,8 @@ def parse_task(task,model=None):
             if reply['kind']!='transfer':
                 raise ValueError('模型无法确定物体与容器，请补充颜色、形状或位置')
             items=reply['steps']
+            if any(x['order']=='one_by_one' for x in items):
+                raise ValueError('请明确说明要逐个搬运的物体和目标容器')
             # A fallback translation must preserve explicit order, counts and named items.
             if re.search(ORDER,part):
                 direction='right_to_left' if re.search(r'右[往到向至]左|right[ -]to[ -]left',part) else 'left_to_right'
