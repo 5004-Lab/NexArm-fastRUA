@@ -23,6 +23,8 @@ from nexarm_fastrua.console import (GRIPPER_OPEN_PULSE,GRIPPER_CLOSE_PULSE,Motio
                                    SettledShortfall,TrajectoryIncomplete,motion_failure_matches)
 from nexarm_fastrua.grasp_geometry import container_opening, match_receptacle
 from nexarm_fastrua.tabletop_tools import screwdriver_group, same_handle
+from nexarm_fastrua.target_order import (choose_target, refined_target, visual_labels, tabletop_groups,
+                                         requested_direction, limit_inventory, all_categories)
 
 
 REAL_TOOLS=[
@@ -164,7 +166,7 @@ def resolve_transfer(config,task):
             and all(isinstance(label,str) and 0<len(label.strip())<=120 for label in [*targets,destination])):
         targets=[label.strip().casefold() for label in targets]
         destination=destination.strip().casefold()
-        if len(set(targets))==len(targets) and destination not in targets:
+        if destination not in targets:
             emit(phase='task_plan',note='Fast-RUA 已解析物体顺序和目标容器。',targets=targets,destination=destination)
             return targets,destination
     return None
@@ -228,7 +230,7 @@ def tabletop_inventory(robot,targets=None,*,destination='green container',right_
             raise ScenePoseError('外部相机未确认目标容器，无法核对剩余物体')
         category=None
         candidates=[]
-        for label in targets or PICK_LABELS:
+        for label in dict.fromkeys(targets or PICK_LABELS):
             masks=segment_target(sam,camera.rgb,label)
             outside=outside_container(masks,footprint)
             target_name=PICK_LABELS.get(label,label)
@@ -241,11 +243,11 @@ def tabletop_inventory(robot,targets=None,*,destination='green container',right_
                          or any(matching_masks(item.mask,part.mask) for part in category)]
             candidates.extend((label,item) for item in outside)
     candidates=distinct_inventory(candidates)
-    labels=[label for label,_ in candidates]
-    for label in set(labels):
-        if labels.count(label)>1:
-            raise ScenePoseError(f'桌面有多个{PICK_LABELS.get(label,label)}，当前任务无法唯一指定')
-    return [label for label,_ in sorted(candidates,key=lambda item:item[1].box[0]+item[1].box[2],reverse=right_to_left)]
+    def position(pair):
+        label,item=pair
+        x1,y1,x2,y2=map(int,item.box)
+        return (-(x1+x2) if right_to_left else x1+x2, y1+y2, -float(item.score), label)
+    return [label for label,_ in sorted(candidates,key=position)]
 
 
 def is_unlabelled_group(targets):
@@ -291,7 +293,7 @@ def return_to_initial(robot,*,when):
     return state
 
 
-def locate_for_pick(robot,cameras,config,block,*,automatic,destination='green container'):
+def locate_for_pick(robot,cameras,config,block,*,automatic,destination='green container',right_to_left=False):
     # No intervening park. Always try the live wrist frame at the last release
     # pose first. The external camera alone cannot provide a grasp depth.
     opening=None
@@ -299,7 +301,8 @@ def locate_for_pick(robot,cameras,config,block,*,automatic,destination='green co
         nonlocal opening
         frame=cameras.capture('head',refresh=True)
         try:
-            return locate(robot,cameras,config,block=block,destination=destination,require_grasp=True,frame=frame)
+            return locate(robot,cameras,config,block=block,destination=destination,require_grasp=True,
+                          frame=frame,right_to_left=right_to_left)
         finally:
             opening=frame.metadata.get('scene_container')
 
@@ -1163,13 +1166,15 @@ class PickPlace(Hover):
             emit(phase='grasp_measured',note=f'悬停复测时腕部视野受限，采用初始 RGB-D 抓取点。{exc}',
                  goal=self.grasp.tolist())
             return
-        valid=[item['grasp'] for item in objects if item['grasp'] is not None]
-        if len(valid)!=1 or np.linalg.norm(np.asarray(valid[0]['grasp_xyz'])[:2]-self.requested_grasp[:2])>.035:
-            # Resolve a shifted or ambiguous detection against the entire scene.
+        selected=refined_target(objects,self.requested_grasp)
+        if selected is None:
+            # A different camera pose may reverse the pixel order. Never redo
+            # the initial left/right ranking while hovering over a target.
             _,objects,_=locate(self.robot,self.cameras,self.robot.config,block=self.block,
-                               destination=self.destination,require_grasp=True)
-            valid=[item['grasp'] for item in objects if item['grasp'] is not None]
-        selected=valid[0]
+                               destination=self.destination)
+            selected=refined_target(objects,self.requested_grasp)
+            if selected is None:
+                raise ScenePoseError('悬停复测未在原位置找到有效抓取截面')
         self.grasp=np.asarray(selected['grasp_xyz'])
         emit(phase='grasp_measured',note='按悬停复测的木块截面更新夹持点。',
              goal=self.grasp.tolist(),tilt_deg=selected['tilt_deg'],depth_samples=selected['grasp_samples'])
@@ -1358,24 +1363,28 @@ def run_tool_group(args,config,group):
     robot=Console(config)
     try:
         robot.check_joint_readiness(robot.state())
-        total=confirmed_count(robot,label,destination)
-        if not total or group['count'] not in (None,total):
-            raise ScenePoseError(f"容器外确认 {total} 把螺丝刀，请检查遮挡和任务数量")
-        emit(phase='batch_plan',note=f'容器外确认 {total} 把螺丝刀，逐把测量手柄并抓放。')
+        observed=confirmed_count(robot,label,destination)
+        total=group['count'] or observed
+        if not observed or observed<total:
+            raise ScenePoseError(f"容器外确认 {observed} 把螺丝刀，请检查遮挡和任务数量")
+        emit(phase='batch_plan',note=f'容器外确认 {observed} 把螺丝刀，逐把测量并抓放 {total} 把。')
         # Bound attempts to the initial census. Re-measure, never replay a
         # previously stored grasp or count a release as a successful transfer.
-        for remaining in range(total,0,-1):
-            index=total-remaining+1
+        for index in range(1,total+1):
+            remaining=observed-index+1
             emit(phase='batch_item',note=f'第 {index}/{total} 把螺丝刀',index=index,total=total)
             item=argparse.Namespace(**{**vars(args),
+                                      'pick_reverse':group.get('order')=='right_to_left',
                                       'task':f'抓起当前选定的一把 {label}，放入绿色容器'})
             run_pick(item,config,label,auto_home=False,destination=destination)
             current=confirmed_count(robot,label,destination)
             if current!=remaining-1:
                 raise ScenePoseError(f'松爪后容器外仍识别到 {current} 把，预期 {remaining-1} 把，停止继续抓取并请核对现场')
             emit(phase='perception',note=f'复核完毕，容器外还剩 {current} 把螺丝刀。')
+        if getattr(args,'inventory_group',False):
+            return total
         emit(phase='model_finish',verdict={'status':'completed','visual_verified':False,
-             'summary':f'已执行 {total} 次松爪，外部相机未再检测到盒外螺丝刀，盒内状态待确认。'},released=True)
+             'summary':f'已执行 {total} 次松爪，盒外检测到 {current} 把螺丝刀，盒内状态待确认。'},released=True)
     finally:
         robot.close()
 
@@ -1384,6 +1393,7 @@ def run_batch(args,config,batch,*,destination='green container',following=()):
     from nexarm_fastrua.model_runtime import ensure_models
     ensure_models(config['model_url'],lambda phase,note:emit(phase=phase,note=note))
     requested,count=batch
+    requested=visual_labels(requested)
     robot=Console(config)
     reset_before,reset_after=requested_resets(args.task)
     try:
@@ -1391,14 +1401,21 @@ def run_batch(args,config,batch,*,destination='green container',following=()):
         if args.continue_held and held is None:
             raise MotionRefused('续跑连续抓放需要指定首件，并提供实测夹持点')
         robot.check_joint_readiness(robot.state())
-        right_to_left=bool(re.search(r'右[往到向至]左|right.to.left',args.task or '',re.I))
-        targets=requested or tabletop_inventory(robot,destination=destination,right_to_left=right_to_left)
+        right_to_left=getattr(args,'pick_reverse',requested_direction(args.task))
+        categories=getattr(args,'inventory_labels',None) or all_categories(args.task,requested)
+        if categories:
+            targets=tabletop_inventory(robot,categories,destination=destination,right_to_left=right_to_left)
+            count=None
+        else:
+            targets=requested or tabletop_inventory(robot,destination=destination,right_to_left=right_to_left)
+        if not requested:
+            targets=limit_inventory(targets,[],count)
         if not targets or (count is not None and len(targets)!=count):
             count_note=f'任务要求 {count} 个，' if count is not None else ''
             raise ScenePoseError(f'{count_note}当前识别到 {len(targets)} 个符合条件的物体')
         # Only the first group is counted and spatially sorted. Later objects
         # are localized from new RGB-D images at their own turn.
-        targets=[*targets,*following]
+        targets=[*targets,*visual_labels(following)]
         order='' if requested else ('从右到左 · ' if right_to_left else '从左到右 · ')
         emit(phase='batch_plan',note=order+'依次抓放：'+'、'.join(ITEM_NAMES.get(target,target) for target in targets),
              targets=targets,destination=destination)
@@ -1412,7 +1429,8 @@ def run_batch(args,config,batch,*,destination='green container',following=()):
         name=ITEM_NAMES.get(target,target)
         emit(phase='batch_item',note=f'第 {index}/{len(targets)} 个 · {name}',block=target,index=index,total=len(targets))
         continuing=held is not None and index==1
-        item=argparse.Namespace(**{**vars(args),'automatic':True,'task':f'抓起桌面上的{name}，放入 {destination}',
+        item=argparse.Namespace(**{**vars(args),'automatic':True,'pick_reverse':right_to_left,
+                                   'task':f'抓起桌面上的{name}，放入 {destination}',
                                    'continue_held':continuing,'resume_grasp':args.resume_grasp if continuing else None,
                                    'continue_place':continuing and args.continue_place,
                                    'place_goal':args.place_goal if continuing else None})
@@ -1425,7 +1443,28 @@ def run_batch(args,config,batch,*,destination='green container',following=()):
         finally:
             robot.close()
         summary+= '机械臂已执行回位轨迹并停稳。'
+    if getattr(args,'inventory_group',False):
+        return len(targets)
     emit(phase='model_finish',verdict={'status':'completed','summary':summary,'visual_verified':False},released=True)
+
+
+def run_inventory_groups(args,config,groups):
+    """Census each requested group at its turn. Every pick gets a new wrist frame."""
+    emit(phase='task_plan',note='按指令分组，组内按位置逐件抓取。',plan=groups)
+    for i,group in enumerate(groups,1):
+        names=group['targets']
+        reverse=group['order']=='right_to_left'
+        item=argparse.Namespace(**{**vars(args),'pick_reverse':reverse,
+                                   'inventory_labels':names or None,'inventory_group':True})
+        title='、'.join(ITEM_NAMES.get(n,n) for n in names) or '积木'
+        direction='从右到左' if reverse else '从左到右'
+        emit(phase='batch_plan',note=f'第 {i}/{len(groups)} 组 · {title} · {direction}，每次抓取前重新测量。')
+        if names in (['screwdriver'],['yellow screwdriver']):
+            run_tool_group(item,config,group)
+        else:
+            run_batch(item,config,([],None),destination=group['destination'])
+    emit(phase='model_finish',verdict={'status':'completed','visual_verified':False,
+         'summary':f'已按顺序执行 {len(groups)} 组抓放，实际放置情况请以画面为准。'},released=True)
 
 
 def main():
@@ -1442,6 +1481,9 @@ def main():
             robot.close()
         return
     if args.automatic and not (args.continue_held or args.resume_grasp):
+        groups=tabletop_groups(args.task)
+        if groups:
+            return run_inventory_groups(args,config,groups)
         group=screwdriver_group(args.task)
         if group:
             return run_tool_group(args,config,group)
@@ -1454,7 +1496,8 @@ def main():
             group,following=grouped
             return run_batch(args,config,group,following=following)
     if (args.automatic and args.task and not continuing and transfer_instruction(args.task)
-            and not (batch is not None and not batch[0])):
+            and not (batch is not None and not batch[0] and
+                     re.search(r'积木|木块|物体|物品|\b(?:blocks|objects|items)\b',args.task,re.I))):
         transfer=resolve_transfer(config,args.task)
         if transfer is None:
             message='任务未解析为明确的桌面物体和开口容器，无法执行该动作。'
@@ -1468,11 +1511,13 @@ def main():
             destination='green container'
         if batch is not None and batch[1] is not None and len(named)==batch[1]:
             targets=named
+        if all_categories(args.task,targets):
+            return run_batch(args,config,(targets,None),destination=destination)
         if len(targets)>1:
             if is_unlabelled_group(targets):
                 return run_batch(args,config,([],len(targets)),destination=destination)
             return run_batch(args,config,(targets,len(targets)),destination=destination)
-        return run_pick(args,config,targets[0],destination=destination)
+        return run_pick(args,config,visual_labels(targets)[0],destination=destination)
     if batch is not None:
         return run_batch(args,config,batch)
     return run_pick(args,config,block)
@@ -1494,19 +1539,18 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container'):
             frame=cameras.capture('head',refresh=True);objects=[]
         else:
             emit(phase='perception',note=f'SAM3 · {block} · D405')
+            reverse=getattr(args,'pick_reverse',requested_direction(args.task))
             frame,objects,_=locate_for_pick(robot,cameras,config,block,automatic=args.automatic,
-                                           destination=destination)
+                                           destination=destination,right_to_left=reverse)
         s=robot.state();current=np.array(s['tcp'])/1000
         # Onsite confirmation fixes the aligned XY. The tall block leaves ample
         # table clearance while the fingers engage its upper part.
         grasp=np.array(args.resume_grasp) if args.resume_grasp else current.copy()
         if objects:
-            candidates=[o for o in objects if o['grasp'] is not None]
-            if not candidates:
+            selected=choose_target(objects,reverse)
+            if selected is None:
                 raise ScenePoseError('识别到目标，但未测得高于桌面净空的有效抓取截面。')
-            if len(candidates)>1:
-                raise ScenePoseError('目标描述匹配了多个可抓物体，需要能唯一定位的描述。')
-            selected=max(candidates,key=lambda o:o['top_z'])
+            objects=[selected]
             measured=np.asarray(selected['grasp']['grasp_xyz'])
             grasp[2]=measured[2]
             if args.automatic:

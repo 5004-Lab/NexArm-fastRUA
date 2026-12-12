@@ -4,6 +4,8 @@ import re
 import cv2
 import numpy as np
 
+from .target_order import refined_target
+
 
 def screwdriver_group(task):
     """Only an explicit plural/count instruction can expand one label to several picks."""
@@ -104,8 +106,7 @@ def measure_handle(mask, depth, intrinsics, transform, table_z, clearance, exclu
 
 def same_handle(objects, reference):
     """A refinement must still point to the same current-item handle in the base frame."""
-    nearby = [obj for obj in objects
-              if np.linalg.norm(np.array(obj['center'][:2]) - reference[:2]) <= .035]
-    if len(nearby) != 1 or nearby[0]['grasp'] is None:
-        raise ValueError('悬停复测无法唯一匹配原手柄，已停止下探')
-    return nearby[0]['grasp']
+    selected = refined_target(objects, reference)
+    if selected is None:
+        raise ValueError('悬停复测未在原位置找到有效手柄，已停止下探')
+    return selected
