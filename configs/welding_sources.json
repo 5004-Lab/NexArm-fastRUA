@@ -1,0 +1,1223 @@
+[
+  {
+    "id": "d1",
+    "title": "Welder and brazer Qualification Tests",
+    "author": "Monique Freemon via DVIDS",
+    "license": "Public domain",
+    "url": "https://d34w7g4gy10iej.cloudfront.net/video/2602/DOD_111517401/DOD_111517401.mp4",
+    "source": "https://www.dvidshub.net/video/995479/welder-and-brazer-qualification-tests",
+    "size": 201249048,
+    "file": "d1.mp4",
+    "sha256": "a05b4992e098b78390cca6ef3da810e83bbdc2bd839b716398e28e856be63e7d",
+    "duration": 174.3,
+    "group": "d1",
+    "split": "val",
+    "operator": null,
+    "static": false,
+    "process": "管件 · GTAW 资格考核",
+    "shots": [
+      [
+        115,
+        117,
+        [
+          40,
+          1,
+          58,
+          31
+        ],
+        "white"
+      ],
+      [
+        119,
+        122,
+        [
+          65,
+          56,
+          86,
+          98
+        ],
+        "white"
+      ],
+      [
+        130,
+        134,
+        [
+          34,
+          41,
+          56,
+          78
+        ],
+        "white"
+      ],
+      [
+        136,
+        140,
+        [
+          30,
+          35,
+          55,
+          70
+        ],
+        "white"
+      ],
+      [
+        141,
+        145,
+        [
+          30,
+          36,
+          56,
+          77
+        ],
+        "white"
+      ],
+      [
+        116.8,
+        121.5,
+        [
+          69,
+          58,
+          82,
+          99
+        ],
+        "white"
+      ],
+      [
+        129,
+        134,
+        [
+          38,
+          46,
+          51,
+          75
+        ],
+        "white"
+      ],
+      [
+        136,
+        144,
+        [
+          32,
+          45,
+          50,
+          71
+        ],
+        "white"
+      ],
+      [
+        112,
+        116,
+        [
+          33,
+          0,
+          57,
+          50
+        ],
+        "white"
+      ]
+    ],
+    "excluded": {
+      "3": "反光落在防护服上",
+      "7": "焊弧被遮挡，跟踪的是手套反光"
+    }
+  },
+  {
+    "id": "d4",
+    "title": "Weld Weld Weld",
+    "author": "Claudia LaMantia via DVIDS",
+    "license": "Public domain",
+    "url": "https://d34w7g4gy10iej.cloudfront.net/video/2604/DOD_111611066/DOD_111611066.mp4",
+    "source": "https://www.dvidshub.net/video/1001703/weld-weld-weld",
+    "size": 184427426,
+    "file": "d4.mp4",
+    "sha256": "c636558cca0b086fa65834ba39cb97eb80bcace3de43e244f4c214f9459df6e6",
+    "duration": 151.1,
+    "group": "d4",
+    "split": "train",
+    "operator": null,
+    "static": false,
+    "process": "工位 · 手工弧焊",
+    "shots": [
+      [
+        111,
+        116,
+        [
+          38,
+          46,
+          67,
+          88
+        ],
+        "white"
+      ],
+      [
+        117,
+        121,
+        [
+          34,
+          43,
+          66,
+          87
+        ],
+        "white"
+      ],
+      [
+        122,
+        125,
+        [
+          42,
+          53,
+          65,
+          83
+        ],
+        "white"
+      ],
+      [
+        138,
+        142,
+        [
+          41,
+          36,
+          69,
+          80
+        ],
+        "white"
+      ]
+    ]
+  },
+  {
+    "id": "h1",
+    "title": "MAG fillet weld • four synchronized views",
+    "author": "MeisterMotion",
+    "license": "CC BY-NC 4.0",
+    "license_url": "https://creativecommons.org/licenses/by-nc/4.0/",
+    "source": "https://huggingface.co/datasets/MeisterMotion/welding-mag-fillet-sample",
+    "url": "https://huggingface.co/datasets/MeisterMotion/welding-mag-fillet-sample/resolve/main/MeisterMotion_Welding_Sample_4views_2026-11-20.mp4",
+    "file": "h1.mp4",
+    "sha256": "cd99af82ab76e7a426f8e61529e89519496524b2740573b93b69c606fce99fbd",
+    "size": 91430357,
+    "duration": 88.0,
+    "group": "h1",
+    "split": "val",
+    "operator": null,
+    "static": true,
+    "process": "钢板 · MAG 角焊 · 仅非商业研究",
+    "shots": [
+      [
+        31.4,
+        41.1,
+        [
+          53,
+          51,
+          99,
+          98
+        ],
+        "white"
+      ],
+      [
+        44,
+        48.4,
+        [
+          53,
+          51,
+          99,
+          98
+        ],
+        "white"
+      ],
+      [
+        51.5,
+        65.3,
+        [
+          53,
+          51,
+          99,
+          98
+        ],
+        "white"
+      ]
+    ]
+  },
+  {
+    "title": "MIG welding.webm",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/a/af/MIG_welding.webm",
+    "source": "https://commons.wikimedia.org/wiki/File:MIG_welding.webm",
+    "license": "CC BY 3.0",
+    "author": "Chris MacDonald",
+    "license_url": "https://creativecommons.org/licenses/by/3.0",
+    "size": 4402809,
+    "id": "w14",
+    "file": "w14.webm",
+    "sha256": "3cfeb324e3aa4e4e212732d9729af2936c344adea1547f1f29586233ad507e93",
+    "duration": 37.0,
+    "group": "w14",
+    "split": "train",
+    "operator": null,
+    "static": true,
+    "process": "MIG · 滤光窗",
+    "shots": [
+      [
+        4.4,
+        30.1,
+        [
+          0,
+          0,
+          100,
+          100
+        ],
+        "green"
+      ]
+    ]
+  },
+  {
+    "title": "The sound of welding.webm",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/e/eb/The_sound_of_welding.webm",
+    "source": "https://commons.wikimedia.org/wiki/File:The_sound_of_welding.webm",
+    "license": "CC BY 3.0",
+    "author": "Technical Museum of Slovenia; Sound recordist: Boštjan Troha, Photographer: Veronika Štampfl, Video recordist: Barbara Grilc",
+    "license_url": "https://creativecommons.org/licenses/by/3.0",
+    "size": 3936928,
+    "id": "w18",
+    "file": "w18.webm",
+    "sha256": "70ae9ea09cd77532da877cc7ba47bc216cec9f97406f834184359f59cac316c9",
+    "duration": 38.2,
+    "group": "w18",
+    "split": "train",
+    "operator": null,
+    "static": false,
+    "process": "工坊 · 手工弧焊",
+    "shots": [
+      [
+        1.5,
+        4.4,
+        [
+          25,
+          42,
+          58,
+          87
+        ],
+        "white"
+      ],
+      [
+        7.4,
+        15.5,
+        [
+          20,
+          45,
+          51,
+          81
+        ],
+        "white"
+      ],
+      [
+        15.6,
+        19,
+        [
+          19,
+          46,
+          48,
+          80
+        ],
+        "white"
+      ],
+      [
+        20,
+        23,
+        [
+          28,
+          46,
+          58,
+          84
+        ],
+        "white"
+      ],
+      [
+        27,
+        32,
+        [
+          30,
+          42,
+          61,
+          79
+        ],
+        "white"
+      ],
+      [
+        32,
+        37,
+        [
+          28,
+          40,
+          62,
+          82
+        ],
+        "white"
+      ]
+    ]
+  },
+  {
+    "id": "d0",
+    "title": "PHNSYIMF's Welding Force",
+    "author": "Camelia Streff via DVIDS",
+    "license": "Public domain",
+    "url": "https://d34w7g4gy10iej.cloudfront.net/video/2604/DOD_111626058/DOD_111626058.mp4",
+    "source": "https://www.dvidshub.net/video/1002488/phnsyimfs-welding-force",
+    "size": 174799080,
+    "file": "d0.mp4",
+    "sha256": "fb7e6d51f583ef54d7665d1052b8c6b9b35404cfe8d6518c408b432c98678c1b",
+    "duration": 185.2,
+    "group": "d0",
+    "split": "train",
+    "operator": null,
+    "static": false,
+    "process": "车间 · 多工位",
+    "shots": [
+      [
+        4,
+        8,
+        [
+          5,
+          5,
+          95,
+          96
+        ],
+        "white"
+      ],
+      [
+        142,
+        145,
+        [
+          5,
+          5,
+          95,
+          96
+        ],
+        "white"
+      ]
+    ]
+  },
+  {
+    "id": "d11",
+    "title": "Seabees Welding: Slow Motion 120 FPS",
+    "author": "Petty Officer 2nd Class August Clawson via DVIDS",
+    "license": "Public domain",
+    "url": "https://d34w7g4gy10iej.cloudfront.net/video/2510/DOD_111355741/DOD_111355741.mp4",
+    "source": "https://www.dvidshub.net/video/985231/seabees-welding-slow-motion-120-fps",
+    "size": 149695632,
+    "file": "d11.mp4",
+    "sha256": "ad0db7a2ea6dde1b5893b20fa0ea220753e1130a8fbfaf978de7d08e3323a872",
+    "duration": 126.9,
+    "group": "d11",
+    "split": "train",
+    "operator": null,
+    "static": false,
+    "process": "钢梁 · 高帧率",
+    "shots": [
+      [
+        36.8,
+        39.7,
+        [
+          43,
+          20,
+          65,
+          55
+        ],
+        "white"
+      ],
+      [
+        40.5,
+        43,
+        [
+          49,
+          14,
+          69,
+          53
+        ],
+        "white"
+      ],
+      [
+        66,
+        69,
+        [
+          25,
+          28,
+          40,
+          64
+        ],
+        "white"
+      ],
+      [
+        105,
+        108,
+        [
+          18,
+          10,
+          49,
+          56
+        ],
+        "white"
+      ]
+    ],
+    "excluded": {
+      "3": "反光落在钢梁"
+    }
+  },
+  {
+    "id": "d12",
+    "title": "Steel Airmen welding",
+    "author": "Master Sgt. Diana Ferree via DVIDS",
+    "license": "Public domain",
+    "url": "https://d34w7g4gy10iej.cloudfront.net/video/2402/DOD_110109726/DOD_110109726.mp4",
+    "source": "https://www.dvidshub.net/video/912052/steel-airmen-welding",
+    "size": 26287273,
+    "file": "d12.mp4",
+    "sha256": "bfd01720a6a8ca345e012874ea15c1ad005e88e1448fd3335b1bd5f4eb2595c5",
+    "duration": 24.5,
+    "group": "d6",
+    "split": "train",
+    "operator": null,
+    "static": false,
+    "process": "钢材 · 快剪",
+    "shots": [
+      [
+        0,
+        2.1,
+        [
+          23,
+          44,
+          68,
+          83
+        ],
+        "white"
+      ],
+      [
+        12.6,
+        15.3,
+        [
+          25,
+          46,
+          68,
+          87
+        ],
+        "white"
+      ],
+      [
+        15.5,
+        18.5,
+        [
+          23,
+          45,
+          69,
+          88
+        ],
+        "white"
+      ]
+    ]
+  },
+  {
+    "id": "d15",
+    "title": "Zodiac Repairs offered in NAVSCIATTS' Technical Welding Course",
+    "author": "Angela Fry via DVIDS",
+    "license": "Public domain",
+    "url": "https://d34w7g4gy10iej.cloudfront.net/video/2409/DOD_110542328/DOD_110542328.mp4",
+    "source": "https://www.dvidshub.net/video/935621/zodiac-repairs-offered-navsciatts-technical-welding-course",
+    "size": 19608845,
+    "file": "d15.mp4",
+    "sha256": "6c608a786d9d63793ac70bd52e9d67d2383e1faf66c17a49103e6092ddb6690f",
+    "duration": 15.6,
+    "group": "d8",
+    "split": "train",
+    "operator": null,
+    "static": false,
+    "process": "未入选 · 无清晰连续弧光",
+    "shots": []
+  },
+  {
+    "id": "d2",
+    "title": "86th Maintenance Squadron Metals Technology Shop Welding B-Roll",
+    "author": "Airman Paden Lancaster via DVIDS",
+    "license": "Public domain",
+    "url": "https://d34w7g4gy10iej.cloudfront.net/video/2602/DOD_111532562/DOD_111532562.mp4",
+    "source": "https://www.dvidshub.net/video/996606/86th-maintenance-squadron-metals-technology-shop-welding-b-roll",
+    "size": 219582203,
+    "file": "d2.mp4",
+    "sha256": "73bc3bbf957ba4971e91c1629d8b526d41fb67e1109042a45ad127c495c592d6",
+    "duration": 180.1,
+    "group": "d2",
+    "split": "train",
+    "operator": null,
+    "static": false,
+    "process": "钢构 · 手工弧焊",
+    "shots": [
+      [
+        40,
+        45,
+        [
+          38,
+          45,
+          66,
+          85
+        ],
+        "white"
+      ],
+      [
+        74,
+        79,
+        [
+          38,
+          27,
+          71,
+          73
+        ],
+        "white"
+      ],
+      [
+        93,
+        97,
+        [
+          34,
+          36,
+          52,
+          69
+        ],
+        "white"
+      ],
+      [
+        130,
+        134,
+        [
+          40,
+          26,
+          72,
+          70
+        ],
+        "white"
+      ],
+      [
+        148,
+        152,
+        [
+          37,
+          51,
+          65,
+          82
+        ],
+        "white"
+      ],
+      [
+        154,
+        158,
+        [
+          31,
+          29,
+          57,
+          71
+        ],
+        "white"
+      ],
+      [
+        166,
+        170,
+        [
+          46,
+          52,
+          72,
+          90
+        ],
+        "white"
+      ],
+      [
+        172,
+        176,
+        [
+          31,
+          32,
+          68,
+          82
+        ],
+        "white"
+      ]
+    ]
+  },
+  {
+    "id": "d6",
+    "title": "Welding B-roll",
+    "author": "Master Sgt. Diana Ferree via DVIDS",
+    "license": "Public domain",
+    "url": "https://d34w7g4gy10iej.cloudfront.net/video/2403/DOD_110162620/DOD_110162620.mp4",
+    "source": "https://www.dvidshub.net/video/914856/welding-b-roll",
+    "size": 86492989,
+    "file": "d6.mp4",
+    "sha256": "43bb89c9bbc2b8b854f63295c0da0e3fdab076af53d9213274181a631e665131",
+    "duration": 82.6,
+    "group": "d6",
+    "split": "train",
+    "operator": null,
+    "static": false,
+    "process": "板件 · 近景",
+    "shots": [
+      [
+        17.5,
+        21,
+        [
+          34,
+          48,
+          60,
+          80
+        ],
+        "white"
+      ],
+      [
+        29,
+        33,
+        [
+          30,
+          43,
+          57,
+          84
+        ],
+        "white"
+      ],
+      [
+        35,
+        42,
+        [
+          30,
+          34,
+          53,
+          62
+        ],
+        "white"
+      ],
+      [
+        62,
+        70,
+        [
+          38,
+          29,
+          60,
+          58
+        ],
+        "white"
+      ],
+      [
+        70,
+        81,
+        [
+          36,
+          28,
+          61,
+          60
+        ],
+        "white"
+      ]
+    ]
+  },
+  {
+    "id": "d7",
+    "title": "Hurlburt Field Metals Technology",
+    "author": "Staff Sgt. Nicole King via DVIDS",
+    "license": "Public domain",
+    "url": "https://d34w7g4gy10iej.cloudfront.net/video/1905/DOD_106781813/DOD_106781813-1024x576-1769k.mp4",
+    "source": "https://www.dvidshub.net/video/682226/hurlburt-field-metals-technology",
+    "size": 37951717,
+    "file": "d7.mp4",
+    "sha256": "9e1d2534903397e56d4002a10483f0000d47a719cbbce284c969720fd769b255",
+    "duration": 163.7,
+    "group": "d7",
+    "split": "val",
+    "operator": null,
+    "static": false,
+    "process": "工位 · 近景",
+    "shots": [
+      [
+        135,
+        138,
+        [
+          44,
+          40,
+          75,
+          88
+        ],
+        "white"
+      ],
+      [
+        139,
+        143,
+        [
+          40,
+          40,
+          78,
+          90
+        ],
+        "white"
+      ],
+      [
+        145,
+        148,
+        [
+          26,
+          16,
+          56,
+          60
+        ],
+        "white"
+      ]
+    ]
+  },
+  {
+    "id": "d8",
+    "title": "NAVSCIATTS students learn new welding techniques",
+    "author": "Michael Williams via DVIDS",
+    "license": "Public domain",
+    "url": "https://d34w7g4gy10iej.cloudfront.net/video/2108/DOD_108531765/DOD_108531765-1024x576-1769k.mp4",
+    "source": "https://www.dvidshub.net/video/811348/navsciatts-students-learn-new-welding-techniques",
+    "size": 12813524,
+    "file": "d8.mp4",
+    "sha256": "4663e2eb579f1efa51f5a219bc8218ffd6e0aab79ed5ba6e743d705c160c136c",
+    "duration": 54.2,
+    "group": "d8",
+    "split": "train",
+    "operator": null,
+    "static": false,
+    "process": "未入选 · 无清晰连续弧光",
+    "shots": []
+  },
+  {
+    "id": "d9",
+    "title": "88th ABW CE Metal Shop",
+    "author": "Matthew C Clouse via DVIDS",
+    "license": "Public domain",
+    "url": "https://d34w7g4gy10iej.cloudfront.net/video/1606/DOD_103367705/DOD_103367705-1024x576-1769k.mp4",
+    "source": "https://www.dvidshub.net/video/467357/88th-abw-ce-metal-shop",
+    "size": 64977557,
+    "file": "d9.mp4",
+    "sha256": "1b82ce4d1c71c29f42991be9700044392afbab48bae1dbaea8cf99fc5764c5fb",
+    "duration": 274.7,
+    "group": "d9",
+    "split": "val",
+    "operator": null,
+    "static": false,
+    "process": "板件 · 手工弧焊",
+    "shots": [
+      [
+        191,
+        197,
+        [
+          25,
+          52,
+          54,
+          85
+        ],
+        "white"
+      ],
+      [
+        199,
+        205,
+        [
+          26,
+          45,
+          59,
+          79
+        ],
+        "white"
+      ],
+      [
+        209,
+        214,
+        [
+          30,
+          51,
+          60,
+          79
+        ],
+        "white"
+      ],
+      [
+        217,
+        224,
+        [
+          26,
+          51,
+          57,
+          81
+        ],
+        "white"
+      ],
+      [
+        225,
+        229,
+        [
+          30,
+          18,
+          63,
+          64
+        ],
+        "white"
+      ],
+      [
+        245,
+        249,
+        [
+          32,
+          45,
+          64,
+          76
+        ],
+        "white"
+      ],
+      [
+        253,
+        259,
+        [
+          28,
+          43,
+          63,
+          84
+        ],
+        "white"
+      ]
+    ]
+  },
+  {
+    "id": "e1",
+    "file": "e1.mp4",
+    "size": 108700643,
+    "sha256": "ed8142afc28d888f5c6b6a830cbbc144742e78cecefe52e3fa20e01c10ecc2f1",
+    "group": "metal",
+    "split": "train",
+    "duration": 180,
+    "shots": [],
+    "title": "Metal Industry Operations 01",
+    "license": "CC BY 4.0",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "author": "VerboseTechLabs",
+    "source": "https://huggingface.co/datasets/VerboseTechLabs/metal-industry-operations-egocentric-sample",
+    "url": "https://huggingface.co/datasets/VerboseTechLabs/metal-industry-operations-egocentric-sample/resolve/main/metal-industry-operations-egocentric-sample.zip",
+    "member": "videos/metal_industry_operation01.mp4",
+    "operator": null,
+    "process": "未入选 · 金工工位，缺少清晰焊接动作"
+  },
+  {
+    "id": "e2",
+    "file": "e2.mp4",
+    "size": 108618483,
+    "sha256": "072b9c40a2a6ebc085c514124d343adca6412a4b28bfa2429836b64d1ec624a9",
+    "group": "metal",
+    "split": "train",
+    "duration": 180,
+    "shots": [],
+    "title": "Metal Industry Operations 02",
+    "license": "CC BY 4.0",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "author": "VerboseTechLabs",
+    "source": "https://huggingface.co/datasets/VerboseTechLabs/metal-industry-operations-egocentric-sample",
+    "url": "https://huggingface.co/datasets/VerboseTechLabs/metal-industry-operations-egocentric-sample/resolve/main/metal-industry-operations-egocentric-sample.zip",
+    "member": "videos/metal_industry_operation02.mp4",
+    "operator": null,
+    "process": "未入选 · 金工工位，缺少清晰焊接动作"
+  },
+  {
+    "id": "e3",
+    "file": "e3.mp4",
+    "size": 108499470,
+    "sha256": "1b797d61d47c6d90e2379ba8384c016850f97c2461bb9ca9d56067de880b629b",
+    "group": "metal",
+    "split": "train",
+    "duration": 180,
+    "shots": [],
+    "title": "Metal Industry Operations 03",
+    "license": "CC BY 4.0",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "author": "VerboseTechLabs",
+    "source": "https://huggingface.co/datasets/VerboseTechLabs/metal-industry-operations-egocentric-sample",
+    "url": "https://huggingface.co/datasets/VerboseTechLabs/metal-industry-operations-egocentric-sample/resolve/main/metal-industry-operations-egocentric-sample.zip",
+    "member": "videos/metal_industry_operation03.mp4",
+    "operator": null,
+    "process": "未入选 · 金工工位，缺少清晰焊接动作"
+  },
+  {
+    "id": "e4",
+    "file": "e4.mp4",
+    "size": 108616745,
+    "sha256": "ae98b0108262b6afdfc20cc8762f188b719347eecf78b19347390ebd534b4c4d",
+    "group": "metal",
+    "split": "train",
+    "duration": 180,
+    "shots": [],
+    "title": "Metal Industry Operations 04",
+    "license": "CC BY 4.0",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "author": "VerboseTechLabs",
+    "source": "https://huggingface.co/datasets/VerboseTechLabs/metal-industry-operations-egocentric-sample",
+    "url": "https://huggingface.co/datasets/VerboseTechLabs/metal-industry-operations-egocentric-sample/resolve/main/metal-industry-operations-egocentric-sample.zip",
+    "member": "videos/metal_industry_operation04.mp4",
+    "operator": null,
+    "process": "未入选 · 金工工位，缺少清晰焊接动作"
+  },
+  {
+    "id": "e5",
+    "file": "e5.mp4",
+    "size": 108657488,
+    "sha256": "73d4531db168ab145a2fb300d226473fa9fa1e373e8280b4e10133d489c69a47",
+    "group": "metal",
+    "split": "train",
+    "duration": 180,
+    "shots": [],
+    "title": "Metal Industry Operations 05",
+    "license": "CC BY 4.0",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "author": "VerboseTechLabs",
+    "source": "https://huggingface.co/datasets/VerboseTechLabs/metal-industry-operations-egocentric-sample",
+    "url": "https://huggingface.co/datasets/VerboseTechLabs/metal-industry-operations-egocentric-sample/resolve/main/metal-industry-operations-egocentric-sample.zip",
+    "member": "videos/metal_industry_operation05.mp4",
+    "operator": null,
+    "process": "未入选 · 金工工位，缺少清晰焊接动作"
+  },
+  {
+    "id": "e6",
+    "file": "e6.mp4",
+    "size": 108921296,
+    "sha256": "703afa7f5298efca7fdf81055bcf420b55a574d6e89cd8559d9f82f2b964de50",
+    "group": "metal",
+    "split": "train",
+    "duration": 180,
+    "shots": [],
+    "title": "Metal Industry Operations 06",
+    "license": "CC BY 4.0",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "author": "VerboseTechLabs",
+    "source": "https://huggingface.co/datasets/VerboseTechLabs/metal-industry-operations-egocentric-sample",
+    "url": "https://huggingface.co/datasets/VerboseTechLabs/metal-industry-operations-egocentric-sample/resolve/main/metal-industry-operations-egocentric-sample.zip",
+    "member": "videos/metal_industry_operation06.mp4",
+    "operator": null,
+    "process": "未入选 · 金工工位，缺少清晰焊接动作"
+  },
+  {
+    "id": "e7",
+    "file": "e7.mp4",
+    "size": 108876000,
+    "sha256": "60dd3fb86cd5b99912e1a7da089c1085666b5dffeffdda211617c037dda74a56",
+    "group": "metal",
+    "split": "train",
+    "duration": 180,
+    "shots": [],
+    "title": "Metal Industry Operations 07",
+    "license": "CC BY 4.0",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "author": "VerboseTechLabs",
+    "source": "https://huggingface.co/datasets/VerboseTechLabs/metal-industry-operations-egocentric-sample",
+    "url": "https://huggingface.co/datasets/VerboseTechLabs/metal-industry-operations-egocentric-sample/resolve/main/metal-industry-operations-egocentric-sample.zip",
+    "member": "videos/metal_industry_operation07.mp4",
+    "operator": null,
+    "process": "未入选 · 金工工位，缺少清晰焊接动作"
+  },
+  {
+    "title": "A worker welding outdoor for a school next to a busy bus stop, Tai Po, Hong Kong.webm",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/d/dc/A_worker_welding_outdoor_for_a_school_next_to_a_busy_bus_stop%2C_Tai_Po%2C_Hong_Kong.webm",
+    "source": "https://commons.wikimedia.org/wiki/File:A_worker_welding_outdoor_for_a_school_next_to_a_busy_bus_stop,_Tai_Po,_Hong_Kong.webm",
+    "license": "CC BY-SA 4.0",
+    "author": "Dustfreeworld",
+    "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+    "size": 66622987,
+    "id": "w0",
+    "file": "w0.webm",
+    "sha256": "33923a32e6e19341e86e448e8a0b8c5835c639a2a7a9f9ff87a5e9b66609bc22",
+    "duration": 14.8,
+    "group": "w0",
+    "split": "train",
+    "operator": null,
+    "static": false,
+    "process": "未入选 · 无清晰连续弧光",
+    "shots": []
+  },
+  {
+    "title": "Dukes Meadows Footbridge - Welding the Ramp Span to the Main Span.webm",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/1/1c/Dukes_Meadows_Footbridge_-_Welding_the_Ramp_Span_to_the_Main_Span.webm",
+    "source": "https://commons.wikimedia.org/wiki/File:Dukes_Meadows_Footbridge_-_Welding_the_Ramp_Span_to_the_Main_Span.webm",
+    "license": "CC BY-SA 4.0",
+    "author": "Ian Alexander",
+    "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+    "size": 3903754,
+    "id": "w10",
+    "file": "w10.webm",
+    "sha256": "9789c37bce310e78af1ee94720ef8f4f730067a30511ccecba85b822930efc2a",
+    "duration": 10.2,
+    "group": "w10",
+    "split": "train",
+    "operator": null,
+    "static": false,
+    "process": "未入选 · 无清晰连续弧光",
+    "shots": []
+  },
+  {
+    "title": "Man welding a metal structure in a newly constructed house in Bengaluru, India.webm",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/4/43/Man_welding_a_metal_structure_in_a_newly_constructed_house_in_Bengaluru%2C_India.webm",
+    "source": "https://commons.wikimedia.org/wiki/File:Man_welding_a_metal_structure_in_a_newly_constructed_house_in_Bengaluru,_India.webm",
+    "license": "CC BY-SA 4.0",
+    "author": "Subhashish Panigrahi",
+    "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+    "size": 7461489,
+    "id": "w15",
+    "file": "w15.webm",
+    "sha256": "30ac3e5e7803403fad46c86d8c5c2345f58095d549cb67f33aaf444a305f111d",
+    "duration": 30.2,
+    "group": "w15",
+    "split": "train",
+    "operator": null,
+    "static": false,
+    "process": "未入选 · 无清晰连续弧光",
+    "shots": []
+  },
+  {
+    "title": "Welding.webm",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/d/d0/Welding.webm",
+    "source": "https://commons.wikimedia.org/wiki/File:Welding.webm",
+    "license": "CC BY-SA 4.0",
+    "author": "Amuzujoe",
+    "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+    "size": 16832907,
+    "id": "w19",
+    "file": "w19.webm",
+    "sha256": "1bc30d70342b4076b2463e13ee818657db8eec3d5213b3efd6e275d78fe301fb",
+    "duration": 10.1,
+    "group": "w19",
+    "split": "train",
+    "operator": null,
+    "static": false,
+    "process": "工坊近景",
+    "shots": [
+      [
+        0,
+        1.5,
+        [
+          20,
+          32,
+          64,
+          78
+        ],
+        "white"
+      ],
+      [
+        3,
+        6,
+        [
+          20,
+          32,
+          60,
+          78
+        ],
+        "white"
+      ]
+    ],
+    "excluded": {
+      "1": "手部遮挡，跟踪偏向工件"
+    }
+  },
+  {
+    "title": "Welding 09.webm",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/6/67/Welding_09.webm",
+    "source": "https://commons.wikimedia.org/wiki/File:Welding_09.webm",
+    "license": "CC BY-SA 4.0",
+    "author": "Amuzujoe",
+    "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+    "size": 8236800,
+    "id": "w20",
+    "file": "w20.webm",
+    "sha256": "897b24396689f571df510568a85c5399f398f0bf0af48b43f3b2af5693cf1f68",
+    "duration": 5.0,
+    "group": "w19",
+    "split": "train",
+    "operator": null,
+    "static": false,
+    "process": "工坊全景",
+    "shots": [
+      [
+        1,
+        3.7,
+        [
+          36,
+          42,
+          64,
+          88
+        ],
+        "white"
+      ]
+    ]
+  },
+  {
+    "title": "Welding Helmet Effects on Breathing Zone Exposures.webm",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/0/04/Welding_Helmet_Effects_on_Breathing_Zone_Exposures.webm",
+    "source": "https://commons.wikimedia.org/wiki/File:Welding_Helmet_Effects_on_Breathing_Zone_Exposures.webm",
+    "license": "Public domain",
+    "author": "National Institute for Occupational Safety and Health, U.S. Centers for Disease Control and Prevention",
+    "license_url": "",
+    "size": 40630718,
+    "id": "w21",
+    "file": "w21.webm",
+    "sha256": "05adf5adecf78d38c3d65a192fcfc6564734e49387e3d0fe46c200c118ae037b",
+    "duration": 163.4,
+    "group": "w21",
+    "split": "train",
+    "operator": null,
+    "static": false,
+    "process": "未入选 · 无清晰连续弧光",
+    "shots": []
+  },
+  {
+    "title": "Welding a water supply pipe.webm",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/e/ef/Welding_a_water_supply_pipe.webm",
+    "source": "https://commons.wikimedia.org/wiki/File:Welding_a_water_supply_pipe.webm",
+    "license": "CC0",
+    "author": "Роман Рябенко",
+    "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+    "size": 13825061,
+    "id": "w22",
+    "file": "w22.webm",
+    "sha256": "0610fea27dcdb3998547286f44e7bb2a1ef3618fb94afb1e4be688ac46a9bac0",
+    "duration": 12.6,
+    "group": "w22",
+    "split": "train",
+    "operator": null,
+    "static": false,
+    "process": "未入选 · 无清晰连续弧光",
+    "shots": []
+  },
+  {
+    "title": "Welding as an everyday occupation.ogg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/7/70/Welding_as_an_everyday_occupation.ogg",
+    "source": "https://commons.wikimedia.org/wiki/File:Welding_as_an_everyday_occupation.ogg",
+    "license": "CC BY-SA 4.0",
+    "author": "Bigkotech",
+    "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+    "size": 660932,
+    "id": "w23",
+    "file": "w23.webm",
+    "sha256": "b94e6ea34a6ed9c268acffc482dd2f46a1688a0e4e12af463be34889cc545aea",
+    "duration": 8.3,
+    "group": "w23",
+    "split": "train",
+    "operator": null,
+    "static": false,
+    "process": "未入选 · 无清晰连续弧光",
+    "shots": []
+  },
+  {
+    "title": "Welding the Big Ring - Westinghouse Works.webm",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/a/ab/Welding_the_Big_Ring_-_Westinghouse_Works.webm",
+    "source": "https://commons.wikimedia.org/wiki/File:Welding_the_Big_Ring_-_Westinghouse_Works.webm",
+    "license": "Public domain",
+    "author": "Billy Bitzer",
+    "license_url": "",
+    "size": 36520965,
+    "id": "w24",
+    "file": "w24.webm",
+    "sha256": "c71c1f18b73e5f4bc17d44e1e5f77665da4879825a7101934533690657abefd7",
+    "duration": 391.7,
+    "group": "w24",
+    "split": "train",
+    "operator": null,
+    "static": false,
+    "process": "未入选 · 无清晰连续弧光",
+    "shots": []
+  }
+]

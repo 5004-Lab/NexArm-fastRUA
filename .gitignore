@@ -12,3 +12,7 @@ configs/*.local.json
 configs/*.local.npz
 *.env
 !.env.example
+research/WELD-001/
+frontend/weld-studio/node_modules/
+nexarm_fastrua/web/studio/
+.playwright-cli/

@@ -185,6 +185,10 @@ class Skills:
         return record
 
     def simulate(self,key,joint,mix,mixed):
+        return self.transfer(self.get(key),joint,mix,mixed)
+
+    @staticmethod
+    def transfer(record,joint,mix,mixed):
         import numpy as np
         from .weld_mixed import Fixture,JOINTS,measure,RECIPE as MIX
         from .weld_service import DEFAULT
@@ -192,10 +196,15 @@ class Skills:
         from .weld_geometry import unit
         if joint not in JOINTS:
             raise ValueError('无效接头')
-        record=self.get(key)
         f=Fixture(dict(DEFAULT,joint=joint))
         x=np.linspace(0,1,f.n+1)
-        progress,side=curve(x,np.asarray(record['weights'])).T
+        if 'knots' in record:
+            samples=np.asarray(record['knots'],dtype=float)
+            if samples.shape!=(21,2) or not np.isfinite(samples).all():
+                raise ValueError('需要 21 个归一化轨迹点')
+            progress,side=[np.interp(x,np.linspace(0,1,len(v)),v) for v in samples.T]
+        else:
+            progress,side=curve(x,np.asarray(record['weights'])).T
         if np.max(np.abs(side))>.4 or np.min(progress)<-.08 or np.max(progress)>1.08:
             raise ValueError('示范超出当前模拟工件范围')
         p=np.clip(progress,0.,1.)

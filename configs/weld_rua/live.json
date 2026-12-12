@@ -1,0 +1,8 @@
+{
+  "archive": "WLD-SCREEN-v001",
+  "data": "WLD-SIM-v001",
+  "model": "WLD-RUA-v003",
+  "policy": "WLD-PPO-prior-81-v004",
+  "baseline": "WLD-CNN-v001",
+  "collection": "collection"
+}

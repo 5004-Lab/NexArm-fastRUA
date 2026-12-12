@@ -115,7 +115,8 @@ export function stage(host) {
     size();
   }
   controls.addEventListener('change',render);
-  new ResizeObserver(size).observe(host);
+  const observer=new ResizeObserver(size);
+  observer.observe(host);
   function load(data) {
     if(group) discard(group);
     model=data;
@@ -166,16 +167,16 @@ export function stage(host) {
     trace=t;
     path=null;
     if(t) {
-      path=polyline(t.tcp,t.color??0xf3751b,0);
+      path=polyline(t.tcp,t.color??0xf3751b,t.radius||0);
       group.add(path);
     }
   }
   function frame(i) {
-    const j=trace?i+1:i;
+    const j=trace&&trace.tcp.length!==model.root.length?i+1:i;
     tool.position.set(...(trace?trace.tcp[i]:model.tip[j]));
     tool.quaternion.setFromUnitVectors(up,V(...(trace?trace.axis[i]:model.axis[j])).normalize());
     ball.position.copy(tool.position);
-    if (path) path.geometry.setDrawRange(0,i+1);
+    if (path) path.geometry.setDrawRange(0,trace.radius?Math.floor(path.geometry.index.count*i/(trace.tcp.length-1)/6)*6:i+1);
     for(const line of comparisons) line.geometry.setDrawRange(0,Math.min(i+1,line.geometry.attributes.position.count));
     const pos=pointer.geometry.attributes.position;
     pos.setXYZ(0,...model.root[j]);
@@ -184,5 +185,9 @@ export function stage(host) {
     pointer.frustumCulled=false;
     render();
   }
-  return {load,setTrace,frame,view};
+  function destroy(){
+    observer.disconnect();controls.removeEventListener('change',render);controls.dispose();
+    discard(scene);renderer.dispose();renderer.domElement.remove();
+  }
+  return {load,setTrace,frame,view,destroy};
 }
