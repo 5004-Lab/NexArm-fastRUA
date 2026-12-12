@@ -440,7 +440,7 @@ class Console:
         final_error = int(np.max(np.abs(goal[:5] - actual[:5])))
         return dict(state, park_residual_ticks=final_error, park_tolerance_ticks=tolerance)
 
-    def move_jaw(self, state, goal, *, closing=False, accept_settled=False):
+    def move_jaw(self, state, goal, *, closing=False, accept_settled=False, fine_close=False):
         target = np.asarray(state["feedback"], int)[:, 0].copy()
         initial = int(target[5])
         if initial == goal:
@@ -452,8 +452,9 @@ class Console:
         # Only a single-axis command carries a speed on this controller.
         # J1–J5 remain at the controller's live pose. The bridge bounds J6
         # speed and checks the path again at every interpolation step.
-        self.post("jog", {"device": 6, "angle": angles[5], "speed": GRIPPER_SPEED})
-        timeout = joint_motion_timeout(abs(goal-initial), GRIPPER_SPEED)
+        speed = 140 if closing and fine_close else GRIPPER_SPEED
+        self.post("jog", {"device": 6, "angle": angles[5], "speed": speed})
+        timeout = joint_motion_timeout(abs(goal-initial), speed)
         try:
             stopped=self.wait_motion(timeout=timeout,target=target,contact=contact,
                                      settle_to_pose=accept_settled,jaw_only=True)
