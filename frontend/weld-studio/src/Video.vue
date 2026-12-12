@@ -1,24 +1,13 @@
 <script setup>
-import { computed, ref, reactive, watch, onBeforeUnmount } from 'vue'
-import {
-  studio,
-  useRecord,
-  request,
-  submit,
-  recent,
-  quality,
-  fmt,
-  url,
-  primitives,
-  load,
-  videoStageTitle as stageTitle,
-} from './research.js'
+import { computed, ref, watch, onBeforeUnmount } from 'vue'
+import { studio, useRecord, request, submit, recent, quality, fmt, url } from './research.js'
+import SceneReading from './SceneReading.vue'
 import Plate from './Plate.vue'
 import { series } from './paper.js'
 import Pane from './Pane.vue'
 
 import SpatialPlot from './SpatialPlot.vue'
-defineProps({ tracking: Boolean })
+const props = defineProps({ tracking: Boolean })
 const activeTime = ref(0)
 
 const ov = computed(() => studio.overview)
@@ -32,35 +21,29 @@ const catalog = computed(() => {
       return result ? { ...c, quality: result.segments.length ? 'tracked' : 'untracked' } : c
     })
 })
+const complete = computed(() => new Set(studio.jobs.scenes?.video?.done || []))
+const filterLabels = Object.fromEntries(Object.entries(quality).filter(([key]) => key !== 'pending'))
 const screen = ref(''),
   source = ref(''),
   query = ref(''),
   video = ref(),
-  index = ref(0),
   time = ref(0),
   overlay = ref(true),
   editing = ref(false)
 const roi = ref(),
   msg = ref(''),
-  error = ref(''),
-  saving = ref(false),
-  note = reactive({
-    phase: 'during',
-    start: 0,
-    end: 0,
-    text: '',
-    reason: '',
-    condition: '',
-    reviewer: '',
-    primitive: 'advance',
-    reviewed: false,
-  })
+  error = ref('')
 let anchor, callback, current
 const clips = computed(() => {
   const words = query.value.trim().toLowerCase().split(/\s+/)
   return catalog.value.filter(
     (r) =>
-      (!screen.value || r.quality === screen.value) &&
+      (!screen.value ||
+        (screen.value === 'scenes'
+          ? complete.value.has(r.id)
+          : screen.value === 'waiting'
+            ? !complete.value.has(r.id)
+            : r.quality === screen.value)) &&
       (!source.value || (teaching.value ? r.folder === source.value : r.source_id === source.value)) &&
       (!teaching.value || words.every((w) => (r.folder + ' ' + r.title).toLowerCase().includes(w))),
   )
@@ -84,20 +67,11 @@ const {
   reload,
 } = useRecord('clip', () => (selected.value ? { id: selected.value } : null))
 const evidence = computed(() => studio.report?.clips.find((c) => c.id === studio.clip))
-const reading = computed(() =>
-  evidence.value?.windows.find((w) => w.start <= time.value && time.value < w.end),
-)
-const readings = ref()
-watch(
-  reading,
-  () => {
-    const box = readings.value,
-      row = box?.querySelector('.active')
-    if (!box || !row) return
-    const offset = row.getBoundingClientRect().top - box.getBoundingClientRect().top
-    if (offset < 0 || offset + row.offsetHeight > box.clientHeight) box.scrollTop += offset
-  },
-  { flush: 'post' },
+const currentScene = ref(null)
+const sceneWindows = computed(() =>
+  currentScene.value?.id === studio.clip && currentScene.value.windows.length
+    ? currentScene.value.windows
+    : evidence.value?.windows,
 )
 const spanIndex = ref(0)
 const run = computed(() => evidence.value?.intervals[spanIndex.value] || evidence.value?.intervals[0])
@@ -145,7 +119,9 @@ function replay(w) {
   video.value?.play()?.catch(() => {})
 }
 const { data: segmentation, error: detError } = useRecord('detection', () =>
-  v.value ? { id: v.value.id, time: activeTime.value, run: studio.report?.id || '' } : null,
+  v.value && props.tracking
+    ? { id: v.value.id, time: activeTime.value, run: studio.report?.id || '' }
+    : null,
 )
 let timer
 watch(time, (n) => {
@@ -258,19 +234,6 @@ function next(d) {
   const rows = clips.value
   studio.clip = rows[(where.value + d + rows.length) % rows.length].id
 }
-function restore(phase, n = v.value?.notes.latest[phase]) {
-  Object.assign(note, {
-    phase,
-    start: 0,
-    end: Math.max(0, Number(fmt(v.value.end - v.value.start, 2))),
-    text: '',
-    condition: '',
-    reason: '',
-    primitive: 'advance',
-    reviewed: false,
-  })
-  if (n) for (const k of Object.keys(note)) note[k] = n[k]
-}
 watch(raw, (data) => {
   stopTime = null
   const r = v.value
@@ -282,7 +245,6 @@ watch(raw, (data) => {
   if (!r) return
   error.value = ''
   roi.value = r.roi
-  restore(note.phase)
 })
 watch(
   () => studio.clip,
@@ -381,20 +343,6 @@ async function extract(auto = false) {
     error.value = e.message
   }
 }
-async function annotate() {
-  error.value = msg.value = ''
-  saving.value = true
-  try {
-    const n = await request('note', {}, { id: studio.clip, ...note })
-    msg.value = '讲解已存档，正在更新经验图谱。'
-    await submit({ job: 'discover' })
-    reload()
-  } catch (e) {
-    error.value = e.message
-  } finally {
-    saving.value = false
-  }
-}
 </script>
 <template>
   <div id="input-video">
@@ -414,7 +362,13 @@ async function annotate() {
       </select>
       <select aria-label="筛选跟踪状态" v-model="screen">
         <option value="">全部状态</option>
-        <option v-for="(t, k) in quality" :key="k" :value="k">
+        <option value="scenes">
+          画面已解析 · {{ catalog.filter((r) => complete.has(r.id)).length }}
+        </option>
+        <option value="waiting">
+          画面待解析 · {{ catalog.filter((r) => !complete.has(r.id)).length }}
+        </option>
+        <option v-for="(t, k) in filterLabels" :key="k" :value="k">
           {{ t }} · {{ catalog.filter((r) => r.quality === k).length }}
         </option>
       </select>
@@ -463,7 +417,7 @@ async function annotate() {
           </button>
           <button v-if="v.span" class="textbtn" @click="jump(v.span[0])">有效段</button>
           <button :disabled="!!studio.busy" class="textbtn" @click="extract(!editing)">
-            {{ editing ? '按框选区提取' : '自动分析' }}
+            {{ editing ? '按框选区提取' : '提取轨迹' }}
           </button>
         </template>
         <div class="film">
@@ -543,63 +497,40 @@ async function annotate() {
         <template #caption v-if="editing">拖选工作区后重新提取</template>
       </Pane>
 
-      <section class="directory" v-if="!tracking && teaching" aria-label="教学视频列表">
-        <div class="split">
-          <h3>视频目录</h3>
-          <div class="actions">
-            <button class="textbtn" @click="page--" :disabled="!page">上一页</button>
-            <span>{{ page + 1 }} / {{ pages }}</span>
-            <button class="textbtn" @click="page++" :disabled="page + 1 >= pages">下一页</button>
+      <SceneReading
+        @results="currentScene = $event"
+        v-if="!tracking"
+        :clip="v"
+        :evidence="evidence"
+        :time="time"
+        :teaching="teaching"
+        @replay="replay"
+      >
+        <section class="directory" v-if="teaching" aria-label="教学视频列表">
+          <div class="split">
+            <h3>视频目录</h3>
+            <div class="actions">
+              <button class="textbtn" @click="page--" :disabled="!page">上一页</button>
+              <span>{{ page + 1 }} / {{ pages }}</span>
+              <button class="textbtn" @click="page++" :disabled="page + 1 >= pages">下一页</button>
+            </div>
           </div>
-        </div>
-        <button
-          v-for="r in visible"
-          :key="r.id"
-          class="entry"
-          :aria-current="r.id === v.id ? 'true' : null"
-          :title="r.folder + ' / ' + r.title"
-          @click="studio.clip = r.id"
-        >
-          <span>{{ r.title }}</span
-          ><time>{{ duration(r.end) }}</time>
-        </button>
-      </section>
-      <section v-if="!tracking && (!teaching || evidence)" id="timeline" :class="{ full: teaching }">
-        <div class="split">
-          <h3>时序解读</h3>
-          <span class="source" v-if="evidence?.model">{{ evidence.model }}</span>
-        </div>
-        <div class="readings" ref="readings" v-if="evidence?.windows?.length">
           <button
-            v-for="w in evidence.windows"
-            :key="w.id"
-            :class="{ active: w.start <= time && time < w.end }"
-            @click="replay(w)"
+            v-for="r in visible"
+            :key="r.id"
+            class="entry"
+            :aria-current="r.id === v.id ? 'true' : null"
+            :title="r.folder + ' / ' + r.title"
+            @click="studio.clip = r.id"
           >
-            <span class="reading-time"
-              >{{ fmt(w.start, 2) }} – {{ fmt(w.end, 2) }} s
-              <span>{{ w.activity || '待复核' }} · {{ w.samples.length }} 帧</span></span
-            >
-            <span
-              >{{ w.text || w.error }}
-              <small class="measure" v-for="m in w.measurements" :key="m.run"
-                >{{ fmt(m.start) }}–{{ fmt(m.end) }} s　Δu {{ fmt(m.du_px, 1) }} px　Δv
-                {{ fmt(m.dv_px, 1) }} px　{{ m.count }} 点</small
-              >
-            </span>
+            <span>{{ r.title }}</span
+            ><time>{{ duration(r.end) }}</time>
           </button>
-        </div>
-        <p v-else-if="evidence?.interpret_error" class="notice">{{ evidence.interpret_error }}</p>
-        <button v-else class="textbtn" :disabled="!!studio.busy" @click="extract(true)">
-          分析此视频
-        </button>
-        <p v-if="evidence?.interpret_from" class="notice">
-          沿用原视频上一次解读 · {{ evidence.interpret_from }}
-        </p>
-      </section>
+        </section>
+      </SceneReading>
     </div>
     <section v-if="!tracking" class="evidence-notes">
-      <details v-if="evidence?.windows?.length">
+      <details v-if="sceneWindows?.length">
         <summary>时段观测明细</summary>
         <div class="tablebox">
           <table>
@@ -613,7 +544,7 @@ async function annotate() {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="w in evidence.windows" :key="w.id">
+              <tr v-for="w in sceneWindows" :key="w.id">
                 <td>
                   <button class="textbtn" @click="replay(w)">{{ fmt(w.start) }}–{{ fmt(w.end) }}</button>
                 </td>
@@ -642,7 +573,6 @@ async function annotate() {
               @click="
                 () => {
                   showAt(n.start, true)
-                  restore(n.phase, n)
                 }
               "
             >
@@ -652,55 +582,6 @@ async function annotate() {
           </p>
         </div>
       </div>
-      <details>
-        <summary>标注专家讲解</summary>
-        <form @submit.prevent="annotate">
-          <div class="formgrid">
-            <label
-              >阶段<select :value="note.phase" @change="restore($event.target.value)">
-                <option v-for="(label, k) in stageTitle" :value="k">{{ label }}</option>
-              </select></label
-            >
-            <label
-              >动作基元<select v-model="note.primitive">
-                <option v-for="(name, k) in primitives" :value="k">{{ name }}</option>
-              </select></label
-            >
-            <div class="controls">
-              <label
-                >起点 / s<input
-                  required
-                  type="number"
-                  min="0"
-                  step=".01"
-                  v-model.number="note.start" /></label
-              ><button type="button" class="textbtn" @click="note.start = +fmt(time)">取当前帧</button>
-            </div>
-            <div class="controls">
-              <label
-                >终点 / s<input
-                  required
-                  type="number"
-                  min=".01"
-                  step=".01"
-                  v-model.number="note.end" /></label
-              ><button type="button" class="textbtn" @click="note.end = +fmt(time)">取当前帧</button>
-            </div>
-            <label>操作情境<input required maxlength="200" v-model="note.condition" /></label
-            ><label>记录人标识<input required v-model="note.reviewer" maxlength="50" /></label>
-            <label
-              >讲解原文<textarea rows="3" v-model="note.text" required maxlength="700"></textarea>
-            </label>
-            <label
-              >判断依据<textarea rows="3" v-model="note.reason" required maxlength="500"></textarea>
-            </label>
-          </div>
-          <div class="controls">
-            <label><input type="checkbox" v-model="note.reviewed" />已经专家复核</label>
-            <button class="primary" :disabled="saving">保存标注</button>
-          </div>
-        </form>
-      </details>
     </section>
     <section v-if="tracking" class="chapter" id="detect">
       <h3>工作点检测</h3>
@@ -843,52 +724,6 @@ async function annotate() {
 .observables :deep(.actions) {
   gap: 6px 10px;
 }
-#timeline .split {
-  min-height: 44px;
-  margin-bottom: 6px;
-}
-#timeline h3 {
-  margin: 0;
-}
-.readings {
-  max-height: clamp(310px, 25vw, 485px);
-  overflow: auto;
-  scrollbar-width: thin;
-}
-.readings button {
-  display: grid;
-  gap: 5px;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  height: auto;
-  text-align: left;
-  border: none;
-  border-radius: 0;
-  width: 100%;
-  line-height: 1.65;
-  padding: 12px 15px;
-  background: #f6f8fa;
-  margin-bottom: 7px;
-}
-.reading-time {
-  display: flex;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  color: var(--blue);
-  font-weight: 600;
-}
-.reading-time span {
-  font-weight: 400;
-}
-.readings button.active,
-.readings button:hover {
-  background: #e8f3fb;
-}
-.readings .measure {
-  display: block;
-  color: #385469;
-  font-variant-numeric: tabular-nums;
-}
 .evidence-notes {
   margin-top: 20px;
 }
@@ -896,9 +731,6 @@ async function annotate() {
   .observables {
     grid-template-columns: 1fr;
     gap: 16px;
-  }
-  .readings {
-    max-height: 360px;
   }
 }
 .explanation {
@@ -997,10 +829,6 @@ async function annotate() {
 .directory .entry[aria-current] {
   background: #e5f1fa;
   color: #005fa3;
-}
-#timeline.full {
-  grid-column: 1 / -1;
-  margin-top: 12px;
 }
 .film {
   background: #0d1924;

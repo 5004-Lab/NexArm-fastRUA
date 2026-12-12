@@ -26,7 +26,7 @@ const modules = [
     title: '基于时序模式发现的操作经验表征方法',
     goal: '识别跨情境重复出现的焊工操作模式',
     problem: '动作边界模糊，遮挡和反光干扰观测',
-    input: '焊接视频、时间戳、专家讲解',
+    input: '焊接画面、原声讲解、时间戳',
     output: '动作基元、时序特征、操作经验图谱',
     steps: [
       ['experience', '操作事件时序定位'],
@@ -147,12 +147,16 @@ const teaching = computed(() => studio.overview?.clips.filter((c) => c.dataset =
 const isTeaching = computed(() => teaching.value.some((r) => r.id === studio.clip))
 const teachingStats = computed(() => {
   const rows = teaching.value
-  const seen = new Set(report.value?.clips.map((r) => r.id))
+  const video = new Set(studio.jobs.scenes?.video?.done || [])
+  const audio = new Set(studio.jobs.scenes?.audio?.done || [])
+  const captions = new Set(studio.jobs.scenes?.subtitles?.done || [])
   return [
     ['教学原片', rows.length],
     ['主题分类', new Set(rows.map((r) => r.folder.split('/')[0])).size],
     ['总时长 / h', fmt(rows.reduce((s, r) => s + r.end, 0) / 3600, 2)],
-    ['已分析', rows.filter((r) => seen.has(r.id)).length],
+    ['画面已解析', rows.filter((r) => video.has(r.id)).length],
+    ['音轨已处理', rows.filter((r) => audio.has(r.id)).length],
+    ['字幕已扫描', rows.filter((r) => captions.has(r.id)).length],
   ]
 })
 const lastClip = { teaching: '', experience: '' }
@@ -223,6 +227,9 @@ async function upload(e) {
 async function boot() {
   try {
     await load()
+    const id = new URLSearchParams(location.search).get('clip')
+    const item = studio.overview.clips.find((r) => r.id === id)
+    if (item && (item.dataset === 'teaching') === (hash.value === 'teaching')) studio.clip = id
     await poll()
     timer = setInterval(poll, 1100)
     await nextTick()

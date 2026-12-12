@@ -25,6 +25,22 @@ python -m nexarm_fastrua.weld_rua.studio.teaching research/WELD-001/01_sources/�
 
 目录可以是指向数据盘的链接。新增文件后重新执行命令并刷新网页。可传入 `--manifest` 指定 JSONL 清单，每行包含相对路径 `path`、字节数 `size` 和 `sha256`。服务按内容摘要定位原片，分析时读取原文件。索引及非 H.264 原片的播放副本写入 `--root` 下的 `live/teaching/`。文本和播放列表保留在源目录，不列为视频。
 
+## 自动视频理解
+
+“操作事件时序定位”按视频时间戳显示画面、字幕和原声。点击任一时段即可回放，导出 JSON 保留原片摘要、采样时间、模型版本和各路证据。打开视频会优先安排该条，未打开的视频由常驻进程自动处理。原片可经 `?clip=<视频ID>#teaching` 直接定位。
+
+模型目录默认为 `research/WELD-001/00_protocol/models`。视觉进程读取该目录下的 `Qwen3-VL-4B-Instruct` 权重，以实际帧时间戳采样，按镜头变化切段，每段最长约 8 秒。语音进程用 `silero_vad.onnx` 定位人声，用 `sensevoice/model.int8.onnx` 和 `sensevoice/tokens.txt` 识别讲解。字幕进程独立识别下方字幕区，每秒采样两次。汇总时优先显示置信度达标的字幕，其余时段显示同期转写。原始识别记录分别保留，字幕和语音不能单独证明画面存在人工操作。
+
+安装语音和字幕进程依赖 `sherpa-onnx==2.0.4` 和 `rapidocr_onnxruntime==1.4.4`。三个进程在同一项目目录启动，可用 `--root` 和 `--models` 指定数据根目录及模型目录。
+
+```sh
+python -m nexarm_fastrua.weld_rua.studio.scene_worker video
+python -m nexarm_fastrua.weld_rua.studio.scene_worker audio
+python -m nexarm_fastrua.weld_rua.studio.scene_worker subtitles
+```
+
+后台结果按视频摘要写入 `live/scenes/<版本>/`。轨迹提取时复用已完成的时序解读。模型结果不写入专家审核记录，不自动纳入训练。视觉进程在显存不足时等待，训练时让出显存。
+
 ## 使用
 
 打开 [研究台](http://127.0.0.1:13006/fastrua/rl/#experience)，选择“批量导入并分析”。支持 MP4、MOV、AVI、MKV 和 WebM。每个文件单独显示导入结果。目录中的文件可以使用命令行递归导入。

@@ -22,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from ... import ROOT
 from ..files import DEFAULT, encode, key, load_rows, read
 from ..viewer import PAGES
-from . import teaching
+from . import scenes, teaching
 from .jobs import Jobs
 from .records import Records, checksum, log_rows
 from .simulation import GEOMETRY, prepare, run, simulation_path
@@ -139,7 +139,15 @@ class Studio:
             )
         if page == "jobs":
             count = len(teaching.catalog(rec.work)["clips"])
-            return h.reply({**self.jobs.state(), "teaching_count": count})
+            return h.reply(
+                {
+                    **self.jobs.state(),
+                    "teaching_count": count,
+                    "scenes": scenes.state(rec.work),
+                }
+            )
+        if page == "scene":
+            return h.reply(scenes.report(rec, uid))
         if page == "teaching":
             return h.reply(rec.clip_list(teaching.catalog(rec.work)["clips"].values()))
         if page == "discovery":
@@ -536,6 +544,11 @@ def create_app(
         @app.post(prefix + "note")
         def annotate(body: Note):
             return studio.rec.note(body.model_dump())
+
+        @app.post(prefix + "focus")
+        def focus(body: Operation):
+            scenes.prioritize(studio.rec, body.id)
+            return {"id": body.id}
 
         @app.post(prefix + "execute")
         def simulate(body: Execute):

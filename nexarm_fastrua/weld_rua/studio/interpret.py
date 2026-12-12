@@ -92,11 +92,15 @@ class Interpreter:
             **options,
         ).eval()
 
-    def describe(self, start, end, samples, *, retry=False):
+    def describe(
+        self, start, end, samples, *, retry=False, prompt_text=None, parser=None
+    ):
         import torch
 
-        instruction = PROMPT
-        if retry:
+        instruction = prompt_text or PROMPT
+        if retry and prompt_text:
+            instruction += "只返回完整 JSON，缩短描述。"
+        elif retry:
             instruction += '只写最明显的一项变化，text 限30字。严格按 {"human":"不确定","activity":"不确定","text":"简短描述"} 的格式返回，不加前后缀。'
         msg = [
             {
@@ -138,11 +142,21 @@ class Interpreter:
             out[0, data["input_ids"].shape[1] :], skip_special_tokens=True
         ).strip()
         try:
-            return parse(result)
+            return (parser or parse)(result)
         except ValueError:
             if retry:
                 raise
-            return {**self.describe(start, end, samples, retry=True), "retry": True}
+            return {
+                **self.describe(
+                    start,
+                    end,
+                    samples,
+                    retry=True,
+                    prompt_text=prompt_text,
+                    parser=parser,
+                ),
+                "retry": True,
+            }
 
 
 def parse(result):

@@ -217,6 +217,12 @@ def align(clip, result, warning):
     clip["model_version"] = result.get("version")
     clip["precision"] = result.get("precision", "bf16" if clip["model"] else None)
     clip["windows"] = result.get("windows", [])
+    if result.get("transcribed"):
+        clip["speech_model"] = result["speech_model"]
+        clip["transcript"] = result["transcript"]
+    if result.get("ocr_complete"):
+        clip["ocr_model"] = result["ocr_model"]
+        clip["captions"] = result["captions"]
     clip["interpret_error"] = result.get("error") or (
         None if clip["windows"] else warning
     )
@@ -386,6 +392,23 @@ def signature(inputs):
 
 
 def _model(worker, directory, files):
+    from . import scenes
+
+    rec = worker.rec
+    ready, pending = {}, []
+    for f in files:
+        data = scenes.lookup(rec.work, "video", f["sha256"])
+        if data and data["complete"]:
+            ready[f["id"]] = scenes.report(rec, f["id"])
+        else:
+            pending.append(f)
+    if not pending:
+        return ready, None
+    more, warning = _legacy_model(worker, directory, pending)
+    return {**ready, **more}, warning
+
+
+def _legacy_model(worker, directory, files):
     import os
     import subprocess
     import sys
