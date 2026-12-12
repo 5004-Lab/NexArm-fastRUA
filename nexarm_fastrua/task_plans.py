@@ -7,12 +7,15 @@ import unicodedata
 
 from .tabletop_tools import screwdriver_group
 from .target_order import tabletop_groups
+from .visual_transfer import LABEL as VISUAL_LABEL, literal_transfer
 
 PROMPT = """Parse a tabletop instruction. Output only JSON. Do not write code.
 Use {"kind":"observe","steps":[]} for questions and inspections. For transfers use
 {"kind":"transfer","steps":[{"targets":["blue cup","red cylinder"],"destination":"green container","order":"given","count":2}]}.
 One step per destination or ordered group. Use concise English SAM3 descriptions. Preserve all attributes,
-object order and pairings. Destinations must be open containers. For an unnamed group of toy blocks only,
+object order and pairings. Accept any visual category in either role, including parts, holes, surfaces,
+or relative positions. For example right object to left object is a valid transfer.
+For an unnamed group of toy blocks only,
 use targets=[], order=left_to_right or right_to_left, count=the requested integer or null for all.
 Never infer a missing destination or item, or omit any part. For ambiguity, negations or unsupported
 actions return {"kind":"clarify","steps":[]}. Never request motion or reset directly."""
@@ -38,7 +41,6 @@ NUMBER={'一':1,'二':2,'两':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,
 ASK=r'观察|看看|看一下|查看|检查|盘点|统计|数一数|识别|多少|几个|哪些|是否|有没有|告诉我|描述|确认一下|请问|能否|可以吗|吗$|能不能|可不可以|[?？]|^(?:what|where|how many|is |are |check|count|inspect|describe|look|find)\b'
 BLOCK=r'拆卸|拧紧|拧开|切割|旋转|推开|打开|拉开|堆叠|叠放|倒入|倾倒|递给|启动|通电|插入|按下|stack\b|pour\b|open the|turn on|hand me'
 LABEL=r"[a-z0-9][a-z0-9 .'-]{0,95}"
-DEST=r'\b(?:box|bin|container|basket|bowl|tray|cup|tin|jar|receptacle|plate|bucket|tub|carton|organizer|drawer)$'
 
 
 def step(targets,destination,order='given',count=None):
@@ -58,11 +60,11 @@ def checked_plan(value):
         if not isinstance(item,dict) or set(item)!={'targets','destination','order','count'}:
             raise ValueError('每步需要 targets、destination、order 和 count')
         names,dest,order,n=item['targets'],item['destination'],item['order'],item['count']
-        if not isinstance(names,list) or any(not isinstance(x,str) or not re.fullmatch(LABEL,x)
+        if not isinstance(names,list) or any(not isinstance(x,str) or not VISUAL_LABEL.fullmatch(x)
                                              for x in [*names,dest]):
-            raise ValueError('物体和容器需要简短的英文视觉描述')
-        if not re.search(DEST,dest) or dest in names:
-            raise ValueError('请区分每个物体，并指定开口容器')
+            raise ValueError('请用简短的名称、外观或方位描述目标')
+        if dest in names:
+            raise ValueError('抓取对象和放置目标需要能相互区分')
         if order=='one_by_one':
             if (len(value['steps'])!=1 or names not in (['screwdriver'],['yellow screwdriver']) or
                     dest!='green container' or (n is not None and (type(n) is not int or n<2))):
@@ -157,6 +159,9 @@ def normalized(text):
 
 def parse_task(task,model=None):
     text=normalized(task)
+    direct=literal_transfer(task)
+    if direct:
+        return dict(kind='transfer',steps=[step(*direct)],source='规则',reset_before=False,reset_after=False)
     groups=tabletop_groups(task)
     if groups:
         return dict(kind='transfer',steps=groups,source='规则',reset_before=False,reset_after=False)
@@ -169,7 +174,7 @@ def parse_task(task,model=None):
         return {'kind':'observe','steps':[],'source':'规则'}
     text=re.sub(r'(?:不要|不用|无需|不必|不|跳过)(?:再)?(?:'+RESET+r')[,; ]*','',text)
     if re.search(NEG,text) or re.search(BLOCK,text):
-        raise ValueError('存在排除条件或当前未支持的动作，请明确列出要搬运的物体与开口容器')
+        raise ValueError('存在排除条件或当前未支持的动作，请明确列出要搬运的物体与放置位置')
     start=re.match(r'^(?:请)?(?:先|开始前)?(?:'+RESET+r')(?:后|,|;|再|然后|\s)+',text)
     if start:
         text=text[start.end():]
@@ -177,7 +182,7 @@ def parse_task(task,model=None):
     if end:
         text=text[:end.start()]
     if not re.search(ACTION+r'|\b(?:put|place|drop|move)\b|放|投|收纳',text):
-        raise ValueError('请说明要观察的内容，或指定物体和放入的开口容器')
+        raise ValueError('请说明要观察的内容，或指定抓取对象和放置位置')
     if re.search(r'它们?|那个|这个|同上|那里|\b(?:it|them|there)\b',text):
         raise ValueError('请写出具体的物体和目标容器，避免代词指向不明')
     parts=re.split(r'\s*[,;。]?\s*(?:然后|接着|随后|最后|再|;|\bthen\b|[,。](?=把|将))\s*',text)
@@ -185,13 +190,21 @@ def parse_task(task,model=None):
     steps=[]
     source='规则'
     for part in parts:
-        items=literal(part)
+        direct=literal_transfer(part)
+        items=[step(*direct)] if direct else literal(part)
+        if items is None and model is None:
+            fallback=literal_transfer(part,fallback=True)
+            if fallback:items=[step(*fallback)]
         if items is None:
             if model is None:
                 raise ValueError('需要 Fast-RUA 解析这条描述，或将指令拆为“把物体放入容器”')
             reply=checked_plan(model(part))
             if reply['kind']!='transfer':
-                raise ValueError('模型无法确定物体与容器，请补充颜色、形状或位置')
+                fallback=literal_transfer(part,fallback=True)
+                if fallback and reply['kind']=='clarify':
+                    steps.append(step(*fallback))
+                    continue
+                raise ValueError('请补充抓取对象和放置位置的名称、外观或方位')
             items=reply['steps']
             if any(x['order']=='one_by_one' or (x['targets'] and x['count'] is None) for x in items):
                 raise ValueError('请明确说明要逐个搬运的物体和目标容器')

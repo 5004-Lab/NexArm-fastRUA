@@ -43,10 +43,11 @@ def test_guard_and_model():
             parse_task(text,model)
     with pytest.raises(ValueError):
         parse_task('把银色螺母放入白色碗',lambda _:dict(kind='transfer',steps=[step(['nut'],'white bowl')],code='goto'))
+    for entry in [step(['cup'],'floor'),step(['cup','cup'],'green box'),step(['shaft'],'hole')]:
+        assert checked_plan(dict(kind='transfer',steps=[entry]))['steps']==[entry]
     with pytest.raises(ValueError):
-        checked_plan(dict(kind='transfer',steps=[step(['cup'],'floor')]))
-    with pytest.raises(ValueError):
-        checked_plan(dict(kind='transfer',steps=[step(['cup','cup'],'green box')]))
+        checked_plan(dict(kind='transfer',steps=[step(['cup'],'cup')]))
+    assert parse_task('把右侧的物体放入左侧的物体里面。')['steps']==[step(['right object'],'left object')]
 
 
 def test_preview_binding_without_robot():

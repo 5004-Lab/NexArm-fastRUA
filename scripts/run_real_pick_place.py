@@ -18,6 +18,7 @@ from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
                             RemoteKernel,ScenePoseError,container_footprint,load_config,locate,forward,inverse,emit,
                             matching_masks,outside_container,segment_target,PICK_LABELS)
 from nexarm_fastrua.real_trace import picture as trace_picture
+from nexarm_fastrua.visual_transfer import LABEL, literal_transfer, parts as visual_parts
 from nexarm_fastrua.task_plans import parse_task, model_parser, checked_plan, ITEMS
 from nexarm_fastrua.bridge_motion import PRECISION_TICKS
 from nexarm_fastrua.console import (GRIPPER_OPEN_PULSE,GRIPPER_CLOSE_PULSE,MotionRefused,
@@ -156,7 +157,7 @@ def distinct_inventory(candidates):
 def tabletop_inventory(robot,targets=None,*,destination='green container',right_to_left=False):
     camera=Cameras(robot,robot.config).capture('external',refresh=True)
     with Sam3Client(robot.config['sam3_url'],timeout_s=15) as sam:
-        bins=sam.segment(camera.rgb,text=destination,min_score=.6)
+        bins=segment_target(sam,camera.rgb,destination)
         footprint=container_footprint(bins)
         if footprint is None:
             raise ScenePoseError('外部相机未确认目标容器，无法核对剩余物体')
@@ -794,7 +795,7 @@ class PickPlace(Hover):
         for _ in self.nearby_views('容器开口'):
             if self.verified_container_opening() is not None:
                 return
-        raise ScenePoseError('就近取景后仍无法确认容器开口的三维位置')
+        raise ScenePoseError(f'已解析放置目标 {self.destination}，多个视角仍未测得有效的三维放置区域')
 
     def verified_container_opening(self):
         """Acquire fresh opening geometry or revalidate a previous measurement."""
@@ -807,6 +808,11 @@ class PickPlace(Hover):
             emit(phase='opening_matched',note='已用当前外部画面核对容器开口。',**match)
             return {'source':'measured D405 opening matched in current external RGB',**match}
         opening,count,score=measurement
+        if (visual_parts(self.destination)[0] and self.cached_container is not None and
+                np.linalg.norm(np.asarray(opening['center'][:2])-self.cached_container)>.035):
+            # Wrist rotation changes left/right. Do not switch to a different
+            # destination when the originally selected one is out of view.
+            return None
         self.remember_container(opening)
         current=self.cameras.capture('external',refresh=True).rgb
         self.record_container_reference(current,'容器开口测量参考')
@@ -825,10 +831,10 @@ class PickPlace(Hover):
             raise ScenePoseError('本次抓取尚未测量容器开口')
         current=self.cameras.capture('external',refresh=True).rgb
         with Sam3Client(self.robot.config['sam3_url'],timeout_s=30) as sam:
-            after=sam.segment(current,text=self.destination,min_score=.6)
+            after=segment_target(sam,current,self.destination)
             if not after:
                 raise ScenePoseError('外部相机当前未确认容器位置')
-            before=sam.segment(reference,text=self.destination,min_score=.6)
+            before=segment_target(sam,reference,self.destination)
             if before:
                 match=match_receptacle(reference,max(before,key=lambda m:m.score).mask,
                                        current,max(after,key=lambda m:m.score).mask)
@@ -1042,7 +1048,7 @@ class PickPlace(Hover):
         f=self.cameras.capture('head',refresh=True)
         _,t=self.cameras.calibration(frame=f)
         with Sam3Client(self.robot.config['sam3_url'],timeout_s=30) as sam:
-            masks=sam.segment(f.rgb,text=self.destination,min_score=.6)
+            masks=segment_target(sam,f.rgb,self.destination,wrist=True)
         trace_picture(f.rgb,f'SAM3 · {self.destination}',masks=masks)
         if not masks:return None
         mask=max(masks,key=lambda m:m.score)
@@ -1074,7 +1080,7 @@ class PickPlace(Hover):
         else:
             opened=self.set_jaws(state,self.OPEN_PULSE)
             emit(phase='gripper_prepared',note='悬停位置已执行张开夹爪指令。',actual_pulse=opened['feedback'][5][0])
-        if self.block in ('screwdriver','yellow screwdriver'):
+        if visual_parts(self.block)[1] in ('screwdriver','yellow screwdriver'):
             # Once hovering, do not switch to another handle or fall back to a
             # stale height when the first handle is lost.
             _,objects,_=locate(self.robot,self.cameras,self.robot.config,block=self.block,
@@ -1191,13 +1197,11 @@ class PickPlace(Hover):
                 target=alias
             if target==self.destination and not (self.observe_only or self.released):
                 return self.container()
-            if self.observe_only or target in (self.block,self.destination) or target in PICK_LABELS:
-                if not target or len(target)>120:
-                    raise ValueError('Provide an object description of up to 120 characters')
+            if LABEL.fullmatch(target):
                 f=self.cameras.capture('external',refresh=True)
                 with Sam3Client(self.robot.config['sam3_url'],timeout_s=30) as sam:
                     masks=segment_target(sam,f.rgb,target)
-                    bins=sam.segment(f.rgb,text=self.destination,min_score=.6) if target!=self.destination else []
+                    bins=segment_target(sam,f.rgb,self.destination) if target!=self.destination else []
                 trace_picture(f.rgb,f'SAM3 · {target} · 外部相机',masks=masks,camera='external')
                 if bins:trace_picture(f.rgb,f'SAM3 · {self.destination} · 外部相机',masks=bins,camera='external')
                 region=container_footprint(bins)
@@ -1208,7 +1212,7 @@ class PickPlace(Hover):
                                     'in_container_projection':float((m.mask&region).sum()/max(1,m.mask.sum())) if region is not None else None}
                                    for m in masks]}
                 return result
-            raise RuntimeError(f'Measure the active target {self.block!r} or destination {self.destination!r}')
+            raise ValueError('请提供可识别的物体名称或方位描述')
         if name=='gripper':
             return self.grip(args[1])
         if name=='goto':
@@ -1267,7 +1271,7 @@ def count_tools(robot,label,destination):
     """Fresh external census only. Never use RGB coordinates for a pick."""
     frame=Cameras(robot,robot.config).capture('external',refresh=True)
     with Sam3Client(robot.config['sam3_url'],timeout_s=15) as sam:
-        bins=sam.segment(frame.rgb,text=destination,min_score=.6)
+        bins=segment_target(sam,frame.rgb,destination)
         tools=segment_target(sam,frame.rgb,label)
     if len(bins)!=1 or (footprint:=container_footprint(bins)) is None:
         raise ScenePoseError('外部相机未能唯一确认绿色容器，无法清点螺丝刀')
@@ -1509,6 +1513,7 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container'):
             prompt=(
                 f'You are Fast-RUA controlling a real NexArm. Follow robot.task["instruction"]. '
                 f'SAM3 and D405 measured the requested {block}; the destination is the green container. '
+                'Left and right refer to the initial wrist view. Use the measured target, without reselecting by category. '
                 'The four robot.task waypoints are in metres. goto accepts exactly two positional arguments. '
                 'The backend sets wrist pitch. For the requested pick/place, the first Python cell is:\n'
                 't=robot.task\n'
