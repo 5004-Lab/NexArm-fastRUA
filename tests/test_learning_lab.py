@@ -108,6 +108,22 @@ def test_build_language(lab):
         service.artifact('dataset','../escape')
 
 
+def test_explicit_selection_never_falls_back_to_a_previous_version(lab):
+    previous=build(lab,source='templates',tasks=['sequence'])
+    assert lab.status()['dataset']['id']==previous['id']
+    assert lab.status(dataset='999')['dataset'] is None
+    key=lab.create(dict(name='next',source='templates',tasks=['sort']))['id']
+    try:
+        current=lab.status(dataset=key)['dataset']
+        if current:
+            assert current['id']==key and current['state'] in ('building','ready')
+    finally:
+        lab.builder.join(15)
+    assert lab.status(dataset=key)['dataset']['state']=='ready'
+    with ZipFile(service.artifact('dataset',key)) as archive:
+        assert json.loads(archive.read('manifest.json'))['id']==key
+
+
 def test_annotations(lab):
     row=dict(task='核对桌面',chosen=TASKS[0]['plan'])
     assert build(lab,source='reviewed',rows=[row,row])['stats']['duplicates']==1

@@ -74,16 +74,26 @@ class TrainingLab:
 
     def status(self,selected=None,dataset=None):
         with self.lock:
+            # Sample activity first. A worker can publish its final manifest and
+            # exit between reading the file and checking is_alive()/poll().
+            building=bool(self.builder and self.builder.is_alive())
+            training=self.training()
             batches=list(files(SETS,'manifest.json'))
             jobs=list(files(JOBS,'status.json'))
             for item in batches:
-                if item['state']=='building' and not (item['id']==self.build_id and self.builder and self.builder.is_alive()):
+                if item['state']=='building' and not (item['id']==self.build_id and building):
                     item['state']='interrupted'
             for item in jobs:
-                if item['state'] in ACTIVE and (item['id']!=self.run_id or not self.training()):
+                if item['state'] in ACTIVE and (item['id']!=self.run_id or not training):
                     item['state']='interrupted'
-            current=next((j for j in jobs if j['id']==selected),jobs[0] if jobs else None)
-            selected_set=next((b for b in batches if b['id']==dataset),batches[0] if batches else None)
+            def select(records,key):
+                if not key:
+                    return records[0] if records else None
+                # A record can be transiently absent during an atomic replace.
+                # Never substitute a different version for an explicit request.
+                return next((item for item in records if item['id']==key),None)
+            current=select(jobs,selected)
+            selected_set=select(batches,dataset)
             points=[]
             if current:
                 path=at(JOBS,current['id'])/'metrics.jsonl'
@@ -96,7 +106,7 @@ class TrainingLab:
                                 continue
             return dict(datasets=[{k:v for k,v in b.items() if k!='preview'} for b in batches],
                         dataset=selected_set,jobs=jobs,run=current,metrics=points,local=self.local,
-                        active=self.training(),building=bool(self.builder and self.builder.is_alive()),
+                        active=training,building=building,
                         missing=['本地预览不运行训练'] if self.local else prerequisites())
 
     def create(self,options):

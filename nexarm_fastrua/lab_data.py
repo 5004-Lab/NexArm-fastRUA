@@ -27,11 +27,24 @@ def line(obj):
 def write(path,obj):
     temp=path.with_suffix('.tmp')
     temp.write_text(line(obj),encoding='utf-8')
-    temp.replace(path)
+    for attempt in range(5):
+        try:
+            temp.replace(path)
+            return
+        except PermissionError:
+            if attempt==4:
+                raise
+            time.sleep(.01*(attempt+1))
 
 
 def read(path):
-    return json.loads(path.read_text(encoding='utf-8'))
+    for attempt in range(3):
+        try:
+            return json.loads(path.read_text(encoding='utf-8'))
+        except (FileNotFoundError,PermissionError):
+            if attempt==2:
+                raise
+            time.sleep(.005)
 
 
 def seeds(selected):

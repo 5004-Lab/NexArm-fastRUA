@@ -312,7 +312,15 @@
     reading=true;
     try{
       const state=await request(root+'status?'+new URLSearchParams({dataset:version,run_id:job}));
-      if (!pending && JSON.stringify(state)!==JSON.stringify(data)){
+      if (!pending && ((version&&!state.dataset)||(job&&!state.run))){
+        $('set-actions').replaceChildren();
+        $('run-actions').replaceChildren();
+        $('train-stop').disabled=true;
+        if (version&&!state.dataset) $('set-phase').textContent='正在读取所选数据版本…';
+        if (job&&!state.run) $('train-phase').textContent='正在读取所选训练记录…';
+        data=null;
+        setTimeout(refreshLab,1200);
+      }else if (!pending && JSON.stringify(state)!==JSON.stringify(data)){
         data=state;
         renderData();
         renderTrain();
@@ -333,8 +341,11 @@
     $('build').disabled=$('train-start').disabled=$('train-stop').disabled=true;
     try {
       const result=await request(root+action,payload,30000);
-      if(action==='build')version=result.id;
-      else job=result.id;
+      if(action==='build'){
+        version=result.id;
+        $('set-actions').replaceChildren();
+        $('set-phase').textContent='正在构建当前版本…';
+      }else job=result.id;
     }catch(e){alertBox(e.message);}
     finally{sending=false;refreshLab();}
   }
