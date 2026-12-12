@@ -6,15 +6,12 @@ import {
   request,
   submit,
   recent,
-  method,
   quality,
   fmt,
   url,
-  splitName,
   primitives,
   fields,
   stageTitle,
-  downloadJson,
 } from './research.js'
 import Plate from './Plate.vue'
 import { series } from './paper.js'
@@ -158,10 +155,7 @@ watch([screen, source], () => {
     studio.clip = clips.value[0].id
 })
 const where = computed(() => clips.value.findIndex((c) => c.id === studio.clip))
-function choose(id) {
-  studio.clip = id
-  window.scrollTo(0, 0)
-}
+
 function next(d) {
   const rows = clips.value
   studio.clip = rows[(where.value + d + rows.length) % rows.length].id
@@ -305,19 +299,15 @@ async function annotate() {
 }
 </script>
 <template>
-  <h1>从操作视频提炼经验</h1>
+  <h1>操作经验提炼</h1>
   <Process
-    lead="识别焊工在什么位置改变推进、摆动和停留，并追溯到对应画面。"
-    problem="镜头移动和弧光闪烁会干扰工作点定位，单段视频也难以解释动作变化的原因。"
-    :steps="[
-      ['input-video', '视频示范'],
-      ['detect', '工作点跟踪'],
-      ['decompose', '动作分解'],
-      ['net', '经验图谱'],
-    ]"
+    goal="提取焊工的推进、摆动和停留特征"
+    problem="弧光、遮挡和镜头运动干扰工作点跟踪"
+    input="焊接视频、片段描述、仿真工况对"
+    output="二维观测轨迹、动作特征、操作经验图谱"
   />
   <section id="input-video">
-    <h2>01　视频示范</h2>
+    <h2>01　焊接视频</h2>
     <div class="controls filters">
       <select aria-label="筛选视频来源" v-model="source">
         <option value="">全部来源</option>
@@ -360,7 +350,9 @@ async function annotate() {
         >
           {{ editing ? '结束框选' : '框选工作区' }}
         </button>
+        <button v-if="v.span" class="textbtn" @click="jump(v.span[0])">有效段</button>
         <button :disabled="!!studio.busy" class="textbtn" @click="extract">重新提取</button>
+        <a v-if="studio.history.captions?.some((row) => row.id === v.id)" href="#training">图文样本</a>
       </template>
       <div class="film">
         <div
@@ -436,28 +428,16 @@ async function annotate() {
           </svg>
         </div>
       </div>
-      <template #caption>
-        <div class="split">
-          <span>{{ v.id }} · {{ v.process }}</span
-          ><button v-if="v.span" class="textbtn" @click="jump(v.span[0])">定位有效段 →</button>
-        </div>
-        <span v-if="editing">在视频上拖选工作区，再选择“重新提取”。</span>
-        <span v-else
-          >原片 {{ fmt(v.start + time) }} s · {{ v.points?.length || 0 }} 个观测点 · {{ v.reason }}</span
-        >
-      </template>
+      <template #caption v-if="editing">拖选工作区后点击重新提取</template>
     </Pane>
-    <p v-if="studio.history.captions?.some((row) => row.id === v.id)" class="caption">
-      <a href="#training">查看此片段在模型中的实际图文输入 →</a>
-    </p>
-    <div class="explanation">
+
+    <div class="explanation" :class="{ single: !v.notes.revisions }">
       <div>
-        <b>视频描述</b>
+        <b>片段描述</b>
         <p>{{ v.caption }}</p>
       </div>
-      <div>
+      <div v-if="v.notes.revisions">
         <b>专家讲解</b>
-        <p v-if="!v.notes.revisions">本段暂无专家讲解，图谱仅记录可观察动作。</p>
         <p v-for="n in v.notes.latest" :key="n.revision">
           <button
             @click="
@@ -474,7 +454,7 @@ async function annotate() {
       </div>
     </div>
     <details>
-      <summary>对齐专家讲解 · 已保存 {{ v.notes.revisions }} 个版本</summary>
+      <summary>标注专家讲解</summary>
       <form @submit.prevent="annotate">
         <div class="formgrid">
           <label
@@ -526,7 +506,7 @@ async function annotate() {
 
     <section class="chapter" id="detect">
       <h2>02　工作点跟踪</h2>
-      <p>从青色工作区提取高亮核心，用上一帧位置筛选连通域。黄色圆圈标出被跟踪的中心。</p>
+
       <div class="controls">
         <button @click="showAt(time)">分析当前帧</button>
         <input
@@ -586,16 +566,6 @@ async function annotate() {
         graphic
       >
         <Plate :panels="trackPanels" :columns="2" interactive @seek="(p) => showAt(p.x)" />
-        <template #caption
-          >点击曲线定位帧。检出率 {{ fmt(v.confidence * 100, 1) }}%，背景匹配率
-          {{ fmt(v.background * 100, 1) }}%。{{
-            v.tracking?.static
-              ? '固定相机以原始位置滤波，光流仅供核对。'
-              : v.profile
-                ? '用背景光流估计整体平移，再作五点中值滤波。'
-                : '仅记录图像位置。'
-          }}</template
-        >
       </Pane>
       <p v-else class="notice">此段没有连续可靠的观测点。{{ v.reason }}</p>
       <Pane v-if="temporal" title="视频工作点的时空轨迹" graphic
@@ -604,18 +574,11 @@ async function annotate() {
           :index="mark?.index ?? 0"
           :axes="['u (px)', 'v (px)', 't (s)']"
           :scale="[1, 1, temporal.slope]"
-        /><template #caption
-          >坐标为水平像素、垂直像素和视频时间。第三轴表示时间，不表示深度。可拖动旋转。</template
-        ></Pane
-      >
+      /></Pane>
     </section>
-    <section class="chapter" id="decompose">
+    <section class="chapter" id="decompose" v-if="v.profile">
       <h2>03　动作分解</h2>
       <template v-if="v.profile">
-        <p>
-          用首末点连线定义推进方向，以弦长 L = {{ fmt(v.tracking?.travel_px) }} px
-          归一化。沿线位移描述推进，垂直位移描述横向调整。
-        </p>
         <Pane title="工作点的相对运动" :name="v.id + '-motion'" graphic>
           <Plate
             :panels="motionPanels"
@@ -623,10 +586,6 @@ async function annotate() {
             interactive
             @seek="(p) => showAt(profile[p.index][0])"
           />
-          <template #caption
-            >图 (a) 的虚线标出纵向进度 30% 和 70% 的位置。图 (d)–(f)
-            用重采样后相邻时刻的差分计算。全部曲线来自同一视频区间，反映图像平面上的相对运动。</template
-          >
         </Pane>
         <div class="tablebox">
           <table>
@@ -644,83 +603,14 @@ async function annotate() {
             </tbody>
           </table>
         </div>
-        <p class="caption">
-          推进速率为相对时间内的纵向变化。横向幅度取横偏标准差的 √2 倍，频率和停留是运动估计值。
-        </p>
       </template>
-      <p v-else>
-        这段视频尚不足以分解相对动作。{{ v.reason }}
-        <button
-          class="textbtn"
-          @click="
-            () => {
-              source = ''
-              screen = 'whole'
-            }
-          "
-        >
-          查看连续候选
-        </button>
-      </p>
     </section>
     <section class="chapter" id="net">
-      <h2>04　操作经验知识图谱</h2>
-      <p>从当前片段建立“工况 → 观测 → 阶段 → 特征”关系。拖动节点查看相邻证据，选择时间即可回到原帧。</p>
+      <h2>{{ v.profile ? '04' : '03' }}　视频观测图谱</h2>
+
       <EvidenceGraph :row="v" @jump="showAt" />
-      <div class="next"><a href="#pairs">换用配对示范，识别条件改变后的动作调整 →</a></div>
+      <div class="next"><a href="#pairs">查看仿真配对经验图谱 →</a></div>
     </section>
-    <section class="chapter">
-      <h2>数据来源</h2>
-      <p>
-        {{ ov.archive.videos }} 部原片中，{{ ov.archive.included_sources }} 部含入选片段，共
-        {{ ov.archive.segments }} 段、{{ fmt(ov.archive.seconds / 60, 1) }} 分钟。{{
-          ov.archive.whole
-        }}
-        段有连续候选，{{ ov.archive.partial }} 段有局部候选。
-      </p>
-      <details>
-        <summary>视频出处和文本索引</summary>
-        <p>
-          <a :href="v.url" target="_blank" rel="noreferrer">{{ v.title }} ↗</a>　{{ v.license }}
-        </p>
-        <p>
-          {{ v.id }} · {{ splitName[v.split] || '存档' }} · {{ v.review }}<br />SHA-256　<code>{{
-            v.sha256
-          }}</code>
-        </p>
-        <div class="actions">
-          <button class="textbtn" @click="downloadJson(v.id, v)">当前片段记录 ↓</button>
-          <a :href="method('download', { id: 'ledger' })">视频索引 ↓</a>
-          <a :href="method('download', { id: 'text' })">图文语料 ↓</a>
-        </div>
-      </details>
-    </section>
-    <details>
-      <summary>筛选后的片段清单 · {{ clips.length }}</summary>
-      <div class="tablebox">
-        <table>
-          <thead>
-            <tr>
-              <th>来源</th>
-              <th>时间 / s</th>
-              <th>跟踪</th>
-              <th>操作描述</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="r in clips" :key="r.id" :class="{ current: r.id === v.id }">
-              <td>
-                <button class="textbtn" @click="choose(r.id)">{{ r.source_id }} ↗</button>
-              </td>
-              <td>{{ fmt(r.start, 1) }}–{{ fmt(r.end, 1) }}</td>
-              <td>{{ quality[r.quality] }}</td>
-              <td class="wrapcell">{{ r.caption }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </details>
-    <div class="next"><a href="#collection">配对示范采集 →</a></div>
   </template>
 </template>
 <style scoped>
@@ -728,6 +618,9 @@ async function annotate() {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 35px;
+}
+.explanation.single {
+  grid-template-columns: 1fr;
 }
 .explanation p {
   margin: 4px 0;

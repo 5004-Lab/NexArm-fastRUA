@@ -169,19 +169,15 @@ async function generate() {
 }
 </script>
 <template>
-  <h1>局部连续参考轨迹</h1>
+  <h1>连续动作生成</h1>
   <Process
-    lead="把图谱中的动作经验转化为一段有时长、有姿态的连续运枪轨迹。"
-    problem="同一句操作指令可以对应不同的推进节奏和摆动幅度。需要让局部动作随工件条件变化。"
-    :steps="[
-      ['workpiece', '工件输入'],
-      ['encoding', '经验编码'],
-      ['decode', '样条解码'],
-      ['prediction', '参考轨迹'],
-    ]"
+    goal="将工况下的动作特征映射到连续轨迹"
+    problem="同一指令在不同接头上对应不同的动作节奏"
+    input="仿真配对经验图谱、工件图像、任务指令"
+    output="轨迹控制系数、预测时长、局部连续参考轨迹"
   />
   <section id="workpiece">
-    <h2>01　确定工件和任务</h2>
+    <h2>01　工件和指令</h2>
     <Picker model />
     <p class="error" v-if="error">{{ error }}</p>
     <template v-if="d">
@@ -207,7 +203,7 @@ async function generate() {
           <a href="#pairs">查看配对示范和经验图谱 →</a>
         </div>
       </div>
-      <details>
+      <details v-if="studio.overview.can_generate">
         <summary>调整输入并生成新轨迹</summary>
         <label>任务指令<textarea v-model="task" rows="2" maxlength="320"></textarea></label>
         <label
@@ -223,41 +219,21 @@ async function generate() {
             运行 Fast-RUA</button
           ><span>{{ studio.model }}</span>
         </div>
-        <p class="caption">使用当前示范对的工件长度、几何类型和变化区间。新结果独立保存，供仿真使用。</p>
-        <p v-if="!studio.overview.can_generate">当前环境未挂载基础模型，可在 GPU 服务器运行新任务。</p>
+
         <p v-if="msg" class="error">{{ msg }}</p>
       </details>
     </template>
   </section>
   <template v-if="d">
     <section class="chapter" id="encoding">
-      <h2>02　把操作经验编码到模型中</h2>
-      <p>
-        用两层关系图卷积汇总 {{ d.graph.nodes.length }} 个节点和
-        {{
-          d.graph.edges.length
-        }}
-        条有向关系。提取接头、条件、经验响应和动作特征四组向量，作为当前任务的经验输入。
-      </p>
+      <h2>02　经验图谱编码</h2>
+
       <Encoding :row="d" />
-      <details>
-        <summary>训练阶段如何使用示范</summary>
-        <p>
-          示范轨迹提供位置、速度变化和时长监督。配对动作的七项特征差分提供额外监督，未观测到的维度不计入损失。图谱只从训练组提取，并排除当前示范者。
-        </p>
-        <p v-if="d.language_state">
-          在 Fast-RUA 的第 27、31 号语言层对注意力的 Q、V 投影做秩 8 的 LoRA
-          微调。语言输出投影后与工件图像特征相加，和四组图向量、变化区间一起输入轨迹头。
-        </p>
-        <a href="#training">查看微调数据和学习曲线 →</a>
-      </details>
+      <a href="#training">联合微调记录 →</a>
     </section>
     <section class="chapter" id="decode">
-      <h2>03　从控制系数解码连续动作</h2>
-      <p>
-        轨迹头预测 {{ d.controls.length }} 组控制系数和 {{ fmt(duration, 3) }} s
-        的总时长。变化区间内的系数由模型单独调整。每个时刻最多有 4 个相邻系数参与三次 B 样条计算。
-      </p>
+      <h2>03　三次样条解码</h2>
+
       <Pane title="控制系数及局部基函数" :name="d.id + '-spline-' + channel" graphic>
         <template #tools
           ><select v-model.number="channel" aria-label="样条通道">
@@ -265,10 +241,6 @@ async function generate() {
           </select></template
         >
         <Plate :panels="coefficient" :columns="2" :legend="false" />
-        <template #caption
-          >图 (a) 的横轴表示系数序号。图 (b)
-          为中部连续四个基函数的权重。纵向通道预测相对匀速推进的修正量，起止点修正为零。</template
-        >
       </Pane>
       <details>
         <summary>全部控制系数和时间参数</summary>
@@ -300,10 +272,6 @@ async function generate() {
       <Pane title="模型生成的局部运动" :name="d.id + '-ref'" graphic>
         <template #tools><button class="textbtn" @click="exportCsv">CSV ↓</button></template>
         <Plate :panels="panels" />
-        <template #caption
-          >实线按模型系数连续求值。空心圆来自保存的 {{ count }} 个采样点，每 4
-          点显示一个。局部轴依次为推进方向、横向和工件法向。</template
-        >
       </Pane>
       <Pane
         v-if="d.mask.slice(0, 3).every(Boolean)"

@@ -12,7 +12,7 @@ import {
 import { studio, load, jobLabels, recent, poll } from './research.js'
 import Graph from './Graph.vue'
 const Video = defineAsyncComponent(() => import('./Video.vue'))
-const Collection = defineAsyncComponent(() => import('./Collection.vue'))
+const Pilot = defineAsyncComponent(() => import('./Pilot.vue'))
 const Learning = defineAsyncComponent(() => import('./Learning.vue'))
 const Training = defineAsyncComponent(() => import('./Training.vue'))
 const Transfer = defineAsyncComponent(() => import('./Transfer.vue'))
@@ -25,13 +25,13 @@ const pages = [
     [
       ['experience', '视频经验提炼', Video],
       ['pairs', '配对经验图谱', Graph],
-      ['collection', '示范采集', Collection],
     ],
   ],
   [
     '经验学习',
     [
       ['learning', '局部连续参考轨迹', Learning],
+      ['pilot', '小样本训练', Pilot],
       ['training', '联合微调', Training],
     ],
   ],
@@ -45,17 +45,10 @@ const pages = [
   [
     '实验',
     [
+      ['pilotResults', '小样本仿真评估', Pilot],
       ['experiments', '留出示范评估', Experiments],
       ['comparison', '策略对照', Experiments],
       ['results', '视频轨迹实验', Legacy],
-    ],
-  ],
-  [
-    '研究资料',
-    [
-      ['data', '原始视频', Legacy],
-      ['knowledge', '轨迹标注', Legacy],
-      ['protocol', '训练语料', Legacy],
     ],
   ],
 ]
@@ -80,9 +73,13 @@ const go = () => {
 }
 const linkToJob = computed(
   () =>
-    ({ train: 'training', ppo: 'residual', generate: 'learning', extract: 'experience' })[
-      studio.busy?.job
-    ],
+    ({
+      pilot: 'pilot',
+      train: 'training',
+      ppo: 'residual',
+      generate: 'learning',
+      extract: 'experience',
+    })[studio.busy?.job],
 )
 watch(page, (v) => (document.title = v[1] + ' · Weld-RUA'), { immediate: true })
 let tick
@@ -95,7 +92,7 @@ async function bootstrap() {
     clearInterval(tick)
     tick = setInterval(() => {
       if (!document.hidden || studio.busy) poll()
-    }, 1800)
+    }, 1200)
   } catch (e) {
     err.value = e.message
   }
@@ -120,8 +117,8 @@ onErrorCaptured((e) => {
     <div class="wrap headrow">
       <a class="wordmark" href="#experience">Weld-RUA</a>
       <nav aria-label="快速访问">
-        <a href="#experience">观看示范</a><a href="#learning">生成轨迹</a><a href="#transfer">三维仿真</a
-        ><a href="#experiments">实验</a>
+        <a href="#experience">视频</a><a href="#pilot">训练追踪</a><a href="#learning">生成轨迹</a
+        ><a href="#transfer">三维仿真</a><a href="#experiments">实验</a>
       </nav>
       <button class="hamburger textbtn" :aria-expanded="drawer" @click="drawer = !drawer">
         目录 {{ drawer ? '×' : '☰' }}
@@ -156,9 +153,11 @@ onErrorCaptured((e) => {
         <div v-if="studio.modelError" role="alert" class="notice error">
           服务器状态暂不可用 · {{ studio.modelError }}
         </div>
-        <div v-if="studio.busy" class="notice" role="status">
+        <div v-if="studio.busy && page[0] !== linkToJob" class="notice" role="status">
           <a :href="'#' + linkToJob">{{ jobLabels[studio.busy.job] }}进行中</a>
-          <span v-if="studio.busy.total">{{ studio.busy.step }} / {{ studio.busy.total }}</span>
+          <span v-if="studio.busy.step && studio.busy.total"
+            >{{ studio.busy.step }} / {{ studio.busy.total }}</span
+          >
         </div>
         <div v-if="recent?.status === 'error'" role="alert" class="notice error">
           {{ recent.error }} · {{ recent.id }}
@@ -172,8 +171,7 @@ onErrorCaptured((e) => {
           :title="page[1]"
         />
         <Legacy
-          v-if="studio.overview.legacy"
-          v-show="page[2] === Legacy"
+          v-if="studio.overview.legacy && page[2] === Legacy"
           :page="page[2] === Legacy ? page[0] : null"
           :title="page[1]"
         />

@@ -117,6 +117,14 @@ class Studio:
             )
         if page == "jobs":
             return h.reply(self.jobs.state())
+        if page == "pilot":
+            from .pilot import report
+
+            return h.reply(report(rec, uid, self.jobs.state()["active"]))
+        if page == "pilot-image":
+            from .pilot import frame
+
+            return h.media(frame(rec, q.get("run", ""), uid))
         if page == "video":
             return h.media(rec.video(uid))
         if page == "clip":
@@ -271,6 +279,11 @@ class Generate(Operation):
     right: float = Field(gt=0.05, lt=0.95)
 
 
+class Pilot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    job: Literal["pilot"]
+
+
 class Tune(BaseModel):
     model_config = ConfigDict(extra="forbid")
     job: Literal["train"]
@@ -414,7 +427,7 @@ def create_app(
             return studio.get(resources, page, dict(request.query_params))
 
         @app.post(prefix + "job", status_code=202)
-        def start(body: Extract | Generate | Tune | Reinforce):
+        def start(body: Extract | Generate | Tune | Reinforce | Pilot):
             return studio.jobs.start(body.model_dump(mode="json"))
 
         @app.post(prefix + "note")

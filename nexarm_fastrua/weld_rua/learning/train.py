@@ -296,16 +296,24 @@ def train(
             step += 1
             metrics.append([float(x.detach()) for x in (traj, exp, lang, norm)] + [vqa])
             if vlm:
-                save(
-                    out / "progress.json",
-                    {
-                        "epoch": epoch,
-                        "step": step,
-                        "last_pair": group[-1]["pair"],
-                        "losses": metrics[-1],
-                        "seconds": time.monotonic() - start,
-                    },
-                )
+                batch_media = media[i :: len(pair_indices)]
+                progress = {
+                    "epoch": epoch,
+                    "epochs": epochs,
+                    "step": step,
+                    "total": epochs * len(pair_indices),
+                    "last_pair": group[-1]["pair"],
+                    "videos": [r["id"] for r in batch_media],
+                    "trajectory": metrics[-1][0],
+                    "experience": metrics[-1][1],
+                    "language": metrics[-1][2],
+                    "grad_norm": metrics[-1][3],
+                    "caption": vqa / len(batch_media) if batch_media else None,
+                    "seconds": round(time.monotonic() - start, 3),
+                }
+                with (out / "steps.jsonl").open("a", encoding="utf-8") as fp:
+                    fp.write(encode(progress) + "\n")
+                save(out / "progress.json", progress)
         val, _ = assess(ds, ds.split("val"), policy, vlm, device)
         avg = np.mean(metrics, 0).tolist()
         item = {

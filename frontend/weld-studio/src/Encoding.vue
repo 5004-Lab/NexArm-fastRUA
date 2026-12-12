@@ -70,10 +70,5 @@ function color(value) {
         </text>
       </svg>
     </div>
-    <template #caption
-      >前四行是图编码器的输出。<template v-if="row.language_state"
-        >它们经投影后注入 Fast-RUA 的第 27 号语言层。末行是返回轨迹头的融合向量。</template
-      >橙色表示负值，蓝色表示正值，深浅表示幅值。</template
-    >
   </Pane>
 </template>

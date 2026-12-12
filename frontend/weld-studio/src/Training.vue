@@ -14,6 +14,7 @@ import {
 import Plate from './Plate.vue'
 import { series } from './paper.js'
 import Pane from './Pane.vue'
+import StepTrace from './StepTrace.vue'
 const props = defineProps({ page: String, title: String })
 const reinforcement = props.page === 'residual'
 const key = ref('all')
@@ -37,10 +38,15 @@ const { data: policy, error } = useRecord('policy', () =>
   reinforcement && studio.policy ? { model: studio.model, policy: studio.policy } : null,
 )
 const report = computed(() => studio.history.model)
+const job = computed(() => (studio.busy?.job === (reinforcement ? 'ppo' : 'train') ? studio.busy : null))
 const live = computed(() =>
-  studio.jobs.running.find(
-    (r) => r.name === studio.busy?.output && studio.busy.job === (reinforcement ? 'ppo' : 'train'),
-  ),
+  job.value
+    ? studio.jobs.running.find((r) => r.name === job.value.output) || {
+        history: [],
+        steps: [],
+        last: {},
+      }
+    : null,
 )
 const hist = computed(
   () =>
@@ -48,6 +54,7 @@ const hist = computed(
     (reinforcement ? policy.value?.history : studio.history.history.trajectory) ||
     [],
 )
+const steps = computed(() => live.value?.steps || studio.history.history.steps || [])
 const metric = computed(() =>
   reinforcement
     ? Object.fromEntries(
@@ -133,20 +140,21 @@ const selected = computed(() =>
 </script>
 <template>
   <h1>{{ title }}</h1>
-  <p class="lead" v-if="reinforcement">
-    从参考轨迹学习逐步补偿。切换反馈方式，查看训练期间每次策略更新的回报和跟踪误差。
-  </p>
-  <p class="lead" v-else>
-    成对示范用于学习连续轨迹，视频画面和对应文字用于图文监督。训练曲线直接读取各轮日志。
-  </p>
+  <div class="flowinfo">
+    <span
+      ><b>输入</b
+      >{{ reinforcement ? '模型参考轨迹、仿真运动状态' : '视频图文、配对示范、工件图像' }}</span
+    >
+    <span><b>输出</b>{{ reinforcement ? 'PPO 残差策略' : 'LoRA 参数、连续轨迹头' }}</span>
+  </div>
   <div class="controls">
     <label
-      >模型<select :value="studio.model" @change="loadModel($event.target.value)">
+      >模型<select :disabled="!!live" :value="studio.model" @change="loadModel($event.target.value)">
         <option v-for="id in studio.overview.models">{{ id }}</option>
       </select></label
     >
     <label v-if="reinforcement && studio.policy"
-      >策略<select v-model="studio.policy">
+      >策略<select :disabled="!!live" v-model="studio.policy">
         <option v-for="r in studio.history.policies" :value="r.name">
           {{ legend(r) }} · 种子 {{ r.seed }} · {{ r.iterations }} 轮
         </option>
@@ -156,15 +164,23 @@ const selected = computed(() =>
       live ? '更新中' : reinforcement ? (policy ? '已完成' : '') : report.backend
     }}</span>
   </div>
-  <p v-if="live">
-    当前轮次 {{ live.last.epoch || live.last.iteration }}　{{ live.last.last_pair || '' }}　{{
-      live.last.step ? '训练步 ' + live.last.step : ''
-    }}
-  </p>
+  <div v-if="live" role="status" class="running">
+    <strong>{{
+      job.stage === 'predict' ? '生成参考轨迹' : reinforcement ? 'PPO 训练' : 'Fast-RUA 微调'
+    }}</strong>
+    <span
+      >{{ hist.length }} / {{ job.total }} {{ reinforcement ? '次更新' : '轮' }}　{{
+        Math.max(0, Math.round((studio.jobs.now || job.start) - job.start))
+      }}
+      s</span
+    >
+    <progress :value="live.last.step ?? hist.length" :max="live.last.total ?? job.total" />
+  </div>
+  <StepTrace v-if="!reinforcement && steps.length" :steps="steps" :name="job?.output || studio.model" />
   <p v-if="error || warning" class="error">{{ error || warning }}</p>
   <Pane
     v-if="hist.length"
-    :name="(reinforcement ? studio.policy : studio.model) + '-' + key"
+    :name="(job?.output || (reinforcement ? studio.policy : studio.model)) + '-' + key"
     :title="reinforcement ? 'PPO 策略优化' : 'Fast-RUA 联合微调'"
     graphic
   >
@@ -189,7 +205,7 @@ const selected = computed(() =>
       <div class="split">
         <span
           >{{ hist.length }} 轮{{
-            selected ? '，灰色竖线为验证集选中的第 ' + selected + ' 轮' : ''
+            selected ? '　验证集选择第 ' + selected + ' 轮' : ''
           }}</span
         >
         <span v-if="!live">{{
@@ -200,7 +216,7 @@ const selected = computed(() =>
       </div>
     </template>
   </Pane>
-  <section class="chapter">
+  <section v-if="!live" class="chapter">
     <h2>{{ reinforcement ? '策略设置' : '训练数据组成' }}</h2>
     <div class="tablebox" v-if="!reinforcement">
       <table>
@@ -259,21 +275,15 @@ const selected = computed(() =>
             {{ splitName[example.split] }}</b
           >
           <p>{{ example.caption }}</p>
-          <p class="caption">
-            {{
-              example.split === 'train' ? '计入图文损失。' : '仅计算验证指标。'
-            }}此样本不提供三维轨迹标签。
-          </p>
         </div>
       </div>
     </div>
     <p v-if="!reinforcement">
       {{ report.backend }} · LoRA 秩 {{ report.lora_rank }} ·
-      {{ report.trainable.toLocaleString() }} 个可训练参数。视频描述用于文字监督，空间轨迹来自仿真。
+      {{ report.trainable.toLocaleString() }} 个可训练参数。
     </p>
     <p v-else-if="policy">
-      {{ legend(policy.info) }} · 种子 {{ policy.info.seed }} ·
-      {{ policy.info.iterations }} 次更新。状态由轨迹误差、参考速度、上次动作和阶段标记构成。
+      {{ legend(policy.info) }} · 种子 {{ policy.info.seed }} · {{ policy.info.iterations }} 次更新。
     </p>
     <form @submit.prevent="launch">
       <div class="controls" v-if="reinforcement">
@@ -296,7 +306,6 @@ const selected = computed(() =>
         <button class="primary" :disabled="!!studio.busy || !studio.overview.can_generate">
           启动新一轮微调
         </button>
-        <span>使用已筛选图文和可用的训练组复核标注</span>
       </div>
     </form>
   </section>
@@ -356,6 +365,25 @@ const selected = computed(() =>
   </div>
 </template>
 <style scoped>
+.flowinfo,
+.running {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 26px;
+  border-block: 1px solid var(--line);
+  padding: 14px 0;
+  margin: 16px 0;
+}
+.flowinfo b {
+  color: #007572;
+  margin-right: 12px;
+}
+.running progress {
+  width: 100%;
+  accent-color: #007572;
+  height: 8px;
+}
 .training-clip {
   margin: 25px 0;
   padding: 3px 0 20px;

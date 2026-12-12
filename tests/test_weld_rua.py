@@ -18,6 +18,7 @@ from nexarm_fastrua.weld_rua.experience.motion import N, basis, relative_xy
 from nexarm_fastrua.weld_rua.experience.pairs import synthetic
 from nexarm_fastrua.weld_rua.files import digest, load_rows, save
 from nexarm_fastrua.weld_rua.learning.policy import SplinePolicy
+from nexarm_fastrua.weld_rua.studio.pilot import frame, report
 from nexarm_fastrua.weld_rua.studio.records import Records
 from nexarm_fastrua.weld_rua.transfer.ppo import rollout
 from nexarm_fastrua.weld_rua.transfer.space import retarget
@@ -127,3 +128,59 @@ def test_caption_is_linked_to_exact_version(tmp_path):
     save(rec.work / "tracks" / "clip.json", {"sha256": "same", "quality": "whole"})
     assert rec.current_clip("clip")["quality"] == "whole"
     assert load_rows(ledger)[0]["quality"] == "partial"
+
+
+def test_pilot_report_is_scoped_to_one_job(tmp_path):
+    rec = Records(root=tmp_path, study=tmp_path)
+    assert report(rec, "", None)["runs"] == []
+    directory = rec.work / "jobs" / "JOB-2"
+    state = {"job": "pilot", "status": "running", "id": directory.name, "phase": "tune"}
+    save(directory / "status.json", state)
+    save(directory.parent / "JOB-3/status.json", {"job": "train"})
+    steps = directory / "tune/steps.jsonl"
+    save(steps, [{"step": 1, "total": 9}], lines=True)
+    with steps.open("ab") as out:
+        out.write(b'{"step":2')
+    report1 = report(rec, "", state)
+    assert report1["runs"] == ["JOB-2"]
+    assert report1["steps"] == [{"step": 1, "total": 9}]
+    assert report1["status"]["status"] == "running"
+    assert report(rec, "JOB-2", None)["status"]["status"] == "interrupted"
+    for bad in ("../JOB-2", "JOB-3"):
+        with pytest.raises(FileNotFoundError):
+            report(rec, bad, None)
+        with pytest.raises(FileNotFoundError):
+            frame(rec, bad, "clip")
+
+    save(rec.archive / "ledger.jsonl", [{"id": "clip", "sha256": "v1"}], lines=True)
+    media = directory / "captions"
+    media.mkdir()
+    image = media / "m.png"
+    image.write_bytes(b"proof")
+    text = media / "text.jsonl"
+    save(
+        text,
+        [
+            {
+                "id": "clip",
+                "sha256": "v1",
+                "caption": "shot",
+                "image": image.name,
+                "image_hash": digest(image),
+            }
+        ],
+        lines=True,
+    )
+    data = directory / "samples/demonstrations.jsonl"
+    save(data, [{"id": "demo", "seam_mm": 100, "q": [[0, 0, 0]]}], lines=True)
+    save(directory / "tune/all.jsonl", [{"id": "demo", "reference": [[0, 0.1, 0]]}], lines=True)
+    save(directory / "pilot.json", {"text_sha256": digest(text), "data_sha256": digest(data)})
+    assert frame(rec, "JOB-2", "clip") == image
+    report2 = report(rec, "JOB-2", state)
+    assert report2["captions"][0]["caption"] == "shot"
+    assert report2["predictions"][0]["target"] == [[0, 0, 0]]
+    save(text, [], lines=True)
+    with pytest.raises(ValueError):
+        frame(rec, "JOB-2", "clip")
+    with pytest.raises(ValueError):
+        report(rec, "JOB-2", state)

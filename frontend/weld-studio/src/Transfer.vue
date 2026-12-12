@@ -198,19 +198,15 @@ function toCsv() {
 }
 </script>
 <template>
-  <h1>三维执行轨迹 <span class="source">仿真</span></h1>
+  <h1>操作经验迁移 <span class="source">仿真</span></h1>
   <Process
-    lead="将模型生成的局部动作迁移到目标工件，在运动中修正跟踪误差。"
-    problem="工件曲率、尺寸和运动响应会同时改变工具路径，相同的位移指令难以复现原来的动作。"
-    :steps="[
-      ['target', '迁移输入'],
-      ['mapping', '坐标映射'],
-      ['policy', '运动补偿'],
-      ['execution', '执行轨迹'],
-    ]"
+    goal="把局部动作迁移到不同几何的仿真工件上"
+    problem="曲率和响应延迟都会改变实际跟踪路径"
+    input="模型参考轨迹、工件几何、仿真状态、经验特征"
+    output="残差补偿量、三维仿真执行轨迹"
   />
   <section id="target">
-    <h2>01　选择参考轨迹和目标工件</h2>
+    <h2>01　参考轨迹和目标工件</h2>
     <Picker model />
     <div class="controls">
       <label
@@ -238,53 +234,34 @@ function toCsv() {
         ><label>种子<input type="number" min="0" v-model.number="seed" /></label>
         <button @click="run" :disabled="pending">应用</button>
       </div>
-      <p class="caption">位置、姿态和补偿来自一阶局部仿真模型。仿真只读取策略参数，不向实机发送指令。</p>
     </details>
     <p v-if="error" class="error">{{ error }}</p>
     <Pane v-if="scene" title="输入的局部参考轨迹" graphic :name="scene.source + '-initial'">
       <Plate :panels="refPanels" :columns="2" />
-      <template #caption
-        >{{ scene.source }} · {{ fmt(duration, 3) }} s ·
-        {{ count }} 点。虚线标出原始工况的变化区间。目标为{{
-          studio.overview.geometry[scene.geometry]
-        }}，长度 {{ scene.length }} mm。</template
-      >
     </Pane>
   </section>
   <template v-if="scene">
     <section id="mapping" class="chapter">
-      <h2>02　按接头弧长建立局部坐标系</h2>
-      <p>
-        沿目标接头按纵向进度 s 取中心点 r(s)。将横向偏移 d 和高度 h 按工件长度 L
-        换算为毫米，分别投影到横向单位向量 b 和表面法向 n 上。
-      </p>
+      <h2>02　工件坐标映射</h2>
+
       <div class="equation">p(s) = r(s) + L d(s) b(s) + L h(s) n(s)</div>
       <Pane title="目标接头和模型参考的正交投影" graphic :name="scene.source + '-mapping'">
         <Plate :panels="projections(traces.slice(0, 2))" />
-        <template #caption
-          >三视图使用工件坐标系。角度通道确定工具轴的朝向，工件几何提供空间尺度。</template
-        >
       </Pane>
     </section>
     <section id="policy" class="chapter" v-if="result">
-      <h2>03　逐步计算残差补偿</h2>
-      <p>
-        策略读取前一步的跟踪偏差、参考增量和上一步补偿，再结合推进位置、响应系数及阶段标记，输出三个位移和两个姿态的修正量。
-      </p>
+      <h2>03　残差补偿</h2>
+
       <Pane title="策略输出和位置误差" :name="result.run + '-feedback'" graphic>
         <Plate :panels="corrections" :legend="false" />
         <template #caption
           >{{ methodName ? legend(methodName) : '' }} · 响应系数 {{ scene.response }} · 随机种子
-          {{
-            scene.seed
-          }}。蓝线表示施加到局部指令上的补偿，黑线表示仿真位置与参考位置之间的欧氏距离。</template
+          {{ scene.seed }}</template
         >
       </Pane>
       <details v-if="scene.prior">
         <summary>经验特征的阶段反馈 · {{ scene.prior_ids.length }} 条训练示范</summary>
-        <p>
-          使用同源几何、同类条件的训练示范中位数评估各阶段动作。训练时该项进入回报，策略在执行时只读取运动状态。
-        </p>
+
         <div class="tablebox">
           <table>
             <thead>
@@ -301,13 +278,10 @@ function toCsv() {
             </tbody>
           </table>
         </div>
-        <p class="caption">
-          位置和时间归一化，角度用弧度表示。来源为 {{ scene.prior_ids.join('、') }}。
-        </p>
       </details>
     </section>
     <section id="execution" class="chapter" v-if="result">
-      <h2>04　重建三维执行轨迹</h2>
+      <h2>04　三维仿真轨迹</h2>
       <Pane :name="result.run + '-xyz'" title="工件坐标系下的工具中心轨迹" graphic>
         <template #tools>
           <div class="seg">
@@ -330,14 +304,10 @@ function toCsv() {
               >瞬时偏差 {{ fmt(point.norm_mm, 3) }} mm　平均偏差 {{ fmt(result.ade_mm, 3) }} mm</span
             >
           </div>
-          短线表示工具轴方向。拖动旋转，双击复原。所有位置来自仿真反馈，尚无对应的实机测量。
         </template>
       </Pane>
       <Pane title="三视图和分轴跟踪误差" graphic :name="result.run + '-views'">
         <Plate :panels="mapped" />
-        <template #caption
-          >上排给出同一时刻序列在三个平面上的投影。下排为仿真位置减去参考位置的分量，仅对误差轴单独定标。</template
-        >
       </Pane>
       <a :href="url('simulation', { id: result.run })">下载完整仿真记录 ↓</a>
       <details>
@@ -373,7 +343,6 @@ function toCsv() {
           {{ name }}　{{ r.solved }} / {{ r.samples }} 点有位置解，最大回代误差
           {{ fmt(r.max_solved_error_mm, 5) }} mm。
         </p>
-        <p class="caption">未加入实际手眼标定、工具姿态和完整机械臂碰撞模型。</p>
       </details>
     </section>
   </template>

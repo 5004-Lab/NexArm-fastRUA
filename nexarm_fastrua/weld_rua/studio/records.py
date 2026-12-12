@@ -291,6 +291,9 @@ class Records:
         source = self.caption_source(model)
         if source is None:
             raise FileNotFoundError
+        return self.verified_frame(source, uid)
+
+    def verified_frame(self, source, uid):
         row = index(source / "text.jsonl")[key(uid)]
         path = inside(source, row["image"])
         if checksum(path) != row["image_hash"] or self.clips()[uid]["sha256"] != row["sha256"]:
@@ -299,7 +302,7 @@ class Records:
 
     def history(self, model):
         m = self.model(model)
-        histories = {"trajectory": log_rows(m / "epochs.jsonl")}
+        histories = {"trajectory": log_rows(m / "epochs.jsonl"), "steps": log_rows(m / "steps.jsonl")}
         init = self.root / key(self.config["baseline"])
         baseline = None
         if (init / "result.json").is_file():
@@ -337,7 +340,7 @@ class Records:
             raise ValueError("当前策略没有使用这组参考轨迹")
         return self.root / uid
 
-    def progress(self):
+    def progress(self, active=None):
         running = []
         now = time.time()
         for prefix in ("WLD-RUA-", "WLD-PPO-"):
@@ -346,12 +349,13 @@ class Records:
                 for p in catalog(self.root, prefix, "progress.json")
                 if not (p / "epochs.jsonl").exists()
             ]:
-                if (folder / "result.json").exists():
+                current = (active or {}).get("output") == folder.name
+                if (folder / "result.json").exists() and not current:
                     continue
                 fp = folder / "progress.json"
                 log = folder / "epochs.jsonl"
                 src = fp if fp.exists() else log
-                if now - src.stat().st_mtime > 180:
+                if not current and now - src.stat().st_mtime > 180:
                     continue
                 hist = log_rows(log)
                 running.append(
@@ -360,6 +364,7 @@ class Records:
                         "last": read(fp) if fp.exists() else (hist or [{}])[-1],
                         "stages": len(hist),
                         "history": hist,
+                        "steps": log_rows(folder / "steps.jsonl")[-300:],
                     }
                 )
         return running

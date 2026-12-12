@@ -17,9 +17,11 @@ from ... import ROOT
 from ..files import digest, inside, key, load_rows, read, save
 
 
-def training_text(rec, directory):
+def training_text(rec, directory, include=None):
     """Use reviewed train split captions. Never promote a visual proxy to a motion label."""
     rows = load_rows(rec.archive / "text.jsonl")
+    if include is not None:
+        rows = [row for row in rows if row["id"] in include]
     used = []
     for row in rows:
         if row["split"] != "train":
@@ -37,7 +39,7 @@ def training_text(rec, directory):
                 for n in notes
             )
             row["revisions"] = [n["revision"] for n in notes]
-    if not used:
+    if not used and include is None:
         return rec.archive
     directory.mkdir()
     for row in rows:
@@ -151,7 +153,7 @@ class Jobs:
 
     def start(self, body):
         job = body.get("job")
-        if job not in ("extract", "generate", "train", "ppo"):
+        if job not in ("extract", "generate", "train", "ppo", "pilot"):
             raise ValueError("未知研究操作")
         with self.lock:
             if self.active is not None:
@@ -163,6 +165,7 @@ class Jobs:
                 "status": "running",
                 "start": now / 1e9,
                 "source": key(body.get("id", "model")),
+                "total": body.get("iterations") or body.get("epochs"),
             }
             self.thread = threading.Thread(target=self.run, args=(body, str(now)), daemon=True)
             self.thread.start()
@@ -177,7 +180,7 @@ class Jobs:
         with self.lock:
             active = dict(self.active) if self.active else None
             recent = list(self.recent)
-        runs = self.rec.progress()
+        runs = self.rec.progress(active)
         return {"active": active, "recent": recent, "running": runs, "now": time.time()}
 
     def command(self, output, *args):
@@ -228,6 +231,10 @@ class Jobs:
             return out.name
         if not (rec.base / "model.safetensors").is_file():
             raise ValueError("此服务器未挂载 Fast-RUA 基础模型")
+        if body["job"] == "pilot":
+            from .pilot import run
+
+            return run(self, directory)
         common = ["--data", rec.dataset, "--base", rec.base, "--device", "cuda", "--fraction", ".305"]
         if body["job"] == "train":
             epochs = quantity(body, "epochs", 1, 30)

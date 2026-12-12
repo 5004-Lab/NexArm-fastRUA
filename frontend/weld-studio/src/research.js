@@ -163,6 +163,7 @@ export function useRecord(page, query) {
   return { data, error, loading, reload: () => refresh.value++ }
 }
 export const jobLabels = {
+  pilot: '小样本训练',
   extract: '视频分析',
   generate: '参考轨迹生成',
   train: '联合微调',
@@ -184,7 +185,7 @@ export async function poll() {
     const done = jobs.recent.find((x) => x.id === studio.busy?.id)
     if (done) {
       recent.value = done
-      if (done.status === 'complete') {
+      if (done.status === 'complete' && done.job !== 'pilot') {
         await load()
         if (done.job === 'generate' && studio.history.generated.includes(done.output))
           studio.generated = done.output

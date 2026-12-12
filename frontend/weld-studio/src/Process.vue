@@ -1,73 +1,52 @@
 <script setup>
-defineProps({ steps: Array, lead: String, problem: String })
-function reveal(name) {
-  document.getElementById(name)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-}
+defineProps({ goal: String, problem: String, input: String, output: String })
 </script>
 <template>
-  <p class="research-brief"><b>目标</b> {{ lead }}<br /><b>难点</b> {{ problem }}</p>
-  <div class="progress-nav" role="navigation" aria-label="研究步骤">
-    <button v-for="([key, title], i) in steps" :key="key" @click="reveal(key)">
-      <b>0{{ i + 1 }}</b
-      >{{ title }}
-    </button>
-  </div>
+  <dl class="module-io" aria-label="研究模块">
+    <div
+      v-for="[k, v] of [
+        ['目标', goal],
+        ['难点', problem],
+        ['输入', input],
+        ['输出', output],
+      ]"
+      :key="k"
+    >
+      <dt>{{ k }}</dt>
+      <dd>{{ v }}</dd>
+    </div>
+  </dl>
 </template>
 <style scoped>
-.research-brief {
-  max-width: 52em;
-  font-size: 18px;
-  color: #385571;
-  line-height: 1.85;
-}
-.research-brief b {
-  margin-right: 9px;
+.module-io {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 9px 25px;
+  color: #314d63;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  margin: 17px 0 24px;
+  padding: 17px 0;
   font-size: 17px;
-  color: #193f5e;
+  line-height: 1.55;
 }
-.progress-nav {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  margin: 23px 0 28px;
-  border-block: 1px solid var(--line);
-  padding: 12px 0;
-  gap: 12px;
+.module-io div {
+  display: grid;
+  grid-template-columns: 3em auto;
 }
-.progress-nav button {
-  position: relative;
-  flex: 1;
-  min-width: max-content;
-  text-align: left;
-  border: 0;
-  background: none;
-  padding: 4px 0;
-  font-size: 17px;
-  font-weight: 500;
+.module-io dt {
+  font-weight: 600;
+  color: var(--navy);
 }
-.progress-nav button b {
-  font: italic 20px Georgia;
-  color: #0067a5;
-  margin-right: 11px;
+.module-io dd {
+  margin: 0;
 }
-.progress-nav button:not(:last-child)::after {
-  content: '⟶';
-  position: absolute;
-  right: 10%;
-  color: #7f9aaf;
+.module-io div:nth-child(n + 3) dt {
+  color: #007572;
 }
-@media (max-width: 1100px) {
-  .progress-nav button:not(:last-child)::after {
-    display: none;
-  }
-}
-@media (max-width: 660px) {
-  .progress-nav button {
-    flex-basis: 45%;
-    font-size: 16px;
-  }
-  .research-brief {
-    font-size: 17px;
+@media (max-width: 1050px) {
+  .module-io {
+    grid-template-columns: 1fr;
   }
 }
 </style>
