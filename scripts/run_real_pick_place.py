@@ -19,7 +19,8 @@ from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
                             matching_masks,outside_container,segment_target,PICK_LABELS)
 from nexarm_fastrua.real_trace import picture as trace_picture
 from nexarm_fastrua.visual_transfer import LABEL, literal_transfer, parts as visual_parts
-from nexarm_fastrua.run_evidence import (scene_request,parse_scene_reply,cell_issue,measure_region,
+from nexarm_fastrua.aperture import placement
+from nexarm_fastrua.run_evidence import (scene_request,parse_scene_reply,cell_issue,
                                          same_region,external_confirmation,object_remains,full_mask)
 from nexarm_fastrua.bridge_motion import PRECISION_TICKS
 from nexarm_fastrua.oriented_grasp import roll_options,contact_errors
@@ -380,6 +381,7 @@ class PickPlace(Hover):
         self.container_rim_z=None
         self.container_reference_rgb=None
         self.destination_anchor=None
+        self.placement_issue=''
         self.source_reference=None
         self.lift_checked=False
         self.pick_missed=False
@@ -851,6 +853,16 @@ class PickPlace(Hover):
             state=self.robot.state()
             self.robot.check_joint_readiness(state)
             self.lift[2]=max(self.lift[2],self.container_rim_z+.14)
+        if (self.destination_anchor or {}).get('inner_rim'):
+            polygon=np.asarray(self.container_opening,np.float32)
+            if cv2.pointPolygonTest(polygon,tuple(self.grasp[:2]),False)>=0:
+                raise ScenePoseError('抓取点落在放置区域内，无法独立定位待抓物，未开始抓取。')
+        if (self.destination_anchor or {}).get('inner_rim') and self.contact.get('length_m'):
+            outline=np.asarray(self.container_opening)
+            span=float(np.linalg.norm(outline[:,None,:]-outline[None,:,:],axis=-1).max())
+            if self.contact['length_m']>span:
+                raise ScenePoseError(f"已定位开口，物体当前横向长度约 {self.contact['length_m']*1000:.0f} mm，"
+                                     f"开口最大跨度约 {span*1000:.0f} mm。需要调整物体朝向后插入，不能直接松爪。")
         emit(phase='planning_route',note='预先检查接近、下探、离桌、抬升和放置路线。')
         started=time.monotonic()
         route,pitch=self.approach_plan(state,np.asarray(state['tcp'])/1000)
@@ -922,7 +934,7 @@ class PickPlace(Hover):
         for _ in self.nearby_views('容器开口'):
             if self.verified_container_opening() is not None:
                 return
-        raise ScenePoseError(f'已解析放置目标 {self.destination}，多个视角仍未测得有效的三维放置区域')
+        raise ScenePoseError(f'放置目标 {self.destination}：{self.placement_issue or "多视角未确认放置区域"}')
 
     def verified_container_opening(self):
         """Acquire fresh opening geometry or revalidate a previous measurement."""
@@ -1177,10 +1189,26 @@ class PickPlace(Hover):
         with Sam3Client(self.robot.config['sam3_url'],timeout_s=30) as sam:
             masks=segment_target(sam,f.rgb,'object' if self.scene_transfer else self.destination,
                                  wrist=True,refinement=self.destination_anchor is not None)
+            match,masks,mouths=placement(sam,f,t,masks,self.destination!='green container',
+                                         anchor=self.destination_anchor)
         trace_picture(f.rgb,f'SAM3 · {self.destination}',masks=masks)
-        match=measure_region(f,t,masks,self.destination!='green container',self.destination_anchor)
-        if not match and masks:
-            emit(phase='perception',note='放置区域不完整或与原目标不符，保留原测量并重新取景。')
+        if mouths:
+            trace_picture(f.rgb,'SAM3 · 放置区域内沿',masks=mouths)
+        if match and mouths:
+            emit(phase='perception',note='按完整内沿和实测边缘高度确定三维放置中心。',
+                 rim_samples=match[1],center_xyz=match[0]['center'])
+        if not match:
+            if not masks:
+                self.placement_issue='未识别到与描述匹配的放置目标'
+            elif mouths and not any(full_mask(m.mask) for m in mouths):
+                self.placement_issue='开口本身被画面裁切，需将完整开口移入视野'
+            elif self.destination_anchor is not None:
+                self.placement_issue='复测未能确认抓取前的放置区域'
+            elif mouths:
+                self.placement_issue='已识别内沿，边缘有效深度不足或分布不稳定'
+            else:
+                self.placement_issue='已找到目标，但未定位到完整开口或可用放置面'
+            emit(phase='perception',note=self.placement_issue)
         return match[:3] if match else None
 
     def set_jaws(self,state,goal,*,closing=False):

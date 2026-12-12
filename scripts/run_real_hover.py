@@ -23,6 +23,7 @@ from nexarm_fastrua.console import (Console, MotionRefused, SettledShortfall, Tr
 from nexarm_fastrua.cameras import Cameras
 from nexarm_fastrua.grasp_geometry import block_grasp
 from nexarm_fastrua.run_evidence import measure_region, full_mask
+from nexarm_fastrua.aperture import placement
 from nexarm_fastrua.oriented_grasp import oriented_contact
 from nexarm_fastrua.tabletop_tools import measure_handle
 from nexarm_fastrua.target_order import choose_target, refined_target
@@ -102,15 +103,27 @@ def locate(console,cameras,config,*,block='green block',destination='green conta
         frame=cameras.capture('head',refresh=True)
     _,transform=cameras.calibration(frame=frame)
     k=frame.metadata['intrinsics']
+    measurement=None
+    mouths=[]
     if regions is not None:
         masks,containers=[regions[0]],[regions[1]]
     else:
         with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
             masks=segment_target(sam,frame.rgb,block,wrist=True,refinement=grasp_refinement)
             containers=[] if grasp_refinement else segment_target(sam,frame.rgb,destination,wrist=True)
+            if containers:
+                measurement,containers,mouths=placement(sam,frame,transform,containers,
+                                                       destination!='green container',sources=masks)
     trace_picture(frame.rgb,f'SAM3 · {block} · D405',masks=masks)
     if not grasp_refinement:
         trace_picture(frame.rgb,f'SAM3 · {destination}',masks=containers)
+    if mouths:
+        trace_picture(frame.rgb,'SAM3 · 放置区域内沿',masks=mouths)
+        # The same shape term may have returned the receiving body as a pick.
+        masks=outside_container(masks,container_footprint(containers))
+        if measurement:
+            emit(phase='perception',note='已分离抓取物和放置区域，使用开口边沿的实测深度。',
+                 rim_samples=measurement[1],center_xyz=measurement[0]['center'])
     # Two prompts can label the same region. Do not treat that region as
     # evidence for a container pose or for a block inside the container.
     conflicting=[item for item in containers if any(matching_masks(item.mask,part.mask) for part in masks)]
@@ -132,9 +145,10 @@ def locate(console,cameras,config,*,block='green block',destination='green conta
     if conflicting:
         masks=[part for part in masks if not any(matching_masks(item.mask,part.mask) for item in conflicting)]
         containers=[item for item in containers if not any(item is conflict for conflict in conflicting)]
-        emit(phase='perception',note='积木与容器提示返回重合分割，需用不同视角重新确认。')
+        emit(phase='perception',note='抓取物与放置目标分割重合，需用不同视角重新确认。')
     frame.metadata.pop('scene_container',None)
-    measurement=measure_region(frame,transform,containers,destination!='green container')
+    if not mouths and (measurement is None or not any(b is measurement[3] for b in containers)):
+        measurement=measure_region(frame,transform,containers,destination!='green container')
     if measurement:
         frame.metadata['scene_container']=measurement[0]
         containers=[measurement[3]]
@@ -147,6 +161,10 @@ def locate(console,cameras,config,*,block='green block',destination='green conta
         if not any(matching_masks(item.mask,other.mask) for other in distinct):
             distinct.append(item)
     outside_masks=distinct
+    if require_grasp and not containers and len(distinct)>1 and not tool:
+        complete=[m for m in distinct if full_mask(m.mask)]
+        if complete:
+            outside_masks=complete
     if len(outside_masks)>1 and not grasp_refinement and not tool:
         external=cameras.capture('external')
         with Sam3Client(config['sam3_url'],timeout_s=30) as sam:

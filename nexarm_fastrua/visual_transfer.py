@@ -86,7 +86,10 @@ def prompts(noun):
     for suffix, options in aliases.items():
         if noun==suffix or noun.endswith(' '+suffix):
             for other in options:
-                yield noun[:-len(suffix)]+other
+                # Preserve modifiers but avoid repeated shape words in paraphrases.
+                prefix = noun[:-len(suffix)].split()
+                substitute = other.split()
+                yield ' '.join([word for word in prefix if word not in substitute] + substitute)
             break
 
 
