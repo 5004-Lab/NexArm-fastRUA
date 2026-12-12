@@ -12,6 +12,10 @@ python scripts/run_task_studio.py --port 8794
 
 焊接仿真只需本地 CPU。可以用项目虚拟环境，或运行 `python -m pip install "numpy>=1.26,<3"`。三维视图需浏览器支持 WebGL 2。详见[焊接实验说明](WELDING.md)。更新包中对应文件为 `source/docs/WELDING.md`。
 
+### 焊工示范与混合训练
+
+板面对角焊等七种接头可自由划分训练与留出组。视频页可在浏览器提取亮区投影、拟合和续训轨迹技能。公开示范生成图文样本需要 OpenCV，可安装 `python -m pip install "opencv-python-headless>=4.11,<5"`。已有项目环境可直接使用。详见 [实验设计及素材署名](WELD_SKILLS.md)，更新包内相应文件位于 `source/docs/WELD_SKILLS.md`。
+
 ## 从任务到数据
 
 部署后在原控制台打开 **强化学习 → 任务设计**。选择任务卡片可浏览不同说法、采集要点和指标。首次显示的是任务库标注。点击“解析指令”后显示实际解析来源和步骤。“填入真机页”只把文本带入输入框。真机页“仅解析”产生绑定原文的十分钟预览，修改指令会使预览失效。

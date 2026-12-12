@@ -121,6 +121,13 @@ class TrainingLab:
             ids=options.get('tasks')
             if not isinstance(ids,list) or not ids or not all(key in [t['id'] for t in TASKS] for key in ids):
                 raise ValueError('请选择任务类型')
+        elif source=='welding':
+            keys=options.get('skills')
+            if options.get('reviewed') is not True or not isinstance(keys,list) or not 1<=len(keys)<=100:
+                raise ValueError('请勾选已审核的视频示范版本')
+            from .weld_skill import BASE
+            for key in keys:
+                at(BASE,key)
         elif source=='reviewed':
             rows=options.get('rows')
             if not isinstance(rows,list) or not rows:

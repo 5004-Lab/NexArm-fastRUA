@@ -38,7 +38,7 @@ def disturbances(fixture,domain,index,count):
     return initial*noise,lag,response,drift*noise*SCALE,sensor*noise
 
 
-def rollout(f,weights,domain,index,count,*,record=False,stop=lambda:None):
+def rollout(f,weights,domain,index,count,*,record=False,stop=lambda:None,controller=None):
     """Batched policies x scenarios. Observation precedes correction and recorded pose follows it."""
     weights=np.asarray(weights,dtype=float).reshape(-1,5,3)
     if not np.isfinite(weights).all():
@@ -66,7 +66,8 @@ def rollout(f,weights,domain,index,count,*,record=False,stop=lambda:None):
         observed=err/SCALE+sensor[k]
         integral=np.clip(integral*.985+observed*f.dt,-2.,2.)
         obs=np.stack((observed,vel/velocity_limit,integral),axis=-1)
-        action=np.tanh((obs*weights[:,None,:,:]).sum(axis=-1))
+        logits=(obs*weights[:,None,:,:]).sum(axis=-1)
+        action=np.tanh(logits) if controller is None else controller(f,k,obs,logits,last)
         delta=action-last
         force=action*velocity_limit*response+drift[k]
         force[:,:,0]-=f.cfg['speed']*.045

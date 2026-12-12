@@ -154,12 +154,19 @@ export function stage(host) {
     setTrace(null);
     view(mode);
   }
-  function setTrace(t) {
+  let comparisons=[];
+  function setTrace(t,others=[]) {
+    for (const line of comparisons) discard(line);
+    comparisons=others.map(({tcp,color})=>{
+      const line=polyline(tcp,color,0);
+      group.add(line);
+      return line;
+    });
     if (path) discard(path);
     trace=t;
     path=null;
     if(t) {
-      path=polyline(t.tcp,0xf3751b,0);
+      path=polyline(t.tcp,t.color??0xf3751b,0);
       group.add(path);
     }
   }
@@ -169,6 +176,7 @@ export function stage(host) {
     tool.quaternion.setFromUnitVectors(up,V(...(trace?trace.axis[i]:model.axis[j])).normalize());
     ball.position.copy(tool.position);
     if (path) path.geometry.setDrawRange(0,i+1);
+    for(const line of comparisons) line.geometry.setDrawRange(0,Math.min(i+1,line.geometry.attributes.position.count));
     const pos=pointer.geometry.attributes.position;
     pos.setXYZ(0,...model.root[j]);
     pos.setXYZ(1,...tool.position.toArray());

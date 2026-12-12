@@ -136,7 +136,7 @@ def build(folder,options):
     stats=Counter()
     meta=dict(id=folder.name,source=source,state='building',started=time.time(),
               name=options['name'],validation=options['validation'],suite=options.get('suite',''),
-              format='actions' if source=='simulation' else 'planner',seed=42)
+              format={'simulation':'actions','welding':'welding'}.get(source,'planner'),seed=42)
     last=0
     def report(phase,index,total,counts):
         nonlocal last
@@ -148,6 +148,9 @@ def build(folder,options):
         report('读取来源',0,0,stats)
         if source=='simulation':
             samples=simulation_samples(folder,options.get('suite'),stats,report)
+        elif source=='welding':
+            from .weld_skill import skill_samples
+            samples=skill_samples(options,stats,report,folder)
         else:
             rows=list(seeds(options['tasks'])) if source=='templates' else options['rows']
             stats['input']=len(rows)

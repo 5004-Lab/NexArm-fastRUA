@@ -215,6 +215,7 @@ def application(base,host,port,sim_port=18881,*,history_database=None,console_so
             filename={'/fastrua/':'index.html','/fastrua/app.js':'app.js','/fastrua/style.css':'style.css','/fastrua/shell.css':'shell.css','/fastrua/real/':'real.html','/fastrua/real.js':'real.js','/fastrua/real.css':'real.css',
                       CAL_PAGE:'calibration.html',CAL_PAGE+'calibration.js':'calibration.js',CAL_PAGE+'calibration.css':'calibration.css',
                       '/fastrua/plans.js':'plans.js','/fastrua/rl/lab.js':'lab.js','/fastrua/rl/lab.css':'lab.css',
+                      **{'/fastrua/rl/'+f:f for f in ('weld-lab.js','weld-lab.css','mig.webm','mig-track.json')},
                       '/fastrua/rl/weld.js':'weld.js','/fastrua/rl/weld.css':'weld.css',
                       '/fastrua/rl/weld3d.js':'weld3d.js','/fastrua/rl/weld-three.js':'weld-three.js',
                       '/fastrua/rl/':'rl.html','/fastrua/rl/app.js':'rl.js','/fastrua/rl/style.css':'rl.css'}.get(path)
@@ -223,7 +224,7 @@ def application(base,host,port,sim_port=18881,*,history_database=None,console_so
             page={'index.html':'simulation','real.html':'real','calibration.html':'calibration','rl.html':'reinforcement'}.get(filename)
             data=render_shell(file.read_text(encoding='utf-8'),page).encode() if page else file.read_bytes()
             self.send_response(200)
-            self.send_header('Content-Type',{'html':'text/html; charset=utf-8','js':'text/javascript; charset=utf-8','css':'text/css; charset=utf-8'}[filename.rsplit('.',1)[-1]])
+            self.send_header('Content-Type',{'html':'text/html; charset=utf-8','js':'text/javascript; charset=utf-8','css':'text/css; charset=utf-8','webm':'video/webm','json':'application/json'}[filename.rsplit('.',1)[-1]])
             self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-cache');self.end_headers()
             if self.command!='HEAD':self.wfile.write(data)
 
@@ -260,6 +261,7 @@ def application(base,host,port,sim_port=18881,*,history_database=None,console_so
                     return self.reply(200,real.start(body.get('task'),body.get('preview_id')) if self.path.endswith('/start') else real.stop())
                 except (ValueError,OSError) as error:return self.reply(409,{'error':str(error)})
             if self.path in ('/fastrua/api/rl/lab/build','/fastrua/api/rl/lab/train','/fastrua/api/rl/lab/stop',
+                             '/fastrua/api/rl/weld/mix/start','/fastrua/api/rl/weld/mix/stop','/fastrua/api/rl/weld/skill/learn',
                              '/fastrua/api/rl/weld/scene','/fastrua/api/rl/weld/start','/fastrua/api/rl/weld/stop'):
                 try:size=int(self.headers.get('Content-Length','0'))
                 except ValueError:size=0

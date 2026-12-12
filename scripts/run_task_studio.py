@@ -12,6 +12,8 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from nexarm_fastrua import ROOT
 from nexarm_fastrua.lab_service import TrainingLab, artifact
 from nexarm_fastrua.weld_service import WeldLab
+from nexarm_fastrua.weld_mix_service import MixedLab
+from nexarm_fastrua.weld_skill import Skills
 from nexarm_fastrua.task_catalog import TASKS, SIM_TASKS
 from nexarm_fastrua.task_plans import parse_task
 from nexarm_fastrua.workbench_shell import brand
@@ -19,7 +21,8 @@ from nexarm_fastrua.workbench_shell import brand
 WEB=ROOT/'nexarm_fastrua/web'
 LAB='/fastrua/api/rl/lab/'
 WELD='/fastrua/api/rl/weld/'
-STATIC={'/fastrua/shell.css':'shell.css','/fastrua/rl/style.css':'rl.css',
+STATIC={**{'/fastrua/rl/'+f:f for f in ('weld-lab.js','weld-lab.css','mig.webm','mig-track.json')},
+        '/fastrua/shell.css':'shell.css','/fastrua/rl/style.css':'rl.css',
         '/fastrua/rl/app.js':'rl.js','/fastrua/plans.js':'plans.js',
         '/fastrua/rl/lab.js':'lab.js','/fastrua/rl/lab.css':'lab.css',
         '/fastrua/rl/weld.js':'weld.js','/fastrua/rl/weld.css':'weld.css',
@@ -53,13 +56,29 @@ class Studio(BaseHTTPRequestHandler):
             html=html.replace('<!-- workbench-brand -->',brand().replace('/#control','#tasks'))
             return self.respond(html.replace('<body>','<body data-local>').encode(),mime='text/html')
         if path in STATIC:
-            return self.respond((WEB/STATIC[path]).read_bytes(),mime='text/css' if path.endswith('.css') else 'text/javascript')
+            mime={'css':'text/css','webm':'video/webm','json':'application/json'}.get(path.split('.')[-1],'text/javascript')
+            return self.respond((WEB/STATIC[path]).read_bytes(),mime=mime)
         if path=='/fastrua/api/session':
             return self.respond({'key':self.server.key})
         if path=='/fastrua/api/catalog':
             return self.respond({'tasks':TASKS,'suites':SIM_TASKS})
         if path==LAB+'status':
             return self.respond(self.server.lab.status(params.get('run_id'),params.get('dataset')))
+        if path.startswith((WELD+'mix/',WELD+'skill/')) and path!=WELD+'mix/file':
+            try:
+                if path==WELD+'mix/status':
+                    return self.respond(self.server.mixed.status(params.get('id')))
+                if path==WELD+'mix/replay':
+                    return self.respond(self.server.mixed.replay(params['id'],params['joint'],float(params['noise']),
+                                                                 int(params['seed']),int(params['episode'])))
+                if path==WELD+'skill/list':
+                    return self.respond(self.server.skills.list())
+                if path==WELD+'skill/get':
+                    return self.respond(self.server.skills.get(params['id']))
+                if path==WELD+'skill/replay':
+                    return self.respond(self.server.skills.simulate(params['id'],params['joint'],params.get('mix'),self.server.mixed))
+            except (ValueError,TypeError,OSError,KeyError,ImportError) as exc:
+                return self.respond({'error':str(exc)},422)
         if path==WELD+'status':
             return self.respond(self.server.weld.status(params.get('id')))
         if path==WELD+'episode':
@@ -67,9 +86,10 @@ class Studio(BaseHTTPRequestHandler):
                 return self.respond(self.server.weld.episode(params['id'],int(params['index'])))
             except (ValueError,OSError,KeyError):
                 return self.respond({'error':'仿真回合不存在'},404)
-        if path==WELD+'file' or (path==LAB+'file' and params.get('kind') in ('dataset','train','val')):
+        if path in (WELD+'file',WELD+'mix/file') or (path==LAB+'file' and params.get('kind') in ('dataset','train','val')):
             try:
-                file=(self.server.weld.file(params.get('id'),params.get('kind')) if path==WELD+'file'
+                lab=self.server.mixed if path==WELD+'mix/file' else self.server.weld
+                file=(lab.file(params.get('id'),params.get('kind')) if path.startswith(WELD)
                       else artifact(params['kind'],params.get('id')))
                 stream=file.open('rb')
             except (ValueError,OSError):
@@ -96,6 +116,12 @@ class Studio(BaseHTTPRequestHandler):
             if not isinstance(data,dict):
                 raise ValueError('请求格式无效')
             weld=self.server.weld
+            if self.path==WELD+'mix/start':
+                return self.respond(self.server.mixed.start(data))
+            if self.path==WELD+'mix/stop':
+                return self.respond(self.server.mixed.stop(data.get('id')))
+            if self.path==WELD+'skill/learn':
+                return self.respond(self.server.skills.learn(data))
             if self.path==WELD+'scene':
                 return self.respond(weld.scene(data))
             if self.path==WELD+'start':
@@ -104,7 +130,7 @@ class Studio(BaseHTTPRequestHandler):
                 return self.respond(weld.stop(data.get('id')))
             if self.path=='/fastrua/api/real/plan':
                 return self.respond({'plan':parse_task(data.get('task'))})
-            if self.path==LAB+'build' and data.get('source') in ('templates','reviewed'):
+            if self.path==LAB+'build' and data.get('source') in ('templates','reviewed','welding'):
                 return self.respond(self.server.lab.create(data))
             self.respond({'error':'此操作需要服务器'},404)
         except ModuleNotFoundError:
@@ -121,5 +147,7 @@ if __name__=='__main__':
         server.key=secrets.token_urlsafe(32)
         server.lab=TrainingLab(local=True)
         server.weld=WeldLab()
+        server.mixed=MixedLab()
+        server.skills=Skills()
         print(f'http://127.0.0.1:{server.server_port}/fastrua/rl/',flush=True)
         server.serve_forever()

@@ -12,6 +12,8 @@
 
 在 **强化学习 → 焊接仿真** 中选择板面对角焊、斜向角焊等七种接头，查看三维轨迹、采集控制器示范，训练与回放残差策略。使用本地 CPU 即可运行。见[实验步骤、数据定义与对照结果](docs/WELDING.md)。
 
+在 **混合训练** 比较不同策略，留出未参加训练的接头。**焊工示范** 支持视频跟踪、示范增强、技能续训、联动三维回放与 Fast-RUA 多模态微调数据构建。详见[第二阶段实验与视频来源](docs/WELD_SKILLS.md)。公开演示视频 [MIG welding.webm](https://commons.wikimedia.org/wiki/File:MIG_welding.webm) 由 Chris MacDonald 拍摄，按 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) 使用。
+
 ## 两机部署
 
 | 角色 | 目录 | 入口 |

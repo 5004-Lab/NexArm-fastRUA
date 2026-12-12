@@ -9,6 +9,8 @@
   <link rel="stylesheet" href="/fastrua/rl/style.css">
   <link rel="stylesheet" href="/fastrua/rl/lab.css">
   <link rel="stylesheet" href="/fastrua/rl/weld.css">
+  <link rel="stylesheet" href="/fastrua/rl/weld-lab.css">
+  <script type="module" src="/fastrua/rl/weld-lab.js"></script>
   <script type="module" src="/fastrua/rl/weld.js"></script>
   <script src="/fastrua/plans.js" defer></script>
   <script src="/fastrua/rl/app.js" defer></script>
@@ -22,9 +24,106 @@
   <!-- workbench-nav -->
   <main class="rl-page">
     <nav class="lab-tabs" aria-label="实验流程">
-      <a href="#tasks">任务设计</a><a href="#weld">焊接仿真</a><a href="#rollouts">仿真采样</a><a href="#data">数据构建</a><a href="#train">微调与后训练</a><a href="#benchmark">下游评测</a>
+      <a href="#tasks">任务设计</a><a href="#weld">焊接仿真</a><a href="#mix">混合训练</a><a href="#skill">焊工示范</a><a href="#rollouts">仿真采样</a><a href="#data">数据构建</a><a href="#train">微调与后训练</a><a href="#benchmark">下游评测</a>
     </nav>
     <div id="lab-alert" class="rl-error" role="alert" hidden></div>
+    <section class="wl" data-pane="mix" hidden>
+      <header class="rl-heading rl-panel"><h1>多接头训练与泛化</h1><span class="w-tag">纯仿真 · 配对测试</span><label>实验记录 <select id="m-history"></select></label><a id="m-zip">下载实验 ZIP ↓</a></header>
+      <div class="wl-error" id="m-error" role="alert" hidden></div>
+      <div class="wl-grid">
+        <article class="rl-panel">
+          <header class="rl-heading"><h2>训练与留出</h2><button id="m-default">默认分组</button></header>
+          <div class="wl-pad">
+            <fieldset id="m-form">
+              <div id="m-joints" class="wl-checks"></div>
+              <small id="m-held"></small>
+              <div class="wl-fields"><label>初始种子<input id="m-first" type="number" min="0" max="9999900" value="2601"></label><label>重复次数<input id="m-repeat" type="number" min="1" max="8" value="5"></label><label>混合轮数<input id="m-epochs" type="number" min="1" max="30" value="8"></label></div>
+            </fieldset>
+            <div class="wl-row"><button class="wl-primary" id="m-start">启动混合训练</button><button id="m-stop" disabled>停止</button></div>
+            <progress id="m-progress" max="100" value="0"></progress><strong id="m-phase"></strong><small id="m-tally"></small>
+            <small>每轮打乱接头顺序，随机改变速度、间距与扰动。所有策略冻结后再评估未见接头。下方曲线和回放对应所选实验记录。</small>
+          </div>
+        </article>
+        <article class="rl-panel wl-stage">
+          <header class="rl-heading"><h2>三维配对回放</h2><div class="wl-row"><select id="m-joint" aria-label="回放接头"></select><select id="m-level" aria-label="扰动倍率"></select><button data-fit>重置</button><button data-zoom>放大</button></div></header>
+          <div class="wl-space"><div id="m-3d"></div><div class="wl-caption" id="m-cap"></div></div>
+          <div class="wl-pad">
+            <div class="wl-row"><select id="m-method" aria-label="主策略"></select><select id="m-seed" aria-label="回放种子"></select><select id="m-episode" aria-label="回合"></select><button id="m-traces">逐帧 CSV ↓</button></div>
+            <div class="wl-row"><button id="m-play">播放</button><input type="range" id="m-frame" min="0" max="71" value="14" aria-label="回放时间"><output id="m-time"></output></div>
+          </div>
+        </article>
+        <article class="rl-panel">
+          <header class="rl-heading"><h2>训练与起步表现</h2><select id="m-metric"><option value="reward">验证奖励</option><option value="entry">起步 RMSE</option><option value="entry_jitter">起步抖动</option><option value="passed">合格率</option></select></header>
+          <div class="wl-pad">
+            <div id="m-leg" class="wl-leg"></div>
+            <div id="m-learning" class="wl-plot"></div>
+            <div class="wl-row"><b>当前回合 · 位置误差</b><select id="m-window"><option value="8">起步 16 mm</option><option value="72">全程 144 mm</option></select></div>
+            <div id="m-errors" class="wl-plot"></div>
+            <b>当前回合 · 动作二阶差分</b>
+            <div id="m-jitter" class="wl-plot"></div>
+          </div>
+        </article>
+      </div>
+      <article class="rl-panel">
+        <header class="rl-heading"><h2>算法对比</h2><span id="m-scope"></span><small>按接头汇总所有种子与回合 · 选行切换回放</small></header>
+        <div class="rl-table"><table><thead><tr><th>策略</th><th>合格回合</th><th>起步 RMSE / mm</th><th>起步抖动</th><th>全程 RMSE / mm</th><th>全程抖动</th><th>枪轴 P95 / °</th><th>接触</th></tr></thead><tbody id="m-scores"></tbody></table></div>
+        <div class="wl-pad"><div class="wl-row"><b>跨接头泛化</b><select id="m-compare"><option value="passed">合格率 (%)</option><option value="entry">起步 RMSE (mm)</option><option value="entry_jitter">起步抖动</option><option value="rmse">全程 RMSE (mm)</option></select><small>蓝色底纹为未见接头 · 点击切换接头</small></div><div class="wl-matrix" id="m-matrix"></div>
+        <small>抖动为归一化修正动作二阶差分的均方根，未测实体振动。单缝 ARS 只用训练组第一种接头，混合策略用所有勾选接头。验证曲线按已完成该轮的种子取均值，最终比较看独立测试集。</small></div>
+      </article>
+    </section>
+    <section class="wl" data-pane="skill" hidden>
+      <header class="rl-heading rl-panel"><h1>焊工视频示范与技能学习</h1><span class="w-tag">二维观测 · 仿真迁移</span><label>技能版本 <select id="h-history"></select></label><button id="h-export">轨迹与权重 JSON ↓</button></header>
+      <div class="wl-error" id="h-error" role="alert" hidden></div>
+      <div class="wl-human">
+        <article class="rl-panel">
+          <header class="rl-heading"><h2>01　示范观测</h2><div class="wl-row"><button id="h-sample">公开示范</button><button id="h-import">选本地视频</button><input id="h-file" type="file" accept="video/*" hidden></div></header>
+          <div class="wl-film"><video muted playsinline id="h-video"></video><canvas id="h-overlay"></canvas></div>
+          <div class="wl-pad">
+            <div class="wl-row"><button id="h-play">播放</button><input type="range" id="h-frame" min="0" step=".04" max="37" aria-label="视频进度"><output id="h-time"></output><label class="wl-sync"><input type="checkbox" id="h-sync" checked>联动三维</label></div>
+            <small id="h-credit"><a href="https://commons.wikimedia.org/wiki/File:MIG_welding.webm" target="_blank" rel="noopener">MIG welding.webm</a> · Chris MacDonald · <a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener">CC BY 3.0</a> · 原片静音回放，叠加弧光中心投影</small>
+            <div class="wl-fields"><label>片段起点 s<input type="number" id="h-lo" step=".04" min="0" value="4.4"></label><label>终点 s<input type="number" id="h-hi" step=".04" min="0" value="30.12"></label><button id="h-extract">提取亮区</button></div>
+            <small id="h-track"></small>
+          </div>
+        </article>
+        <article class="rl-panel">
+          <header class="rl-heading"><h2>02　过程与经验</h2><span class="w-tag">分段可调</span></header>
+          <div class="wl-pad">
+            <label>示范名称<input id="h-name" value="MIG 公开示范" maxlength="64"></label>
+            <div class="wl-fields"><label>映射接头<select id="h-source"></select></label><label>起始段占比 %<input id="h-b1" type="number" value="15"></label><label>末段开始 %<input id="h-b2" type="number" value="85"></label></div>
+            <small>按片段时间分段，点击阶段名定位视频。补充观察条件、应对动作与原因。未标注的意图保持未知。</small>
+            <div id="h-notes"></div>
+            <small>亮区中心是投影代理。无法从单目视频确定真实深度、枪角或工艺参数。</small>
+          </div>
+        </article>
+        <article class="rl-panel">
+          <header class="rl-heading"><h2>03　Aug 与策略拟合</h2></header>
+          <div class="wl-pad">
+            <label>基础技能<select id="h-parent"></select></label>
+            <div class="wl-fields"><label>增强条数<input id="h-count" type="number" value="24" min="0" max="64"></label><label>随机种子<input id="h-rng" type="number" value="91"></label><button id="h-learn" class="wl-primary">学习技能</button></div>
+            <small>轨迹旋转、平移、缩放、局部变速与观测扰动。按焊缝方向归一化，拟合相位与横向偏移。选择基础技能可用新示范续训。</small>
+            <div id="h-leg" class="wl-leg"></div><div id="h-path" class="wl-plot"></div><div id="h-tempo" class="wl-plot"></div>
+            <div id="h-compare"></div><small id="h-fit"></small>
+          </div>
+        </article>
+      </div>
+      <div class="wl-human wl-lower">
+        <article class="rl-panel wl-stage">
+          <header class="rl-heading"><h2>04　技能迁移 · 三维回放</h2><div class="wl-row"><select id="h-joint" aria-label="迁移接头"></select><select id="h-mix" aria-label="跟踪策略"></select><button data-fit>重置</button><button data-zoom>放大</button></div></header>
+          <div class="wl-space"><div id="h-3d"></div><div class="wl-caption"><b id="h-synced"></b><span id="h-cap"></span></div></div>
+          <div class="wl-pad"><div class="wl-row"><button id="h-run">仿真播放</button><input type="range" id="h-step" min="0" max="71" value="28" aria-label="技能回放"><output id="h-pos"></output></div><small id="h-sim"></small></div>
+        </article>
+        <article class="rl-panel">
+          <header class="rl-heading"><h2>05　Fast-RUA 经验微调数据</h2></header>
+          <div class="wl-pad">
+            <small>勾选已审核版本，同一来源保留一个。公开示范每段提取三帧，结合投影点学习节奏、偏移与标注。个人视频仅用坐标和文字。按源视频分组，增强副本不计作独立视频。</small>
+            <div id="h-review" class="wl-checks"></div>
+            <button id="h-build" class="wl-primary">构建已审核 SFT 数据集</button><output id="h-built"></output>
+            <div class="wl-row"><a href="#data">查看数据版本 →</a><a href="#train">微调与后训练 →</a></div>
+            <small>当前页拟合轨迹策略，4B LoRA 需在模型服务器另行启动。仅用于仿真研究。</small>
+          </div>
+        </article>
+      </div>
+    </section>
     <section data-pane="weld" id="weld-panel" hidden>
       <header class="w-bar">
         <h1>焊缝跟踪实验</h1><span class="w-tag">纯仿真 · 无引弧</span>

@@ -50,7 +50,7 @@
   }
   function route() {
     pane=location.hash.slice(1) || (location.search.includes('id=')?'rollouts':'tasks');
-    if (!['tasks','rollouts','data','train','benchmark','weld'].includes(pane)) pane='tasks';
+    if (!['tasks','rollouts','data','train','benchmark','weld','mix','skill'].includes(pane)) pane='tasks';
     if (local && pane==='rollouts') pane='tasks';
     document.querySelectorAll('[data-pane]').forEach(el=>el.hidden=el.dataset.pane!==pane);
     document.querySelectorAll('.lab-tabs a').forEach(el=>{

@@ -149,14 +149,17 @@ class WeldLab:
                     raise ValueError('示范与训练配置不同，请载入所选示范的配置，或选择从零训练')
             elif action!='evaluate' or previous['action']!='train':
                 raise ValueError('数据或策略类型不匹配')
+        return self.launch(cfg,action,source=source,updates=updates if action=='train' else 0,
+                           count=count if action=='collect' else 0)
+
+    def launch(self,cfg,action,**extra):
         with self.lock:
             if self.active:
                 raise ValueError('已有焊缝实验运行中')
             folder=self.base/str(time.time_ns())
             folder.mkdir(parents=True)
             record=dict(id=folder.name,config=cfg,engine=ENGINE,action=action,started=time.time(),
-                        source=source,state='running',phase='构建三维工件',progress=0,updates=updates if action=='train' else 0,
-                        count=count if action=='collect' else 0,curve=[])
+                        state='running',phase='构建三维工件',progress=0,curve=[],**extra)
             write(folder/'state.json',record)
             self.active=folder.name
             self.cancel.clear()
@@ -182,8 +185,10 @@ class WeldLab:
         finally:
             with self.lock:
                 record['finished']=time.time()
-                write(folder/'state.json',record)
-                self.active=None
+                try:
+                    write(folder/'state.json',record)
+                finally:
+                    self.active=None
 
     def execute(self,folder,record,update,stop):
         import numpy as np
@@ -284,3 +289,45 @@ def register_welding(app,lab):
     @app.post('/api/rl/weld/stop')
     def stop(body:dict):
         return call(lab.stop,body.get('id'))
+
+    from .weld_mix_service import MixedLab
+    from .weld_skill import Skills
+    mixed=MixedLab()
+    skills=Skills()
+
+    @app.get('/api/rl/weld/mix/status')
+    def mixed_status(id:str=''):
+        return mixed.status(id)
+
+    @app.post('/api/rl/weld/mix/start')
+    def mixed_start(body:dict):
+        return call(mixed.start,body)
+
+    @app.post('/api/rl/weld/mix/stop')
+    def mixed_stop(body:dict):
+        return call(mixed.stop,body.get('id'))
+
+    @app.get('/api/rl/weld/mix/replay')
+    def mixed_replay(id:str,joint:str,noise:float,seed:int,episode:int):
+        return call(mixed.replay,id,joint,noise,seed,episode)
+
+    @app.get('/api/rl/weld/mix/file')
+    def mixed_file(id:str,kind:str):
+        path=call(mixed.file,id,kind)
+        return FileResponse(path,filename=id+'-'+path.name)
+
+    @app.get('/api/rl/weld/skill/list')
+    def skill_list():
+        return skills.list()
+
+    @app.get('/api/rl/weld/skill/get')
+    def skill_get(id:str):
+        return call(skills.get,id)
+
+    @app.post('/api/rl/weld/skill/learn')
+    def skill_learn(body:dict):
+        return call(skills.learn,body)
+
+    @app.get('/api/rl/weld/skill/replay')
+    def skill_replay(id:str,joint:str,mix:str=''):
+        return call(skills.simulate,id,joint,mix,mixed)
