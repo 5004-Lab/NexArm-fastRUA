@@ -21,7 +21,7 @@
       <div class="section-title"><h1 id="page-title">真机任务</h1></div>
       <form id="task-form" class="controls">
         <label class="task-input" for="task"><span>输入任务</span><textarea id="task" name="task" rows="2" maxlength="800" required placeholder="输入桌面物体、目标容器和顺序，或输入观察、复位任务">抓起桌面上竖立的绿色积木，放入绿色容器</textarea></label>
-        <label>运行记录<select id="history"><option value="">当前任务</option></select></label>
+        <div class="history-group"><label>运行记录<select id="history"><option value="">当前任务</option></select></label><button type="button" id="manage">管理记录</button></div>
         <div class="task-actions"><div class="actions"><button id="run" type="submit" class="primary" disabled>执行任务</button><button id="stop" type="button" class="stop" disabled>停止任务</button></div><span id="run-status" role="status"></span></div>
       </form>
       <div class="statusbar"><div><span id="status-dot" class="dot"></span><span id="status">正在连接真实机械臂…</span></div><div class="stats"><span id="turn-count">轮次 —</span><span id="pose">TCP —</span><span id="tool-pose">R / P / Y —</span><span id="tool-offset">工具点 —</span><span id="elapsed">00:00</span></div></div>
@@ -30,11 +30,13 @@
     <section class="workspace">
       <section class="visual" aria-label="真机画面">
         <div class="section-title camera-title">
-          <h2>真机画面</h2>
+          <h2 id="view-title">真机画面</h2>
+          <button type="button" id="back-live" hidden>返回实时</button>
           <div class="recording-tools" role="group" aria-label="任务视频导出">
             <span id="video-state" role="status">任务自动录像</span>
             <select id="video-view" aria-label="导出视频视角" disabled>
-              <option value="all">四视角合成</option>
+              <option value="report">四视角＋执行过程</option>
+              <option value="all">仅四视角</option>
               <option value="external">外部相机</option>
               <option value="depth">D405 深度图</option>
               <option value="wrist">腕部 RGB</option>
@@ -51,28 +53,62 @@
             <figure class="wall-view"><figcaption class="wall-caption"><b>腕部 RGB</b><span id="wrist-status">连接中</span></figcaption><div class="wall-frame"><img id="wrist-camera" alt="腕部实时 RGB 画面" hidden><div id="wrist-empty" class="placeholder">正在读取相机状态…</div></div></figure>
             <figure class="wall-view analysis-tile"><figcaption class="wall-caption"><b>SAM3 · 智能体画面</b><span id="analysis-caption"></span></figcaption><div class="wall-frame"><img id="analysis-image" alt="真实 SAM3 分割与智能体输入" hidden><div id="analysis-empty" class="placeholder">等待模型观察或分割结果</div></div></figure>
           </div>
-        </div>
-        <div class="task-card" hidden><div class="task-label"><b>当前任务</b><span id="job-label"></span></div><p id="instruction"></p></div>
-        <div class="viewer-footer"><span id="frame-info"></span><a id="download" hidden>下载事件记录 ↓</a></div>
-      </section>
-      <aside class="execution" aria-label="真机执行记录">
-        <div class="section-title"><h2>执行过程</h2><span id="outcome">尚未运行</span></div>
-        <div class="phase-rail"><span data-phase="initializing">初始化</span><span data-phase="thinking">决策</span><span data-phase="perception">感知</span><span data-phase="motion">执行</span><span data-phase="completed">结果</span></div>
-        <div class="code-hud" hidden>
-          <div class="hud-title"><b id="hud-turn">TURN —</b><span id="hud-status">等待模型</span></div>
-          <div id="hud-summary"></div>
-          <div class="hud-actions" aria-label="Python 执行记录">
-            <button id="hud-show-code" type="button" aria-pressed="true">代码</button>
-            <button id="hud-show-output" type="button" aria-pressed="false" disabled>打印输出</button>
+          <div class="playback" hidden>
+            <video id="player" controls playsinline preload="auto" aria-label="历史录像"></video>
+            <div id="still" hidden><img id="still-image" alt="历史观测快照" hidden><p id="still-label"></p></div>
           </div>
-          <pre id="hud-code"></pre>
-          <pre id="hud-output" hidden></pre>
+          <aside class="process" aria-label="当前画面对应的执行过程">
+            <div class="process-inner">
+              <div class="process-header">
+                <div class="task-strip"><b>当前任务</b><span id="hud-turn"></span><time id="hud-time">00:00</time></div>
+                <p id="instruction"></p>
+              </div>
+              <div class="stage-tabs" aria-label="执行阶段">
+                <span>初始化<small>INIT</small></span><span>决策<small>PLAN</small></span>
+                <span>感知<small>VISION</small></span><span>执行<small>ACTION</small></span><span>结果<small>RESULT</small></span>
+              </div>
+              <div class="process-body" tabindex="0" aria-label="当前阶段详情">
+                <h2 id="step-title"></h2>
+                <p id="step-en" lang="en"></p>
+                <div id="step-reply" hidden>MODEL REPLY</div>
+                <p id="step-note"></p>
+                <section id="python" hidden><h3>PYTHON <span>当前代码</span></h3><pre id="hud-code"></pre></section>
+                <section id="output" hidden><h3>OUTPUT <span>中间结果</span></h3><pre id="hud-output"></pre></section>
+              </div>
+            </div>
+          </aside>
         </div>
-        <div id="timeline" class="timeline"><div class="timeline-empty">等待运行</div></div>
+        <div class="viewer-footer">
+          <span id="job-label"></span><span id="frame-info"></span>
+          <a id="download" hidden download>导出记录 ZIP ↓</a>
+        </div>
         <details class="raw"><summary>原始日志与错误详情</summary><pre id="log">等待任务。</pre></details>
         <details class="snapshots"><summary>模型观测与 SAM3 记录 <span id="picture-count">0 张</span></summary><div id="gallery"></div></details>
-      </aside>
+      </section>
     </section>
   </main>
+  <dialog id="records" aria-labelledby="records-title">
+    <div class="dialog-heading"><h2 id="records-title">运行记录</h2><span id="record-count"></span><button type="button" id="close-records">关闭</button></div>
+    <div class="search-row">
+      <input type="search" id="search" placeholder="搜索任务、名称、备注、日期或编号" aria-label="搜索记录">
+      <select id="filter" aria-label="筛选运行状态">
+        <option value="">全部状态</option><option value="video">有录像</option>
+        <option value="running">执行中</option><option value="completed">已结束</option>
+        <option value="failed">已中断</option><option value="stopped">已停止</option><option value="manual">手动记录</option>
+      </select>
+      <button type="button" id="new-record" class="primary">＋ 新增记录</button>
+    </div>
+    <div id="record-list"></div>
+  </dialog>
+  <dialog id="editor" aria-labelledby="edit-title">
+    <form id="edit-form">
+      <h2 id="edit-title"></h2>
+      <label>记录名称<input id="name" maxlength="120" placeholder="选填，默认显示任务内容"></label>
+      <label>任务内容<textarea id="record-task" required maxlength="800" rows="3"></textarea></label>
+      <label>备注<textarea id="notes" maxlength="2000" rows="4"></textarea></label>
+      <p id="edit-hint"></p><p id="edit-error" role="alert"></p>
+      <div class="actions"><button type="button" id="edit-cancel">取消</button><button id="edit-save" class="primary">保存记录</button></div>
+    </form>
+  </dialog>
 </body>
 </html>
