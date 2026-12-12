@@ -24,6 +24,7 @@ from nexarm_fastrua.cameras import Cameras
 from nexarm_fastrua.grasp_geometry import block_grasp, container_opening
 from nexarm_fastrua.tabletop_tools import measure_handle
 from nexarm_fastrua.target_order import choose_target
+from nexarm_fastrua.visual_transfer import segment_target, parts as visual_parts
 from nexarm_fastrua.native_kinematics import inverse,forward
 from nexarm_fastrua.remote_kernel import RemoteKernel
 from nexarm_fastrua.real_trace import emit,picture as trace_picture
@@ -82,19 +83,6 @@ def matching_masks(left,right):
     return bool(union and np.count_nonzero(left&right)/union>=.85)
 
 
-def segment_target(sam,rgb,label,*,min_score=.6):
-    masks=sam.segment(rgb,text=label,min_score=min_score)
-    if masks:
-        return masks
-    if label.endswith(' cylinder'):
-        alternate=label.removesuffix(' cylinder')+' cylindrical object'
-    elif label.endswith(' puck'):
-        alternate=label.removesuffix(' puck')+' round disk'
-    else:
-        return masks
-    return sam.segment(rgb,text=alternate,min_score=min_score)
-
-
 def match_target_colour(rgb,masks,external_rgb,external_mask):
     reference=cv2.cvtColor(external_rgb,cv2.COLOR_RGB2LAB)[:,:,1:]
     lab=cv2.cvtColor(rgb,cv2.COLOR_RGB2LAB)[:,:,1:]
@@ -113,8 +101,8 @@ def locate(console,cameras,config,*,block='green block',destination='green conta
     _,transform=cameras.calibration(frame=frame)
     k=frame.metadata['intrinsics']
     with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
-        masks=segment_target(sam,frame.rgb,block)
-        containers=[] if grasp_refinement else sam.segment(frame.rgb,text=destination,min_score=.6)
+        masks=segment_target(sam,frame.rgb,block,wrist=True,refinement=grasp_refinement)
+        containers=[] if grasp_refinement else segment_target(sam,frame.rgb,destination,wrist=True)
     trace_picture(frame.rgb,f'SAM3 · {block} · D405',masks=masks)
     if not grasp_refinement:
         trace_picture(frame.rgb,f'SAM3 · {destination}',masks=containers)
@@ -150,7 +138,7 @@ def locate(console,cameras,config,*,block='green block',destination='green conta
                 frame.metadata['scene_container']=opening
     footprint=container_footprint(containers)
     outside_masks=outside_container(masks,footprint)
-    tool=block in ('screwdriver','yellow screwdriver')
+    tool=visual_parts(block)[1] in ('screwdriver','yellow screwdriver')
     inside=len(masks)-len(outside_masks)
     distinct=[]
     for item in sorted(outside_masks,key=lambda m:m.score,reverse=True):
@@ -161,7 +149,7 @@ def locate(console,cameras,config,*,block='green block',destination='green conta
         external=cameras.capture('external')
         with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
             candidates=segment_target(sam,external.rgb,block)
-            ext_bins=sam.segment(external.rgb,text=destination,min_score=.6)
+            ext_bins=segment_target(sam,external.rgb,destination)
         external_masks=outside_container(candidates,container_footprint(ext_bins))
         if len(external_masks)==1:
             matched=match_target_colour(frame.rgb,outside_masks,external.rgb,external_masks[0].mask)
@@ -208,7 +196,7 @@ def locate(console,cameras,config,*,block='green block',destination='green conta
         external=cameras.capture('external',refresh=True)
         with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
             seen=segment_target(sam,external.rgb,block)
-            bins=sam.segment(external.rgb,text=destination,min_score=.6) if seen else []
+            bins=segment_target(sam,external.rgb,destination) if seen else []
         trace_picture(external.rgb,f'SAM3 · {block} · 外部相机',masks=seen,camera='external')
         if outside_container(seen,container_footprint(bins)):
             raise ScenePoseError(f'外部相机识别到容器外的{target}，腕部 D405 当前未看到它')

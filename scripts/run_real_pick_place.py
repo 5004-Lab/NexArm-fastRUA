@@ -18,6 +18,7 @@ from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
                             RemoteKernel,ScenePoseError,container_footprint,load_config,locate,forward,inverse,emit,
                             matching_masks,outside_container,segment_target,PICK_LABELS)
 from nexarm_fastrua.real_trace import picture as trace_picture
+from nexarm_fastrua.visual_transfer import LABEL, literal_transfer, parts as visual_parts
 from nexarm_fastrua.bridge_motion import PRECISION_TICKS
 from nexarm_fastrua.console import (GRIPPER_OPEN_PULSE,GRIPPER_CLOSE_PULSE,MotionRefused,
                                    SettledShortfall,TrajectoryIncomplete,motion_failure_matches)
@@ -136,40 +137,50 @@ def requested_batch(task):
 
 
 def resolve_transfer(config,task):
-    """Ask Fast-RUA for the ordered SAM3 descriptions of a tabletop transfer."""
+    """Translate visual descriptions without restricting the classes of either endpoint."""
     from nexarm_fastrua.model_runtime import ensure_models
 
+    def record(pair):
+        if pair:
+            emit(phase='task_plan',note='已解析抓取目标和放置位置，按当前相机画面定位。',
+                 targets=pair[0],destination=pair[1])
+        return pair
+
+    direct=literal_transfer(task)
+    if direct:
+        return record(direct)
     ensure_models(config['model_url'],lambda phase,note:emit(phase=phase,note=note))
     conversation=Conversation(
-        'You are a text-only translator. Extract the requested tabletop source objects and single open destination. '
-        'Keep order, color and shape. Provide only English JSON with keys targets and destination. '
-        'For an unnamed group, repeat its category with an ordinal, such as block 1, block 2. '
-        'For unclear references, observations, prohibitions or unsupported actions, return empty targets '
-        'and an empty destination. Reset before or after a transfer is supported. Do not move anything.')
-    conversation.user('把蓝色杯子放进红色盒子')
-    conversation.assistant('{"targets":["blue cup"],"destination":"open red box"}',[])
-    conversation.user('Text only, translate and extract the object and destination: '+task)
+        'Translate a pick and place request to English JSON with targets (list) and destination (string). '
+        'Use any visually identifiable noun phrase for both roles. A destination can be any object, opening, '
+        'part, surface or region. Left and right alone are valid visual descriptions. '
+        'Keep relative position, order, quantity, color and shape. Use short SAM3 phrases, not commands. '
+        'Do not invent categories or assume a box. Return empty fields for negations, questions or missing roles.')
+    conversation.user('把右侧的物体放入左侧的物体里面。')
+    conversation.assistant('{"targets":["right object"],"destination":"left object"}',[])
+    conversation.user('把蓝色杯子放到红色垫子上')
+    conversation.assistant('{"targets":["blue cup"],"destination":"red mat"}',[])
+    conversation.user('Extract visual references: '+task)
     with httpx.Client(timeout=60,trust_env=False) as api:
         response=api.post(config['model_url']+'/v1/chat/completions',json={
             'model':config['model'],'messages':conversation.wire(),
             'temperature':0,'max_tokens':256}).raise_for_status().json()
-    message=response['choices'][0]['message']
     try:
-        plan=json.loads(message['content'])
-    except (KeyError,TypeError,ValueError):
-        return None
-    if not isinstance(plan,dict):
-        return None
-    targets=plan.get('targets')
-    destination=plan.get('destination')
-    if (isinstance(targets,list) and targets and isinstance(destination,str)
-            and all(isinstance(label,str) and 0<len(label.strip())<=120 for label in [*targets,destination])):
-        targets=[label.strip().casefold() for label in targets]
-        destination=destination.strip().casefold()
-        if destination not in targets:
-            emit(phase='task_plan',note='Fast-RUA 已解析物体顺序和目标容器。',targets=targets,destination=destination)
-            return targets,destination
-    return None
+        content=response['choices'][0]['message']['content'].strip()
+        plan=json.loads(content.removeprefix('```json').removeprefix('```').removesuffix('```').strip())
+        targets=plan['targets']
+        destination=plan['destination']
+        if isinstance(targets,str):
+            targets=[targets]
+        if (isinstance(targets,list) and targets and
+                all(isinstance(s,str) and LABEL.fullmatch(s.strip()) for s in [*targets,destination])):
+            targets=[label.strip().casefold() for label in targets]
+            destination=destination.strip().casefold()
+            if destination not in targets:
+                return record((targets,destination))
+    except (KeyError,TypeError,ValueError,IndexError,AttributeError):
+        pass
+    return record(literal_transfer(task,fallback=True))
 
 
 def transfer_instruction(task):
@@ -197,12 +208,15 @@ def grouped_transfer(config,task):
         literal=re.fullmatch(r'(?:把|将)\s*(?:桌面上?的)?(.+?)\s*放(?:进|入|到)\s*绿色?(?:容器|盒子?)里?[。！!，,；;\s]*',clause)
         label=next((key for key,name in ITEM_NAMES.items() if literal and name==literal[1]),None)
         if label:
-            following.append(label)
+            following.append((label,'green container'))
             continue
         transfer=resolve_transfer(config,clause)
-        if not transfer or transfer[1] not in GREEN_RECEPTACLE_NAMES or is_unlabelled_group(transfer[0]):
-            raise ScenePoseError('后续物体或目标容器不明确，请指定放入同一绿色容器的物体')
-        following.extend(transfer[0])
+        if not transfer:
+            raise ScenePoseError('后续指令缺少可区分的抓取对象或放置位置')
+        labels,where=transfer
+        if where in GREEN_RECEPTACLE_NAMES:
+            where='green container'
+        following.extend((label,where) for label in visual_labels(labels))
     return group,following
 
 
@@ -224,7 +238,7 @@ def distinct_inventory(candidates):
 def tabletop_inventory(robot,targets=None,*,destination='green container',right_to_left=False):
     camera=Cameras(robot,robot.config).capture('external',refresh=True)
     with Sam3Client(robot.config['sam3_url'],timeout_s=15) as sam:
-        bins=sam.segment(camera.rgb,text=destination,min_score=.6)
+        bins=segment_target(sam,camera.rgb,destination)
         footprint=container_footprint(bins)
         if footprint is None:
             raise ScenePoseError('外部相机未确认目标容器，无法核对剩余物体')
@@ -864,7 +878,7 @@ class PickPlace(Hover):
         for _ in self.nearby_views('容器开口'):
             if self.verified_container_opening() is not None:
                 return
-        raise ScenePoseError('就近取景后仍无法确认容器开口的三维位置')
+        raise ScenePoseError(f'已解析放置目标 {self.destination}，多个视角仍未测得有效的三维放置区域')
 
     def verified_container_opening(self):
         """Acquire fresh opening geometry or revalidate a previous measurement."""
@@ -877,6 +891,11 @@ class PickPlace(Hover):
             emit(phase='opening_matched',note='已用当前外部画面核对容器开口。',**match)
             return {'source':'measured D405 opening matched in current external RGB',**match}
         opening,count,score=measurement
+        if (visual_parts(self.destination)[0] and self.cached_container is not None and
+                np.linalg.norm(np.asarray(opening['center'][:2])-self.cached_container)>.035):
+            # Wrist rotation changes left/right. Do not switch to a different
+            # destination when the originally selected one is out of view.
+            return None
         self.remember_container(opening)
         current=self.cameras.capture('external',refresh=True).rgb
         self.record_container_reference(current,'容器开口测量参考')
@@ -895,10 +914,10 @@ class PickPlace(Hover):
             raise ScenePoseError('本次抓取尚未测量容器开口')
         current=self.cameras.capture('external',refresh=True).rgb
         with Sam3Client(self.robot.config['sam3_url'],timeout_s=30) as sam:
-            after=sam.segment(current,text=self.destination,min_score=.6)
+            after=segment_target(sam,current,self.destination)
             if not after:
                 raise ScenePoseError('外部相机当前未确认容器位置')
-            before=sam.segment(reference,text=self.destination,min_score=.6)
+            before=segment_target(sam,reference,self.destination)
             if before:
                 match=match_receptacle(reference,max(before,key=lambda m:m.score).mask,
                                        current,max(after,key=lambda m:m.score).mask)
@@ -1112,7 +1131,7 @@ class PickPlace(Hover):
         f=self.cameras.capture('head',refresh=True)
         _,t=self.cameras.calibration(frame=f)
         with Sam3Client(self.robot.config['sam3_url'],timeout_s=30) as sam:
-            masks=sam.segment(f.rgb,text=self.destination,min_score=.6)
+            masks=segment_target(sam,f.rgb,self.destination,wrist=True)
         trace_picture(f.rgb,f'SAM3 · {self.destination}',masks=masks)
         if not masks:return None
         mask=max(masks,key=lambda m:m.score)
@@ -1144,7 +1163,7 @@ class PickPlace(Hover):
         else:
             opened=self.set_jaws(state,self.OPEN_PULSE)
             emit(phase='gripper_prepared',note='悬停位置已执行张开夹爪指令。',actual_pulse=opened['feedback'][5][0])
-        if self.block in ('screwdriver','yellow screwdriver'):
+        if visual_parts(self.block)[1] in ('screwdriver','yellow screwdriver'):
             # Once hovering, do not switch to another handle or fall back to a
             # stale height when the first handle is lost.
             _,objects,_=locate(self.robot,self.cameras,self.robot.config,block=self.block,
@@ -1261,13 +1280,11 @@ class PickPlace(Hover):
                 target=alias
             if target==self.destination and not (self.observe_only or self.released):
                 return self.container()
-            if self.observe_only or target in (self.block,self.destination) or target in PICK_LABELS:
-                if not target or len(target)>120:
-                    raise ValueError('Provide an object description of up to 120 characters')
+            if LABEL.fullmatch(target):
                 f=self.cameras.capture('external',refresh=True)
                 with Sam3Client(self.robot.config['sam3_url'],timeout_s=30) as sam:
                     masks=segment_target(sam,f.rgb,target)
-                    bins=sam.segment(f.rgb,text=self.destination,min_score=.6) if target!=self.destination else []
+                    bins=segment_target(sam,f.rgb,self.destination) if target!=self.destination else []
                 trace_picture(f.rgb,f'SAM3 · {target} · 外部相机',masks=masks,camera='external')
                 if bins:trace_picture(f.rgb,f'SAM3 · {self.destination} · 外部相机',masks=bins,camera='external')
                 region=container_footprint(bins)
@@ -1278,7 +1295,7 @@ class PickPlace(Hover):
                                     'in_container_projection':float((m.mask&region).sum()/max(1,m.mask.sum())) if region is not None else None}
                                    for m in masks]}
                 return result
-            raise RuntimeError(f'Measure the active target {self.block!r} or destination {self.destination!r}')
+            raise ValueError('请提供可识别的物体名称或方位描述')
         if name=='gripper':
             return self.grip(args[1])
         if name=='goto':
@@ -1337,7 +1354,7 @@ def count_tools(robot,label,destination):
     """Fresh external census only. Never use RGB coordinates for a pick."""
     frame=Cameras(robot,robot.config).capture('external',refresh=True)
     with Sam3Client(robot.config['sam3_url'],timeout_s=15) as sam:
-        bins=sam.segment(frame.rgb,text=destination,min_score=.6)
+        bins=segment_target(sam,frame.rgb,destination)
         tools=segment_target(sam,frame.rgb,label)
     if len(bins)!=1 or (footprint:=container_footprint(bins)) is None:
         raise ScenePoseError('外部相机未能唯一确认绿色容器，无法清点螺丝刀')
@@ -1415,17 +1432,18 @@ def run_batch(args,config,batch,*,destination='green container',following=()):
             raise ScenePoseError(f'{count_note}当前识别到 {len(targets)} 个符合条件的物体')
         # Only the first group is counted and spatially sorted. Later objects
         # are localized from new RGB-D images at their own turn.
-        targets=[*targets,*visual_labels(following)]
+        destinations=[destination]*len(targets)+[where for _,where in following]
+        targets=[*targets,*(label for label,_ in following)]
         order='' if requested else ('从右到左 · ' if right_to_left else '从左到右 · ')
         emit(phase='batch_plan',note=order+'依次抓放：'+'、'.join(ITEM_NAMES.get(target,target) for target in targets),
-             targets=targets,destination=destination)
+             targets=targets,destination=destination,destinations=destinations)
         if held:
             emit(phase='batch_resume',note=f'从仍夹持的{PICK_LABELS.get(held,held)}续跑，后续顺序不变。')
         elif reset_before:
             return_to_initial(robot,when='before_batch')
     finally:
         robot.close()
-    for index,target in enumerate(targets,1):
+    for index,(target,destination) in enumerate(zip(targets,destinations),1):
         name=ITEM_NAMES.get(target,target)
         emit(phase='batch_item',note=f'第 {index}/{len(targets)} 个 · {name}',block=target,index=index,total=len(targets))
         continuing=held is not None and index==1
@@ -1500,7 +1518,7 @@ def main():
                      re.search(r'积木|木块|物体|物品|\b(?:blocks|objects|items)\b',args.task,re.I))):
         transfer=resolve_transfer(config,args.task)
         if transfer is None:
-            message='任务未解析为明确的桌面物体和开口容器，无法执行该动作。'
+            message='未能区分抓取与放置的两个位置，请补充名称、外观或左右方位。'
             raise MotionRefused(message)
         targets,destination=transfer
         named=requested_targets(args.task)
@@ -1585,6 +1603,7 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container'):
             prompt=(
                 f'You are Fast-RUA controlling a real NexArm. Follow robot.task["instruction"]. '
                 f'SAM3 and D405 measured the requested {block}; the destination is the green container. '
+                'Left and right refer to the initial wrist view. Use the measured target, without reselecting by category. '
                 'The four robot.task waypoints are in metres. goto accepts exactly two positional arguments. '
                 'The backend sets wrist pitch. For the requested pick/place, the first Python cell is:\n'
                 't=robot.task\n'
