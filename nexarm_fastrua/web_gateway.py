@@ -166,6 +166,43 @@ def application(base,host,port,sim_port=18881,*,history_database=None,console_so
                 if not sent:self.reply(503,{'error':'仿真服务暂未连接，请检查 GPU 仿真服务与隧道'})
             finally:connection.close()
 
+        def replay_file(self,stream,size,mime,name,inline=False):
+            start,end=0,size-1
+            requested=self.headers.get('Range') if inline else None
+            if requested:
+                import re
+                match=re.fullmatch(r'bytes=(\d*)-(\d*)',requested.strip())
+                if match and any(match.groups()):
+                    first,last=match.groups()
+                    start=int(first) if first else max(0,size-int(last))
+                    if first and last:end=min(end,int(last))
+                else:
+                    start=size
+                if start>end:
+                    self.send_response(416)
+                    self.send_header('Content-Range',f'bytes */{size}')
+                    self.send_header('Content-Length','0')
+                    self.end_headers()
+                    return
+            self.send_response(206 if requested else 200)
+            self.send_header('Content-Type',mime)
+            self.send_header('Content-Disposition',('inline' if inline else 'attachment')+f'; filename="{name}"')
+            if inline:self.send_header('Accept-Ranges','bytes')
+            if requested:self.send_header('Content-Range',f'bytes {start}-{end}/{size}')
+            remaining=end-start+1
+            self.send_header('Content-Length',str(remaining))
+            self.send_header('Cache-Control','private, no-store')
+            self.end_headers()
+            if self.command=='HEAD':return
+            try:
+                stream.seek(start)
+                while remaining:
+                    data=stream.read(min(remaining,256*1024))
+                    if not data:break
+                    self.wfile.write(data)
+                    remaining-=len(data)
+            except (ConnectionError,TimeoutError):pass
+
         def do_GET(self):
             path=urlsplit(self.path).path
             if path=='/api/history/sessions' and history is not None:
@@ -190,20 +227,24 @@ def application(base,host,port,sim_port=18881,*,history_database=None,console_so
                     if path.endswith('/status'):return self.reply(200,real.status(query.get('id',[None])[0]))
                     if path.endswith('/runs'):return self.reply(200,{'runs':real.list()})
                     if path.endswith('/camera'):return self.real_camera(query.get('view',['external'])[0])
+                    if path.endswith('/archive'):
+                        identifier=query.get('id',[''])[0]
+                        with TemporaryFile() as stream:
+                            real.archive(identifier,stream)
+                            return self.replay_file(stream,stream.seek(0,2),'application/zip',
+                                                    f'Fast-RUA-{identifier}.zip')
                     if path.endswith('/video'):
                         identifier=query.get('id',[''])[0]
                         view=query.get('view',['all'])[0]
-                        file=video_path(identifier,view)
+                        if view=='report':
+                            from .real_report import report_video
+                            file=report_video(video_path(identifier,'all'),real.read(identifier))
+                        else:
+                            file=video_path(identifier,view)
                         with file.open('rb') as stream:
-                            self.send_response(200)
-                            self.send_header('Content-Type','video/mp4')
-                            self.send_header('Content-Disposition',f'attachment; filename="Fast-RUA-{identifier}-{view}.mp4"')
-                            self.send_header('Content-Length',str(file.stat().st_size))
-                            self.send_header('Cache-Control','private, no-store')
-                            self.end_headers()
-                            try:copyfileobj(stream,self.wfile,256*1024)
-                            except (ConnectionError,TimeoutError):pass
-                        return
+                            return self.replay_file(stream,stream.seek(0,2),'video/mp4',
+                                                    f'Fast-RUA-{identifier}-{view}.mp4',
+                                                    query.get('play')==['1'])
                     if path.endswith('/media'):
                         file=media_path(query.get('path',[''])[0]);data=file.read_bytes();self.send_response(200)
                         self.send_header('Content-Type','image/jpeg' if file.suffix=='.jpg' else 'image/png' if file.suffix=='.png' else 'text/plain; charset=utf-8')
@@ -252,6 +293,14 @@ def application(base,host,port,sim_port=18881,*,history_database=None,console_so
                     if not isinstance(body,dict):raise ValueError('请求内容无效')
                     return self.reply(200,real.preview(body.get('task')))
                 except (ValueError,RuntimeError,OSError) as error:return self.reply(422,{'error':str(error)})
+            if self.path=='/fastrua/api/real/records':
+                try:
+                    size=int(self.headers.get('Content-Length','0'))
+                    if not 0<size<=16384:raise ValueError('请求大小无效')
+                    body=json.loads(self.rfile.read(size))
+                    if not isinstance(body,dict):raise ValueError('请求内容无效')
+                    return self.reply(200,real.change_record(body))
+                except (ValueError,OSError) as error:return self.reply(409,{'error':str(error)})
             if self.path in ('/fastrua/api/real/start','/fastrua/api/real/stop'):
                 size=int(self.headers.get('Content-Length','0'))
                 if not 0<size<=4096:return self.reply(400,{'error':'请求大小无效'})

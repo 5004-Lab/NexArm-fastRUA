@@ -11,16 +11,28 @@ import threading
 import time
 
 from . import ROOT
+from .real_replay import process_steps,read_events
 
 DATA=ROOT/'.runs/real'
 VIDEO_VIEWS=('all','external','depth','wrist','agent')
 
 
+def record_folder(identifier):
+    if not isinstance(identifier,str) or not identifier.isascii() or not identifier.isdigit():
+        raise ValueError('无效的运行编号')
+    folder=DATA/identifier
+    file=folder/'job.json'
+    if folder.is_symlink() or file.is_symlink() or not file.is_file():
+        raise ValueError('找不到这条运行记录')
+    return folder
+
+
 def video_path(identifier,view):
-    if not identifier.isascii() or not identifier.isdigit() or view not in VIDEO_VIEWS:
+    folder=record_folder(identifier)
+    if view not in VIDEO_VIEWS:
         raise ValueError('无效的录像请求')
-    path=(DATA/identifier/'video'/f'{view}.mp4').resolve()
-    if not path.is_relative_to(DATA.resolve()) or not path.is_file():
+    path=folder/'video'/f'{view}.mp4'
+    if path.resolve()!=path.absolute() or not path.is_file():
         raise ValueError('本次运行未生成该视角的录像')
     return path
 
@@ -41,7 +53,7 @@ def start_video(folder,env,started):
 
 def save_job(folder,job):
     temporary=folder/'job.tmp'
-    temporary.write_text(json.dumps(job,ensure_ascii=False,indent=2))
+    temporary.write_text(json.dumps(job,ensure_ascii=False,indent=2),encoding='utf-8')
     temporary.replace(folder/'job.json')
 
 
@@ -53,10 +65,8 @@ class RealJobs:
         self.recorder=None
         self.calibration_action=None
         self.manual=None
-        saved=sorted((p for p in DATA.glob('*/job.json') if p.parent.name.isdigit()),key=lambda p:int(p.parent.name))
-        if saved:
-            self.job=json.loads(saved[-1].read_text())
-            if self.job['state']=='running':self.job['state']='interrupted'
+        self.writing=set()
+        self.job=next((job for job in self.list() if job['state']!='manual'),None)
 
     def robot(self):
         connection=HTTPConnection('127.0.0.1',8765,timeout=2)
@@ -87,22 +97,86 @@ class RealJobs:
             return '机械臂被占用，请等待当前操作结束'
         return ''
 
+    def read(self, identifier):
+        folder=record_folder(identifier)
+        job=json.loads((folder/'job.json').read_text(encoding='utf-8'))
+        if job.get('id')!=identifier:
+            raise ValueError('运行编号与目录不一致')
+        if identifier not in self.writing:
+            if job['state']=='running':
+                job['state']='interrupted'
+            if job.get('video',{}).get('state') in ('recording','finalizing'):
+                job['video']={'state':'error'}
+        return job
+
     def list(self):
         jobs=[]
         for file in DATA.glob('*/job.json'):
-            try:jobs.append(json.loads(file.read_text()))
-            except (ValueError,OSError):continue
+            try:jobs.append(self.read(file.parent.name))
+            except (ValueError,OSError,KeyError):continue
         return sorted(jobs,key=lambda j:j.get('started_at',0),reverse=True)
+
+    def change_record(self,body):
+        def field(key,limit,required=False):
+            value=body.get(key,'')
+            if not isinstance(value,str) or len(value)>limit or (required and not value.strip()):
+                raise ValueError('请检查记录内容和长度')
+            return value.strip()
+
+        action=body.get('action')
+        with self.lock:
+            if action=='create':
+                stamp=time.time()
+                job=dict(id=str(time.time_ns()),mode='manual',state='manual',
+                         started_at=stamp,finished_at=stamp,task=field('task',800,True))
+            elif action in ('edit','delete'):
+                identifier=body.get('id')
+                job=self.read(identifier)
+                if identifier in self.writing:
+                    raise ValueError('任务正在运行或录像尚未写完')
+                if action=='delete':
+                    trash=DATA/'.trash'
+                    trash.mkdir(exist_ok=True)
+                    if trash.is_symlink():
+                        raise ValueError('无效的回收目录')
+                    (DATA/identifier).rename(trash/identifier)
+                    if self.job and self.job['id']==identifier:
+                        self.job=None
+                    return {'deleted':identifier}
+                if 'task' in body:
+                    if job['state']!='manual':
+                        raise ValueError('实际执行的指令不可改写，请编辑名称和备注')
+                    job['task']=field('task',800,True)
+            else:
+                raise ValueError('未知的记录操作')
+            job.update(title=field('title',120),notes=field('notes',2000),updated_at=time.time())
+            folder=DATA/job['id']
+            if action=='create':
+                folder.mkdir(parents=True)
+            save_job(folder,job)
+            if self.job and self.job['id']==job['id']:
+                self.job=job
+            return job
+
+    def archive(self,identifier,stream):
+        from zipfile import ZipFile, ZIP_DEFLATED
+        job=self.read(identifier)
+        folder=record_folder(identifier)
+        with ZipFile(stream,'w',compression=ZIP_DEFLATED) as archive:
+            archive.writestr('job.json',json.dumps(job,ensure_ascii=False,indent=2))
+            archive.writestr('steps.json',json.dumps(process_steps(job,read_events(folder)),ensure_ascii=False,indent=2))
+            for path in [folder/'events.jsonl',folder/'console.log',*(folder/'pictures').glob('*')]:
+                if (path.suffix in ('.jsonl','.log','.jpg','.png') and path.is_file()
+                        and path.resolve()==path.absolute()):
+                    archive.write(path,path.relative_to(folder))
+        stream.seek(0)
 
     def status(self,identifier=None):
         with self.lock:
             result=dict(self.job or {'state':'idle'})
             job_active=self.process is not None and self.process.poll() is None
         if identifier:
-            if not identifier.isdigit():raise ValueError('Invalid run identifier')
-            path=DATA/identifier/'job.json'
-            if not path.is_file():raise ValueError('Run not found')
-            result=json.loads(path.read_text())
+            result=self.read(identifier)
         robot=self.robot()
         blocker='机械臂控制台正在执行操作' if self.manual and self.manual.status.get('active') else (
             '标定工作台正在使用机械臂' if self.calibration_action else self.start_blocker(robot,job_active))
@@ -114,14 +188,9 @@ class RealJobs:
         except Exception:result['cameras']={}
         finally:connection.close()
         if result.get('id'):
-            folder=DATA/result['id'];events=[]
-            if result.get('video',{}).get('state')=='recording':
-                if not self.recorder or self.recorder.poll() is not None:
-                    result['video']={'state':'error'}
-            if (folder/'events.jsonl').is_file():
-                for line in (folder/'events.jsonl').read_text(errors='replace').splitlines():
-                    try:events.append(json.loads(line))
-                    except ValueError:pass
+            folder=DATA/result['id']
+            events=read_events(folder)
+            result['steps']=process_steps(result,events)
             result['events']=events
             if result.get('state')!='running' and events:
                 result['finished_at']=max(result.get('finished_at',0),max(e.get('at',0) for e in events))
@@ -177,6 +246,7 @@ class RealJobs:
             output=(folder/'console.log').open('w')
             self.process=subprocess.Popen(command,cwd=ROOT,env=env,stdout=output,stderr=subprocess.STDOUT,start_new_session=True)
             process=self.process;job=self.job
+            self.writing.add(identifier)
             recorder=self.recorder=start_video(folder,env,started)
             if not recorder:job['video']={'state':'error'}
             def finish():
@@ -188,12 +258,14 @@ class RealJobs:
                     job.update(returncode=code,finished_at=time.time())
                     if recorder:job['video']={'state':'finalizing'}
                     save_job(folder,job)
+                    if not recorder:self.writing.discard(identifier)
                 if recorder:
                     rc=recorder.wait()
                     views=[key for key in VIDEO_VIEWS if (folder/'video'/f'{key}.mp4').is_file()]
                     with self.lock:
                         job['video']={'state':('ready' if rc==0 else 'partial') if views else 'error','views':views}
                         save_job(folder,job)
+                        self.writing.discard(identifier)
             threading.Thread(target=finish,daemon=True).start()
             return dict(job)
 
@@ -205,7 +277,8 @@ class RealJobs:
 
 
 def media_path(value):
+    folder=record_folder(value.split('/',1)[0])
     path=(DATA/value).resolve()
-    if not path.is_relative_to(DATA.resolve()) or not path.is_file():raise ValueError('File not found')
+    if not path.is_relative_to(folder.resolve()) or not path.is_file():raise ValueError('File not found')
     if path.suffix not in ('.jpg','.png','.json','.jsonl','.log'):raise ValueError('Unsupported media')
     return path
