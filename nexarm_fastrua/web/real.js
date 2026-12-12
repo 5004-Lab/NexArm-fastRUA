@@ -357,6 +357,81 @@ function recordLink(label,url){
  a.download='';
  return a;
 }
+const checkedIds=new Set();
+let trash={count:0},batchBusy=false;
+function batchMessage(text='',bad=false){
+ const node=$('#batch-message');
+ node.hidden=!text;
+ node.classList.toggle('bad',bad);
+ node.textContent=text;
+}
+function updateSelection(){
+ const boxes=library.querySelectorAll('.record-check:not(:disabled)');
+ const count=checkedIds.size;
+ const all=$('#check-all');
+ all.disabled=!boxes.length||batchBusy;
+ all.checked=!!count&&count===boxes.length;
+ all.indeterminate=count>0&&!all.checked;
+ $('#selected-count').textContent='已选 '+count+' 条';
+ for(const id of ['#clear-selection','#batch-delete','#batch-export'])$(id).disabled=!count||batchBusy;
+ $('#empty-trash').disabled=!trash.count||batchBusy;
+ $('#empty-trash').textContent='清空回收目录 ('+trash.count+')';
+}
+function setVisibleSelection(value){
+ checkedIds.clear();
+ for(const box of library.querySelectorAll('.record-check:not(:disabled)')){
+   box.checked=value;
+   if(value)checkedIds.add(box.value);
+ }
+ updateSelection();
+}
+$('#check-all').onchange=e=>setVisibleSelection(e.target.checked);
+$('#clear-selection').onclick=()=>setVisibleSelection(false);
+async function batchOperation(action){
+ if(batchBusy)return;
+ const ids=[...checkedIds];
+ const clearing=action==='empty_trash',exporting=action==='prepare_export';
+ if(clearing){
+   if(!trash.count||!confirm('将永久删除回收目录中的全部 '+trash.count+' 条记录及关联录像。此操作无法撤销，确定清空？'))return;
+ }else{
+   if(!ids.length)return;
+   if(!exporting&&!confirm('确定将选中的 '+ids.length+' 条记录及关联录像移入回收目录？'))return;
+ }
+ batchBusy=true;
+ updateSelection();
+ batchMessage(exporting?'正在准备导出…':'正在处理…');
+ const video=$('#batch-format').value;
+ try{
+   const result=await api('real/records',clearing?{action,stamp:trash.stamp}:{action,ids,video});
+   if(exporting){
+     const link=recordLink('下载 ZIP','/fastrua/api/real/archive?batch='+encodeURIComponent(result.batch));
+     document.body.append(link);
+     link.click();
+     link.remove();
+     const missing=video==='none'?0:records.filter(r=>ids.includes(r.id)&&!r.video?.views?.includes('all')).length;
+     batchMessage('正在打包 '+ids.length+' 条记录，完成后浏览器将下载 ZIP。'+
+       (missing?missing+' 条无四视角录像，仅导出记录。':'')+
+       (video==='report'?'合成执行过程视频可能需要几分钟。':''));
+   }else{
+     if(!clearing){
+       for(const id of result.deleted)checkedIds.delete(id);
+       if(ids.includes(selected||controlState?.id))selectRun('');
+     }
+     await history();
+     batchMessage(clearing?'已永久删除 '+result.removed+' 条回收记录。':'已将 '+result.deleted.length+' 条记录移入回收目录。');
+   }
+ }catch(e){
+   batchMessage(e.message,true);
+   await history().catch(()=>{});
+ }finally{
+   batchBusy=false;
+   updateSelection();
+ }
+}
+$('#batch-delete').onclick=()=>batchOperation('batch_delete');
+$('#batch-export').onclick=()=>batchOperation('prepare_export');
+$('#empty-trash').onclick=()=>batchOperation('empty_trash');
+library.onclose=()=>{checkedIds.clear();batchMessage();};
 function displayRecords(){
  const term=$('#search').value.trim().toLowerCase(),filter=$('#filter').value;
  const rows=records.filter(r=>{
@@ -366,6 +441,8 @@ function displayRecords(){
  });
  $('#record-count').textContent=rows.length+' / '+records.length+' 条';
  const list=$('#record-list');
+ const selectable=new Set(rows.filter(r=>!locked(r)).map(r=>r.id));
+ for(const id of checkedIds)if(!selectable.has(id))checkedIds.delete(id);
  list.replaceChildren(...rows.map(r=>{
    const row=document.createElement('article'),info=document.createElement('div'),tools=document.createElement('div');
    row.className='record-row';
@@ -398,16 +475,31 @@ function displayRecords(){
    },locked(r));
    remove.className='stop';
    tools.append(remove);
-   row.append(info,tools);
+   const check=document.createElement('input');
+   check.className='record-check';
+   check.type='checkbox';
+   check.value=r.id;
+   check.checked=checkedIds.has(r.id);
+   check.disabled=locked(r);
+   check.setAttribute('aria-label','选择 '+title.textContent+' '+dateOf(r));
+   if(check.disabled)check.title='执行或录制完成后可选择';
+   check.onchange=()=>{
+     if(check.checked)checkedIds.add(r.id);
+     else checkedIds.delete(r.id);
+     updateSelection();
+   };
+   row.append(check,info,tools);
    return row;
  }));
  if(!rows.length)list.textContent='没有符合条件的记录';
+ updateSelection();
 }
 async function history(){
  const seq=++historySeq;
- const {runs}=await api('real/runs');
+ const {runs,trash:bin}=await api('real/runs');
  if(seq!==historySeq)return;
- const signature=JSON.stringify(runs);
+ trash=bin||{count:0};
+ const signature=JSON.stringify([runs,trash.stamp]);
  if(signature===recordsKey)return;
  recordsKey=signature;
  records=runs;
@@ -448,7 +540,7 @@ $('#edit-form').onsubmit=async e=>{
 $('#edit-cancel').onclick=()=>editor.close();
 $('#new-record').onclick=()=>openEditor(null);
 $('#close-records').onclick=()=>library.close();
-$('#search').oninput=$('#filter').onchange=displayRecords;
+$('#search').oninput=$('#filter').onchange=()=>{batchMessage();displayRecords();};
 $('#manage').onclick=()=>{
  displayRecords();
  library.showModal();

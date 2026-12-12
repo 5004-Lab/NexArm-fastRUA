@@ -1,7 +1,10 @@
 """Real Fast-RUA processes and their actual persisted workbench records."""
 from __future__ import annotations
 from http.client import HTTPConnection
+import hashlib
 import json
+import shutil
+import uuid
 import os
 from pathlib import Path
 import signal
@@ -63,6 +66,7 @@ class RealJobs:
         self.recorder=None
         self.calibration_action=None
         self.manual=None
+        self.exports={}
         self.writing=set()
         self.job=next((job for job in self.list() if job['state']!='manual'),None)
 
@@ -114,6 +118,63 @@ class RealJobs:
             except (ValueError,OSError,KeyError):continue
         return sorted(jobs,key=lambda j:j.get('started_at',0),reverse=True)
 
+    @staticmethod
+    def trash_info():
+        trash=DATA/'.trash'
+        if trash.is_symlink():
+            raise ValueError('无效的回收目录')
+        ids=sorted(p.name for p in trash.glob('*') if p.name.isascii() and p.name.isdigit()
+                   and not p.is_symlink() and p.is_dir())
+        stamp=hashlib.sha256(','.join(ids).encode()).hexdigest()
+        return {'count':len(ids),'stamp':stamp},ids
+
+    def bulk_change(self,body):
+        # Called under the same lock as record edits and recorder finalization.
+        action=body['action']
+        trash=DATA/'.trash'
+        if action=='empty_trash':
+            info,ids=self.trash_info()
+            if body.get('stamp')!=info['stamp']:
+                raise ValueError('回收目录已有变化，请重新确认')
+            for key in ids:
+                shutil.rmtree(trash/key)
+            return {'removed':len(ids)}
+
+        ids=body.get('ids')
+        if not isinstance(ids,list) or not ids or not all(isinstance(i,str) for i in ids):
+            raise ValueError('请先选择运行记录')
+        ids=list(dict.fromkeys(ids))
+        for key in ids:
+            self.read(key)
+            if key in self.writing:
+                raise ValueError('选中的记录仍在执行或录像，请刷新后重试')
+
+        if action=='prepare_export':
+            video=body.get('video','none')
+            if video not in ('none','all','report'):
+                raise ValueError('未知的导出格式')
+            now=time.monotonic()
+            self.exports={k:v for k,v in self.exports.items() if v[0]>now}
+            token=uuid.uuid4().hex
+            self.exports[token]=(now+900,ids,video)
+            return {'batch':token}
+
+        trash.mkdir(exist_ok=True)
+        if trash.is_symlink() or any((trash/key).exists() or (trash/key).is_symlink() for key in ids):
+            raise ValueError('回收目录存在冲突，请检查后重试')
+        moved=[]
+        try:
+            for key in ids:
+                (DATA/key).rename(trash/key)
+                moved.append(key)
+        except OSError:
+            for key in reversed(moved):
+                (trash/key).rename(DATA/key)
+            raise
+        if self.job and self.job['id'] in ids:
+            self.job=None
+        return {'deleted':ids}
+
     def change_record(self,body):
         def field(key,limit,required=False):
             value=body.get(key,'')
@@ -123,24 +184,21 @@ class RealJobs:
 
         action=body.get('action')
         with self.lock:
+            if action in ('batch_delete','prepare_export','empty_trash'):
+                return self.bulk_change(body)
+            if action=='delete':
+                key=body.get('id')
+                self.bulk_change({'action':'batch_delete','ids':[key]})
+                return {'deleted':key}
             if action=='create':
                 stamp=time.time()
                 job=dict(id=str(time.time_ns()),mode='manual',state='manual',
                          started_at=stamp,finished_at=stamp,task=field('task',800,True))
-            elif action in ('edit','delete'):
+            elif action=='edit':
                 identifier=body.get('id')
                 job=self.read(identifier)
                 if identifier in self.writing:
                     raise ValueError('任务正在运行或录像尚未写完')
-                if action=='delete':
-                    trash=DATA/'.trash'
-                    trash.mkdir(exist_ok=True)
-                    if trash.is_symlink():
-                        raise ValueError('无效的回收目录')
-                    (DATA/identifier).rename(trash/identifier)
-                    if self.job and self.job['id']==identifier:
-                        self.job=None
-                    return {'deleted':identifier}
                 if 'task' in body:
                     if job['state']!='manual':
                         raise ValueError('实际执行的指令不可改写，请编辑名称和备注')
@@ -156,17 +214,41 @@ class RealJobs:
                 self.job=job
             return job
 
-    def archive(self,identifier,stream):
-        from zipfile import ZipFile, ZIP_DEFLATED
-        job=self.read(identifier)
-        folder=record_folder(identifier)
-        with ZipFile(stream,'w',compression=ZIP_DEFLATED) as archive:
-            archive.writestr('job.json',json.dumps(job,ensure_ascii=False,indent=2))
-            archive.writestr('steps.json',json.dumps(process_steps(job,read_events(folder)),ensure_ascii=False,indent=2))
-            for path in [folder/'events.jsonl',folder/'console.log',*(folder/'pictures').glob('*')]:
-                if (path.suffix in ('.jsonl','.log','.jpg','.png') and path.is_file()
-                        and path.resolve()==path.absolute()):
-                    archive.write(path,path.relative_to(folder))
+    def archive(self,identifier,stream,batch=None):
+        from zipfile import ZipFile, ZIP_DEFLATED, ZIP_STORED
+        ids,video=[identifier],'none'
+        if batch is not None:
+            with self.lock:
+                spec=self.exports.get(batch)
+            if not spec or spec[0]<time.monotonic():
+                raise ValueError('导出链接已过期，请重新选择记录')
+            _,ids,video=spec
+        with ZipFile(stream,'w',compression=ZIP_DEFLATED,compresslevel=1) as archive:
+            manifest=[]
+            for key in ids:
+                job=self.read(key)
+                folder=record_folder(key)
+                prefix=key+'/' if batch is not None else ''
+                archive.writestr(prefix+'job.json',json.dumps(job,ensure_ascii=False,indent=2))
+                steps=process_steps(job,read_events(folder))
+                archive.writestr(prefix+'steps.json',json.dumps(steps,ensure_ascii=False,indent=2))
+                for path in [folder/'events.jsonl',folder/'console.log',*(folder/'pictures').glob('*')]:
+                    if (path.suffix in ('.jsonl','.log','.jpg','.png') and path.is_file()
+                            and path.resolve()==path.absolute()):
+                        archive.write(path,prefix+path.relative_to(folder).as_posix())
+                entry={k:job.get(k) for k in ('id','title','task','started_at','state')}
+                if video!='none':
+                    entry['video']='无录像'
+                    if (folder/'video/all.mp4').is_file():
+                        source=video_path(key,'all')
+                        if video=='report':
+                            from .real_report import report_video
+                            source=report_video(source,job)
+                        entry['video']=prefix+video+'.mp4'
+                        archive.write(source,entry['video'],compress_type=ZIP_STORED)
+                manifest.append(entry)
+            if batch is not None:
+                archive.writestr('index.json',json.dumps(manifest,ensure_ascii=False,indent=2))
         stream.seek(0)
 
     def status(self,identifier=None):
