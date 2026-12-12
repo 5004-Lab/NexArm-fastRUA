@@ -21,30 +21,23 @@ defineProps({ goal: String, problem: String, input: String, output: String })
 .module-io {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 9px 25px;
-  color: #314d63;
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
-  margin: 17px 0 24px;
-  padding: 17px 0;
-  font-size: 17px;
+  gap: 6px 24px;
+  margin: 12px 0 23px;
   line-height: 1.55;
+  color: var(--ink);
 }
 .module-io div {
   display: grid;
-  grid-template-columns: 3em auto;
+  grid-template-columns: 3em 1fr;
 }
 .module-io dt {
+  color: var(--blue);
   font-weight: 600;
-  color: var(--navy);
 }
 .module-io dd {
   margin: 0;
 }
-.module-io div:nth-child(n + 3) dt {
-  color: #007572;
-}
-@media (max-width: 1050px) {
+@media (max-width: 1220px) {
   .module-io {
     grid-template-columns: 1fr;
   }

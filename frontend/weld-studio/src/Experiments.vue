@@ -217,14 +217,6 @@ const feedbackPlate = computed(() =>
 )
 </script>
 <template>
-  <h1>{{ title }}</h1>
-  <p class="lead">
-    {{
-      compare
-        ? '比较相同训练预算下的策略。空心圆对应单个随机种子，黑点和竖线表示均值及一个样本标准差。'
-        : '用未参与训练的仿真示范者评估动作迁移。可逐条比较示范、模型预测和策略补偿后的轨迹。'
-    }}
-  </p>
   <div class="controls">
     <label
       >模型<select :value="studio.model" @change="loadModel($event.target.value)">
@@ -241,17 +233,11 @@ const feedbackPlate = computed(() =>
     <span class="source" v-if="d">{{ d.samples.length }} 条仿真轨迹</span>
   </div>
   <p v-if="error || trialError" class="error">{{ error || trialError }}</p>
-  <p v-if="!studio.policy">本模型还没有策略记录。<a href="#residual">训练策略 →</a></p>
+  <p v-if="!studio.policy">本模型还没有策略记录。<a href="#residual">训练策略</a></p>
   <template v-if="d">
     <template v-if="compare">
       <Pane title="不同反馈方式的执行偏差" graphic :name="studio.policy + '-strategies'">
         <Plate :panels="feedbackPlate" />
-        <template #caption
-          >每次训练 {{ d.policy.iterations }} 轮。仿真示范者
-          {{
-            d.operators.join('、')
-          }}，各组使用相同的测试轨迹。种子间的离散性不代表焊工间的变异。</template
-        >
       </Pane>
       <h2>分组统计</h2>
       <label
@@ -313,7 +299,7 @@ const feedbackPlate = computed(() =>
     <template v-else>
       <Pane
         v-if="currentGrid"
-        title="留出工况的配对轨迹"
+        title="留出工况的轨迹对照"
         graphic
         :name="studio.policy + '-pairs-' + (gridIndex + 1) + (showDelta ? '-delta' : '-xy')"
       >
@@ -336,12 +322,6 @@ const feedbackPlate = computed(() =>
           @seek="chooseProfile"
           label="同一示范者的基准工况 A 及变化工况 B"
         />
-        <template #caption>
-          A 为基准工况，B 为变化工况。各图共用坐标范围。{{
-            showDelta ? '偏差为各自时长相同比例处的横向位置减去示范值。' : 'L 为接头长度。'
-          }}
-          点击子图查看各通道。
-        </template>
       </Pane>
       <div id="trial-detail" style="scroll-margin-top: 80px"></div>
       <Pane v-if="t" title="轨迹对照" :name="studio.policy + '-' + id + '-study'" graphic>
@@ -356,18 +336,14 @@ const feedbackPlate = computed(() =>
         </template>
         <Plate :panels="panels" />
         <template #caption
-          >按各自时长归一化，保留时间顺序。示范长度 {{ t.seam_mm }} mm，时长
-          {{ fmt(t.duration_demo) }} s，预测时长 {{ fmt(t.duration) }} s。</template
+          >长度 {{ t.seam_mm }} mm　示范 {{ fmt(t.duration_demo) }} s　预测
+          {{ fmt(t.duration) }} s</template
         >
       </Pane>
       <Pane title="留出工况的逐条位置偏差" :name="studio.policy + '-ade'" graphic>
         <Plate :panels="deviation" />
-        <template #caption
-          >横坐标为同工况下的示范编号。A 为基准工况，B
-          为变化工况。每个点是同一条轨迹上各时刻三维局部位置偏差的平均值。</template
-        >
       </Pane>
-      <h2>以示范为参照</h2>
+      <h2>留出工况误差统计</h2>
       <div class="tablebox">
         <table>
           <thead>
@@ -376,7 +352,7 @@ const feedbackPlate = computed(() =>
               <th>ADE / mm</th>
               <th>P95 / mm</th>
               <th>特征偏差</th>
-              <th>成对差分偏差</th>
+              <th>工况差分偏差</th>
             </tr>
           </thead>
           <tbody>
@@ -389,10 +365,6 @@ const feedbackPlate = computed(() =>
           </tbody>
         </table>
       </div>
-      <p class="caption">
-        ADE 为三维局部位置偏差的均值，P95 为第 95
-        百分位。特征偏差按七项特征尺度归一化。结果仅对应留出的仿真示范。
-      </p>
       <details>
         <summary>七项经验特征偏差</summary>
         <div class="tablebox">
@@ -435,9 +407,8 @@ const feedbackPlate = computed(() =>
       </details>
     </template>
     <div class="controls">
-      <button class="textbtn" @click="downloadJson(studio.policy + '-study', d)">实验记录 ↓</button>
-      <a :href="method('rollouts', { policy: studio.policy })">原始轨迹 ↓</a>
-      <a v-if="studio.overview.legacy" href="#results">视频轨迹六联图 →</a>
+      <button class="textbtn" @click="downloadJson(studio.policy + '-study', d)">实验记录</button>
+      <a :href="method('rollouts', { policy: studio.policy })">原始轨迹</a>
     </div>
   </template>
 </template>

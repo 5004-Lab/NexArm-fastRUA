@@ -13,15 +13,6 @@ import { studio, fmt, submit, load, poll, url, recent, downloadJson, jobLabels }
 import Video from './Video.vue'
 import Patterns from './Patterns.vue'
 import Process from './Process.vue'
-const links = [
-  ['experience', '视频输入'],
-  ['timeline', '时序解读'],
-  ['detect', '工作点跟踪'],
-  ['decompose', '动作基元'],
-  ['patterns', '跨视频模式'],
-  ['net', '操作经验图谱'],
-]
-const Graph = defineAsyncComponent(() => import('./Graph.vue'))
 const Pilot = defineAsyncComponent(() => import('./Pilot.vue'))
 const Learning = defineAsyncComponent(() => import('./Learning.vue'))
 const Training = defineAsyncComponent(() => import('./Training.vue'))
@@ -30,46 +21,88 @@ const Experiments = defineAsyncComponent(() => import('./Experiments.vue'))
 const Legacy = defineAsyncComponent(() => import('./Legacy.vue'))
 
 const modules = [
-  ['经验提炼', links],
-  [
-    '经验学习',
-    [
-      ['learning', '连续参考轨迹', Learning],
-      ['pilot', '小样本训练', Pilot],
-      ['training', '联合微调', Training],
-      ['pairs', '仿真配对示范', Graph],
+  {
+    short: '经验表征',
+    title: '基于时序模式发现的操作经验表征方法',
+    goal: '识别跨情境重复出现的焊工操作模式',
+    problem: '动作边界模糊，遮挡和反光干扰观测',
+    input: '焊接视频、时间戳、专家讲解',
+    output: '动作基元、时序特征、操作经验图谱',
+    steps: [
+      ['experience', '操作事件时序定位'],
+      ['detect', '运动轨迹分解'],
+      ['net', '操作经验图谱构建'],
     ],
-  ],
-  [
-    '经验迁移',
-    [
-      ['transfer', '三维执行轨迹', Transfer],
-      ['residual', '残差策略训练', Training],
+  },
+  {
+    short: '轨迹生成',
+    title: '基于关系图嵌入的连续轨迹生成方法',
+    goal: '将操作经验转化为连续的位姿序列',
+    problem: '相同操作在不同阶段的幅度和节奏不同',
+    input: '经验关系、工件图像、任务指令',
+    output: '轨迹控制点、动作时长、局部参考轨迹',
+    steps: [
+      ['encoding', '操作经验关系编码', Learning],
+      ['training', 'Fast-RUA 联合微调', Training],
+      ['learning', '连续轨迹样条解码', Learning],
     ],
-  ],
-  [
-    '实验',
-    [
-      ['pilotResults', '小样本仿真评估', Pilot],
-      ['experiments', '留出示范评估', Experiments],
-      ['comparison', '策略对照', Experiments],
-      ['results', '视频轨迹实验', Legacy],
+  },
+  {
+    short: '技能迁移',
+    title: '基于残差强化学习的操作技能迁移方法',
+    goal: '在目标工件上复现示范中的动作特征',
+    problem: '工件形状和运动响应差异引起轨迹偏移',
+    input: '参考轨迹、工件几何、运动状态',
+    output: '残差策略、运动补偿量、三维轨迹',
+    steps: [
+      ['transfer', '工件坐标重定向', Transfer],
+      ['residual', '残差策略优化', Training],
+      ['execution', '三维轨迹误差分析', Transfer],
     ],
-  ],
+  },
 ]
-const chapters = computed(() =>
-  modules
-    .slice(0, studio.overview?.research ? 4 : 1)
-    .map(([title, items]) => [
-      title,
-      items.filter(([id]) => id !== 'results' || studio.overview?.legacy),
-    ]),
-)
+const experiments = computed(() => [
+  ...(studio.overview?.legacy ? [['results', '视频轨迹预测', Legacy]] : []),
+  ['experiments', '留出工况评估', Experiments],
+  ['comparison', '策略对照', Experiments],
+  ['pilotResults', '小样本评估', Pilot],
+])
+const chapters = computed(() => modules.slice(0, studio.overview?.research ? 3 : 1))
+const aliases = {
+  timeline: 'experience',
+  decompose: 'detect',
+  patterns: 'net',
+  pairs: 'encoding',
+  workpiece: 'encoding',
+  decode: 'learning',
+  prediction: 'learning',
+  mapping: 'transfer',
+  policy: 'execution',
+  target: 'transfer',
+}
 const hash = ref(location.hash.slice(1) || 'experience')
-const page = computed(
-  () => chapters.value.flatMap(([, items]) => items).find(([id]) => hash.value === id) || links[0],
+const route = computed(() => aliases[hash.value] || hash.value)
+const stepId = computed(() => (route.value === 'pilot' ? 'training' : route.value))
+const chapterIndex = computed(() =>
+  chapters.value.findIndex((c) => c.steps.some((p) => p[0] === stepId.value)),
 )
-const topic = computed(() => chapters.value.find(([, items]) => items.includes(page.value))?.[0])
+const isExperiment = computed(
+  () => studio.overview?.research && experiments.value.some((p) => p[0] === route.value),
+)
+const chapter = computed(() => chapters.value[Math.max(0, chapterIndex.value)])
+const stepIndex = computed(() =>
+  Math.max(
+    0,
+    chapter.value.steps.findIndex((p) => p[0] === stepId.value),
+  ),
+)
+const page = computed(() =>
+  isExperiment.value
+    ? experiments.value.find((p) => p[0] === route.value)
+    : route.value === 'pilot' && chapterIndex.value === 1
+      ? ['pilot', '小样本训练', Pilot]
+      : chapter.value.steps[stepIndex.value],
+)
 const linkToJob = computed(
   () =>
     ({
@@ -82,25 +115,8 @@ const linkToJob = computed(
     })[job.value?.job],
 )
 const isVideoJob = computed(() => linkToJob.value === 'experience')
-let observer
 function position() {
-  observer?.disconnect()
-  if (page.value[2] || page.value[0] === 'experience') {
-    window.scrollTo({ top: 0, behavior: 'instant' })
-    return
-  }
-  const scroll = () => {
-    const el = document.getElementById(page.value[0])
-    if (!el) return false
-    el.scrollIntoView({ block: 'start', behavior: 'instant' })
-    return true
-  }
-  if (!scroll()) {
-    observer = new MutationObserver(() => {
-      if (scroll()) observer.disconnect()
-    })
-    observer.observe(document.querySelector('main'), { childList: true, subtree: true })
-  }
+  window.scrollTo({ top: 0, behavior: 'instant' })
 }
 function go() {
   err.value = ''
@@ -168,6 +184,7 @@ async function upload(e) {
     if (first) {
       await load()
       studio.clip = first
+      location.hash = 'experience'
       await run()
     }
   } catch (ex) {
@@ -190,6 +207,7 @@ async function boot() {
 function seek(id, time) {
   studio.clip = id
   studio.seek = { id, time }
+  location.hash = 'experience'
 }
 onMounted(() => {
   window.addEventListener('hashchange', go)
@@ -197,7 +215,6 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   clearInterval(timer)
-  observer?.disconnect()
   window.removeEventListener('hashchange', go)
 })
 onErrorCaptured((e) => {
@@ -209,18 +226,31 @@ onErrorCaptured((e) => {
 <template>
   <header class="masthead">
     <div class="wrap headrow">
-      <a class="wordmark" href="#experience">Weld-RUA</a>
-      <nav aria-label="快速访问">
+      <a class="wordmark" href="#experience">Weld<span>-RUA</span></a>
+      <nav aria-label="研究模块">
         <a
-          v-for="([title, items], index) in chapters"
-          :key="title"
-          :href="'#' + items[0][0]"
-          :aria-current="topic === title ? 'location' : null"
-          ><span v-if="index < 3">0{{ index + 1 }}　</span>{{ title }}</a
+          v-for="ch in chapters"
+          :key="ch.short"
+          :href="'#' + ch.steps[0][0]"
+          :aria-current="!isExperiment && chapter === ch ? 'page' : null"
+          >{{ ch.short }}</a
         >
-        <a v-if="studio.overview?.research" href="#pilot">训练追踪</a>
+        <a
+          v-if="studio.overview?.research"
+          :href="'#' + experiments[0][0]"
+          :aria-current="isExperiment ? 'page' : null"
+          >实验结果</a
+        >
       </nav>
-      <button class="hamburger textbtn" @click="drawer = !drawer">目录</button>
+      <a
+        v-if="studio.overview?.research"
+        class="trace-access"
+        :href="job && !isVideoJob ? '#' + linkToJob : '#pilot'"
+        >{{ job && !isVideoJob ? '训练进行中' : '训练追踪' }}</a
+      >
+      <button class="hamburger textbtn" :aria-expanded="drawer" @click="drawer = !drawer">
+        {{ drawer ? '关闭' : '研究目录' }}
+      </button>
     </div>
   </header>
   <div class="wrap paper">
@@ -228,177 +258,166 @@ onErrorCaptured((e) => {
       <div class="toc">
         <div class="contents">研究目录</div>
         <nav aria-label="研究目录">
-          <div v-for="[title, items] in chapters" :key="title" class="tocgroup">
-            <strong :class="{ here: topic === title }">{{ title }}</strong>
+          <div v-for="(ch, i) in chapters" :key="ch.title" class="tocgroup">
+            <a class="method-title" :href="'#' + ch.steps[0][0]" @click="drawer = false"
+              ><b>{{ i + 1 }}</b
+              >{{ ch.title }}</a
+            >
             <a
-              v-for="[id, label] in items"
+              class="method-step"
+              v-for="([id, label], j) in ch.steps"
               :href="'#' + id"
               :key="id"
               @click="drawer = false"
-              :aria-current="page[0] === id ? 'page' : null"
+              :aria-current="stepId === id ? 'step' : null"
+              ><span>{{ i + 1 }}.{{ j + 1 }}</span
               >{{ label }}</a
             >
           </div>
+          <a
+            class="experiment-entry"
+            v-if="studio.overview?.research"
+            :href="'#' + experiments[0][0]"
+            :aria-current="isExperiment ? 'page' : null"
+            @click="drawer = false"
+            >实验结果</a
+          >
         </nav>
       </div>
     </aside>
-    <main :id="page[2] ? null : 'experience'">
+    <main>
       <p v-if="err || studio.modelError || recent?.error" class="error" role="alert">
         {{ err || studio.modelError || recent?.error }}
         <button v-if="recent?.error" class="textbtn" @click="recent = null">关闭</button>
       </p>
       <div v-if="job && (page[2] ? page[0] !== linkToJob : !isVideoJob)" class="notice" role="status">
-        <a :href="'#' + linkToJob">{{ jobLabels[job.job] }}进行中 →</a>
+        <a :href="'#' + linkToJob">{{ jobLabels[job.job] }}进行中</a>
       </div>
-      <template v-if="!page[2]">
-        <h1>操作经验发现智能体</h1>
-        <Process
-          goal="从连续动作中发现可重复的操作模式"
-          problem="遮挡、反光和镜头移动会干扰动作判断"
-          input="焊接视频、片段描述、专家讲解"
-          output="动作基元、时序特征、操作经验知识图谱"
-        />
-        <div v-if="counts" class="stats">
-          <div
-            v-for="[k, label] in [
-              ['candidates', '输入片段'],
-              ['decoded', '片段解读'],
-              ['accepted', '有效轨迹视频'],
-              ['segments', '动作基元'],
-              ['patterns', '候选模式'],
-            ]"
-            :key="k"
-          >
-            <span>{{ label }}</span
-            ><b>{{ counts[k] }}</b>
-          </div>
-        </div>
 
-        <template v-if="studio.overview">
-          <div class="controls jobs">
-            <button class="primary" :disabled="locked" @click="$refs.videos.click()">
-              批量导入并分析
-            </button>
-            <input
-              type="file"
-              ref="videos"
-              multiple
-              hidden
-              accept="video/*,.mkv,.mov,.avi"
-              @change="upload"
-            />
-            <button :disabled="locked || !studio.overview.clips.length" @click="run">更新经验库</button>
-            <label v-if="report"
-              >图谱版本<select
-                :disabled="locked"
-                aria-label="图谱版本"
-                :value="report.id"
-                @change="load($event.target.value).catch((e) => (err = e.message))"
-              >
-                <option v-for="(id, i) in report.versions" :key="id" :value="id">
-                  {{ i === 0 ? '最新 · ' : '' }}{{ formatId(id) }}
-                </option>
-              </select></label
+      <template v-if="studio.overview">
+        <template v-if="isExperiment">
+          <h1>实验结果</h1>
+          <nav class="views" aria-label="实验类型">
+            <a
+              v-for="[id, label] in experiments"
+              :key="id"
+              :href="'#' + id"
+              :aria-current="page[0] === id ? 'page' : null"
+              >{{ label }}</a
             >
-            <button v-if="report" class="textbtn" @click="downloadJson(report.id, report)">
-              导出记录 ↓
-            </button>
-          </div>
-          <div role="status" v-if="uploading || isVideoJob" class="notice">
-            <span v-if="uploading">{{ uploading }}</span>
-            <template v-else
-              ><b>{{ stages[job.stage] || '启动分析' }}</b>
-              <progress v-if="job.total" :value="job.step || 0" :max="job.total"></progress>
-              <span v-if="job.total">{{ job.step || 0 }} / {{ job.total }} 段</span>
-              <span v-if="['track', 'interpret'].includes(job.stage)"
-                >{{ fmt(job.second || 0, 1) }} s</span
-              >
-            </template>
-          </div>
-          <details v-if="files.length" :open="files.some((x) => x.error)">
-            <summary>本次导入 · {{ files.length }} 个文件</summary>
-            <div v-for="(f, i) in files" :key="i">
-              {{ f.file }}　{{ f.error || (f.duplicate ? '复用已有记录' : '已接收') }}
-            </div>
-          </details>
-          <p v-if="report?.warning" class="notice">{{ report.warning }}</p>
-          <span v-if="report?.stale && !locked" class="source">输入有更新，当前显示上次分析结果。</span>
-          <Video v-if="studio.overview.clips.length" />
-          <Patterns v-if="report" :report="report" :key="report.id" @seek="seek" />
+          </nav>
         </template>
-        <p v-else-if="!err" role="status">读取视频索引…</p>
+        <template v-else>
+          <h1>{{ chapter.title }}</h1>
+          <Process
+            v-if="stepIndex === 0"
+            :goal="chapter.goal"
+            :problem="chapter.problem"
+            :input="chapter.input"
+            :output="chapter.output"
+          />
+          <div class="step-head">
+            <h2>
+              <span>{{ Math.max(0, chapterIndex) + 1 }}.{{ stepIndex + 1 }}</span
+              >{{ chapter.steps[stepIndex][1] }}
+            </h2>
+            <nav v-if="stepId === 'training'" class="views" aria-label="训练规模">
+              <a href="#training" :aria-current="page[0] === 'training' ? 'page' : null">联合训练</a>
+              <a href="#pilot" :aria-current="page[0] === 'pilot' ? 'page' : null">小样本训练</a>
+            </nav>
+          </div>
+        </template>
+        <template v-if="!page[2]">
+          <div v-if="counts && stepIndex === 0" class="stats">
+            <div
+              v-for="[k, label] in [
+                ['candidates', '分析片段'],
+                ['decoded', '时段解读'],
+                ['accepted', '有效轨迹'],
+                ['segments', '动作基元'],
+                ['patterns', '候选模式'],
+              ]"
+              :key="k"
+            >
+              <span>{{ label }}</span
+              ><b>{{ counts[k] }}</b>
+            </div>
+          </div>
+
+          <template v-if="studio.overview">
+            <div v-if="stepIndex !== 1" class="controls jobs">
+              <button
+                v-if="stepIndex === 0"
+                class="primary"
+                :disabled="locked"
+                @click="$refs.videos.click()"
+              >
+                批量导入并分析
+              </button>
+              <input
+                type="file"
+                ref="videos"
+                multiple
+                hidden
+                accept="video/*,.mkv,.mov,.avi"
+                @change="upload"
+              />
+              <button :disabled="locked || !studio.overview.clips.length" @click="run">
+                更新经验库
+              </button>
+              <label v-if="report"
+                >图谱版本<select
+                  :disabled="locked"
+                  aria-label="图谱版本"
+                  :value="report.id"
+                  @change="load($event.target.value).catch((e) => (err = e.message))"
+                >
+                  <option v-for="(id, i) in report.versions" :key="id" :value="id">
+                    {{ i === 0 ? '最新 · ' : '' }}{{ formatId(id) }}
+                  </option>
+                </select></label
+              >
+              <button v-if="report" class="textbtn" @click="downloadJson(report.id, report)">
+                导出记录
+              </button>
+            </div>
+            <div role="status" v-if="uploading || isVideoJob" class="notice">
+              <span v-if="uploading">{{ uploading }}</span>
+              <template v-else
+                ><b>{{ stages[job.stage] || '启动分析' }}</b>
+                <progress v-if="job.total" :value="job.step || 0" :max="job.total"></progress>
+                <span v-if="job.total">{{ job.step || 0 }} / {{ job.total }} 段</span>
+                <span v-if="['track', 'interpret'].includes(job.stage)"
+                  >{{ fmt(job.second || 0, 1) }} s</span
+                >
+              </template>
+            </div>
+            <details v-if="files.length" :open="files.some((x) => x.error)">
+              <summary>本次导入 · {{ files.length }} 个文件</summary>
+              <div v-for="(f, i) in files" :key="i">
+                {{ f.file }}　{{ f.error || (f.duplicate ? '复用已有记录' : '已接收') }}
+              </div>
+            </details>
+            <p v-if="report?.warning" class="notice">{{ report.warning }}</p>
+            <span v-if="report?.stale && !locked" class="source"
+              >输入有更新，当前显示上次分析结果。</span
+            >
+
+            <Video v-if="studio.overview.clips.length && stepIndex < 2" :tracking="stepIndex === 1" />
+            <Patterns v-if="stepIndex === 2 && report" :report="report" :key="report.id" @seek="seek" />
+            <p v-else-if="stepIndex === 2 && !report && !job">暂无已完成的分析记录。</p>
+          </template>
+        </template>
+        <component
+          v-else-if="studio.history"
+          :is="page[2]"
+          :key="page[0]"
+          :page="page[0]"
+          :title="page[1]"
+        />
+        <p v-else-if="!err" role="status">读取训练记录…</p>
       </template>
-      <component
-        v-else-if="studio.history"
-        :is="page[2]"
-        :key="page[0]"
-        :page="page[0]"
-        :title="page[1]"
-      />
-      <p v-else-if="!err" role="status">读取模型和训练记录…</p>
-      <footer><span>Weld-RUA　焊接操作经验研究</span><a href="#experience">回到视频 ↑</a></footer>
+      <p v-else-if="!err" role="status">读取研究数据…</p>
     </main>
   </div>
 </template>
-<style scoped>
-main {
-  scroll-margin-top: 62px;
-  padding-top: 27px;
-}
-.headrow nav a[aria-current],
-.here {
-  color: var(--teal, #007572);
-  font-weight: 700;
-}
-.headrow nav a[aria-current] {
-  box-shadow: 0 2px #007572;
-}
-.headrow nav span {
-  font: 14px Arial;
-}
-aside {
-  padding-top: 32px;
-}
-.toc {
-  top: 76px;
-  max-height: calc(100dvh - 90px);
-}
-.tocgroup {
-  margin-bottom: 10px;
-}
-.tocgroup a,
-.tocgroup strong {
-  padding-top: 3px;
-  padding-bottom: 3px;
-}
-.stats {
-  display: flex;
-  gap: 6px 22px;
-  flex-wrap: wrap;
-  margin: 16px 0;
-  font-size: 16px;
-  color: #486075;
-}
-.stats b {
-  margin-left: 9px;
-  color: #007572;
-  font-variant-numeric: tabular-nums;
-}
-@media (max-width: 950px) {
-  .headrow nav span {
-    display: none;
-  }
-  .toc {
-    max-height: none;
-  }
-}
-.jobs {
-  margin: 10px 0;
-}
-.jobs input[hidden] {
-  display: none;
-}
-.jobs select {
-  font-size: 15px;
-}
-</style>

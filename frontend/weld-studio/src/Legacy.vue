@@ -1,12 +1,58 @@
 <script setup>
-import { onMounted, watch, onBeforeUnmount, nextTick, ref } from 'vue'
-import * as plots from './archivePlots.js'
-import { studio } from './research.js'
-const props = defineProps(['page', 'title'])
-let archive, sheet
-const error = ref('')
-const replay = ref(null)
-const source = ref('')
+import { onMounted, ref, computed, shallowRef } from 'vue'
+import { studio, fmt, root } from './research.js'
+import { series } from './paper.js'
+import Pane from './Pane.vue'
+import Plate from './Plate.vue'
+
+const error = ref(''),
+  replay = ref(null),
+  source = ref('')
+const paper = ref('WLD-F01'),
+  data = shallowRef(null),
+  trial = ref(0),
+  group = ref('all')
+const link = (kind, id) => root + 'research/' + kind + '?id=' + encodeURIComponent(id)
+const download = (id) => link('download', id)
+const selected = computed(() => data.value.trajectories[trial.value])
+const scores = computed(() => {
+  const d = data.value
+  if (group.value === 'single') return selected.value.estimates.map((r) => r.errors)
+  const i = d.scores.groups.indexOf(group.value)
+  return i >= 0 ? d.scores.group_scores[i] : d.scores.mean
+})
+const panels = computed(() => {
+  const t = selected.value
+  const cut = t.truth.length - t.estimates[0].tail.length
+  return ['纵向位移', '横向位移'].map((title, j) => ({
+    title,
+    xlabel: 'Relative time / %',
+    ylabel: j ? 'Transverse / L' : 'Longitudinal / L',
+    marks: [(100 * cut) / (t.truth.length - 1)],
+    lines: [
+      series(
+        '人工观测',
+        t.truth.map((q, i) => [(100 * i) / (t.truth.length - 1), q[j]]),
+      ),
+      ...t.estimates.map((e, k) =>
+        series(
+          e.name,
+          e.tail.map((q, i) => [(100 * (cut + i)) / (t.truth.length - 1), q[j]]),
+          k + 1,
+        ),
+      ),
+    ],
+  }))
+})
+function play() {
+  const c = data.value.clips.find((c) => c.id === selected.value.id)
+  if (!c) {
+    error.value = '当前片段未记录视频来源。'
+    return
+  }
+  const available = data.value.sources.find((s) => s.asset === c.video)?.available
+  replayClip(c, available)
+}
 function replayClip(c, available) {
   error.value = ''
   const [start, end] = c.range
@@ -27,115 +73,133 @@ function replayClip(c, available) {
   studio.seek = { id: clip.id, time: start - clip.start }
   location.hash = 'experience'
 }
-async function open() {
-  if (!props.page) {
-    archive?.pauseLegacy()
-    return
-  }
+
+onMounted(async () => {
   try {
-    const key = props.page
-    archive ??= await import(/* @vite-ignore */ '/fastrua/rl/project.js')
-    archive.setPlots(plots)
-    if (!sheet) {
-      const resp = await fetch('/fastrua/rl/project.css')
-      sheet = document.createElement('style')
-      sheet.textContent = '@scope (.appendix) {' + (await resp.text()) + '}'
-      document.head.append(sheet)
-    }
-    await nextTick()
-    if (key === props.page) await archive.legacyPage(key, replayClip)
+    const response = await fetch(root + 'research/overview')
+    if (!response.ok) throw new Error('无法读取视频轨迹实验记录')
+    data.value = await response.json()
   } catch (e) {
     error.value = e.message
   }
-}
-onMounted(open)
-watch(() => props.page, open)
-onBeforeUnmount(() => {
-  archive?.pauseLegacy()
-  plots.closePlots()
-  sheet?.remove()
 })
 </script>
 <template>
-  <div class="appendix">
-    <h1>{{ title }}</h1>
-    <p v-if="error" class="error">{{ error }}</p>
-    <p id="status" role="status"></p>
-    <section id="methods" hidden></section>
-    <section id="data" hidden></section>
-    <section id="knowledge" hidden></section>
-    <section id="protocol" hidden></section>
-    <section id="results" hidden></section>
-    <dialog ref="replay" aria-label="实验片段回放" @close="source = ''">
-      <div class="title">
-        <h2>实验片段回放</h2>
-        <button @click="replay.close()">关闭</button>
-      </div>
-      <video
-        v-if="source"
-        :src="source"
-        controls
-        autoplay
-        muted
-        playsinline
-        style="width: min(86vw, 960px); max-height: 72vh"
-      ></video>
-    </dialog>
-    <dialog id="enlarge">
-      <div class="title">
-        <h2>论文图</h2>
-        <button>关闭</button>
-      </div>
-      <div id="enlarged"></div>
-    </dialog>
-  </div>
+  <p v-if="error" class="error" role="alert">{{ error }}</p>
+  <template v-if="data">
+    <Pane title="留出视频轨迹预测">
+      <template #tools>
+        <select v-model="paper" aria-label="选择论文图">
+          <option value="WLD-F01">留出轨迹对照</option>
+          <option value="WLD-F02">预测误差分布</option>
+        </select>
+        <a v-for="format in ['svg', 'pdf', 'png']" :href="download(paper + '.' + format)" download>{{
+          format.toUpperCase()
+        }}</a>
+      </template>
+      <img :src="link('figure', paper + '.svg')" alt="留出片段预测结果" class="published" />
+    </Pane>
+    <Pane title="分量预测" graphic :name="selected.id + '-prediction'">
+      <template #tools>
+        <select aria-label="留出视频" v-model.number="trial">
+          <option v-for="(t, i) in data.trajectories" :value="i">{{ t.id }}</option>
+        </select>
+        <button class="textbtn" @click="play">回看原片</button>
+      </template>
+      <Plate :panels="panels" :columns="2" />
+    </Pane>
+    <div class="split">
+      <h3>轨迹预测误差</h3>
+      <select aria-label="误差汇总" v-model="group">
+        <option value="all">来源等权</option>
+        <option value="single">所选片段</option>
+        <option v-for="k in data.scores.groups" :value="k">{{ k }}</option>
+      </select>
+    </div>
+    <div class="tablebox">
+      <table>
+        <thead>
+          <tr>
+            <th>方法</th>
+            <th>ADE / L</th>
+            <th>FDE / L</th>
+            <th>DTW / 40</th>
+            <th>速差</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="(row, i) in scores">
+            <td>{{ data.methods[i] }}</td>
+            <td v-for="v in row">{{ fmt(v, 4) }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <h3>单步动作分类</h3>
+    <div class="tablebox">
+      <table>
+        <thead>
+          <tr>
+            <th>留出来源</th>
+            <th>原始 4B</th>
+            <th>LoRA</th>
+            <th>准确率变化 / 百分点</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="row in data.pilot.groups">
+            <td>{{ row.group }}</td>
+            <td v-for="x in row.correct">{{ x }} / {{ row.n }}</td>
+            <td>{{ fmt((100 * (row.correct[1] - row.correct[0])) / row.n, 1) }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="stats">
+      <span
+        >原始模型 <b>{{ fmt(data.pilot.accuracy[0] * 100, 1) }}%</b></span
+      ><span
+        >恒定预测 <b>{{ fmt(data.pilot.constant * 100, 1) }}%</b></span
+      ><span
+        >LoRA <b>{{ fmt(data.pilot.accuracy[1] * 100, 1) }}%</b></span
+      >
+    </div>
+    <div class="controls">
+      <a
+        v-for="(name, id) in { evaluation: '逐片段 CSV', report: '实验 JSON', figures: '全部论文图' }"
+        :href="download(id)"
+        download
+        >{{ name }}</a
+      >
+    </div>
+  </template>
+  <dialog ref="replay" aria-label="实验片段回放" @close="source = ''">
+    <div class="split">
+      <h2>实验片段回放</h2>
+      <button @click="replay.close()">关闭</button>
+    </div>
+    <video
+      v-if="source"
+      :src="source"
+      controls
+      autoplay
+      muted
+      playsinline
+      style="width: min(86vw, 960px); max-height: 72vh"
+    ></video>
+  </dialog>
 </template>
-<style>
-.appendix {
-  --teal: #086b69;
-  --gray: #415d74;
-  padding-top: 0;
-}
-.appendix h1 {
-  font-size: clamp(32px, 3vw, 45px);
-  margin-bottom: 22px;
-}
-.appendix :is(.grid, .equal) {
-  grid-template-columns: minmax(0, 1fr);
-}
-.appendix
-  :is(.caption, .legend, small, button, input, select, td, th, textarea, .btn, .stats span, .light) {
-  font-size: 16px;
-}
-.appendix #enlarge {
-  width: min(1440px, 96vw);
-  border: 0;
-  max-height: 98vh;
-}
-.appendix #enlarged img {
+<style scoped>
+.published {
+  display: block;
   width: 100%;
-  max-height: 84vh;
+  max-height: 80vh;
   object-fit: contain;
-  cursor: default !important;
 }
-.appendix #enlarge::backdrop {
+dialog {
+  border: 0;
+}
+dialog::backdrop {
   background: #112a3ac4;
-}
-.appendix .fig {
-  width: 100%;
-}
-.appendix .archive-figure {
-  padding: 0 12px;
-}
-.appendix .scene.paper-stage,
-.appendix .scene.paper-stage #space {
-  position: static;
-  height: auto;
-  overflow: visible;
-  background: #fff;
-  padding: 0 8px;
-}
-.appendix .paper-stage svg {
-  position: static;
 }
 </style>

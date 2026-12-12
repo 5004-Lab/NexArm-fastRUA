@@ -50,7 +50,7 @@ async function save(ext) {
           :aria-label="'导出' + title + ' SVG'"
           @click="save('svg')"
         >
-          SVG ↓
+          SVG
         </button>
         <button
           v-if="graphic"
@@ -60,10 +60,10 @@ async function save(ext) {
           :disabled="busy"
           @click="save('png')"
         >
-          PNG ↓
+          PNG
         </button>
         <button class="textbtn" :aria-label="(full ? '退出放大' : '放大') + title" @click="enlarge">
-          {{ full ? '退出放大' : '放大 ↗' }}
+          {{ full ? '退出放大' : '放大' }}
         </button>
       </div>
     </div>

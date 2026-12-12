@@ -137,7 +137,7 @@ function seek(node) {
 </script>
 <template>
   <section class="chapter" id="patterns">
-    <h2>05　跨视频模式发现</h2>
+    <h3>跨视频模式归纳</h3>
     <div class="tablebox">
       <table>
         <thead>
@@ -152,7 +152,7 @@ function seek(node) {
           <tr v-for="c in clips" :key="c.id" :class="{ selected: c.id === studio.clip }">
             <td>
               <button class="textbtn" :title="c.id" @click="emit('seek', c.id, 0)">
-                {{ c.imported ? c.title : c.id }} ↗
+                {{ c.imported ? c.title : c.id }}
               </button>
             </td>
             <td>{{ c.windows.filter((w) => w.text).length }}</td>
@@ -204,7 +204,7 @@ function seek(node) {
               <td :title="s.clip">{{ s.source }}</td>
               <td>
                 <button class="textbtn" @click="emit('seek', s.clip, s.start)">
-                  {{ interval(s) }} ↗
+                  {{ interval(s) }}
                 </button>
               </td>
               <td v-for="(_, k) in names" :key="k">{{ fmt(s.features[k], 4) }}</td>
@@ -220,7 +220,7 @@ function seek(node) {
     <p v-else>当前没有在多部独立原片中重复出现的动作模式。</p>
   </section>
   <section class="chapter" id="net" v-if="clip">
-    <h2>06　操作经验知识图谱</h2>
+    <h3>时序经验图谱</h3>
     <div class="controls">
       <select aria-label="图谱片段" :value="clip.id" @change="studio.clip = $event.target.value">
         <option v-for="c in clips" :key="c.id" :value="c.id">{{ c.imported ? c.title : c.id }}</option>
@@ -245,7 +245,7 @@ function seek(node) {
           })
         "
       >
-        全量图谱 ↓
+        全量图谱
       </button>
     </div>
     <ForceGraph :graph="graph" title="片段证据子图" @choose="seek" />

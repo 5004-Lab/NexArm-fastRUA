@@ -93,8 +93,8 @@ function seek(e, p) {
       :viewBox="'0 0 ' + W + ' ' + H"
       role="img"
       :aria-label="label || panels.map((x) => x.title).join('、')"
-      font-family="Arial,Helvetica,Microsoft YaHei,sans-serif"
-      :font-size="w > 500 ? 17 : 15.5"
+      font-family="Helvetica,Arial,Microsoft YaHei,sans-serif"
+      :font-size="w > 500 ? 17 : 16"
       fill="#10151a"
     >
       <rect width="100%" height="100%" fill="#fff" />
@@ -110,7 +110,7 @@ function seek(e, p) {
             <rect :x="p.left" :y="p.top" :width="p.right - p.left" :height="p.bottom - p.top" />
           </clipPath>
         </defs>
-        <text v-if="p.title" :x="p.left" y="23" font-size="16.5" font-weight="700">
+        <text v-if="p.title" :x="p.left" y="23" font-size="17" font-weight="700">
           ({{ String.fromCharCode(97 + p.idx) }}) {{ p.title }}
         </text>
         <text v-if="p.y.exp" :x="p.right - 2" y="23" text-anchor="end" font-size="14">
@@ -118,7 +118,7 @@ function seek(e, p) {
           <tspan dy="-6" font-size="11">{{ p.y.exp }}</tspan>
         </text>
         <g v-for="t in p.y.ticks" :key="t.value" :transform="'translate(0 ' + p.Y(t.value) + ')'">
-          <path :d="'M' + p.left + ' 0H' + p.right" stroke="#dce5ed" stroke-width="1.05" />
+          <path :d="'M' + p.left + ' 0H' + p.right" stroke="#dbe3ea" stroke-width="0.9" />
           <path :d="'M' + p.left + ' 0h-6'" stroke="#111" stroke-width="1.3" />
           <text :x="p.left - 11" y="5" text-anchor="end">{{ t.label }}</text>
         </g>

@@ -18,6 +18,7 @@ import { series } from './paper.js'
 import Pane from './Pane.vue'
 
 import SpatialPlot from './SpatialPlot.vue'
+defineProps({ tracking: Boolean })
 const activeTime = ref(0)
 
 const ov = computed(() => studio.overview)
@@ -371,7 +372,6 @@ async function annotate() {
 </script>
 <template>
   <div id="input-video">
-    <h2>01　示范视频</h2>
     <div class="controls filters">
       <select aria-label="筛选视频来源" v-model="source">
         <option value="">全部来源</option>
@@ -399,8 +399,8 @@ async function annotate() {
         </option>
       </select>
       <div class="seg">
-        <button @click="next(-1)" :disabled="!clips.length" aria-label="上一段">←</button
-        ><button @click="next(1)" :disabled="!clips.length" aria-label="下一段">→</button>
+        <button @click="next(-1)" :disabled="!clips.length" aria-label="上一段">上一段</button
+        ><button @click="next(1)" :disabled="!clips.length" aria-label="下一段">下一段</button>
       </div>
     </div>
   </div>
@@ -410,153 +410,165 @@ async function annotate() {
   <p v-if="fetchError || error" class="error" role="alert">{{ fetchError || error }}</p>
   <p v-if="msg" class="notice" role="status">{{ msg }}</p>
   <template v-if="v">
-    <Pane
-      :title="
-        where +
-        1 +
-        ' / ' +
-        clips.length +
-        '　' +
-        (evidence ? evidence.segments.length + ' 个基元' : quality[v.quality])
-      "
-    >
-      <template #tools>
-        <label class="inline"><input type="checkbox" v-model="overlay" />观测轨迹</label>
-        <button
-          class="textbtn"
-          @click="
-            () => {
-              video.pause()
-              editing = !editing
-            }
-          "
-        >
-          {{ editing ? '结束框选' : '框选工作区' }}
-        </button>
-        <button v-if="v.span" class="textbtn" @click="jump(v.span[0])">有效段</button>
-        <button :disabled="!!studio.busy" class="textbtn" @click="extract(!editing)">
-          {{ editing ? '按框选区提取' : '自动分析此段' }}
-        </button>
-      </template>
-      <div class="film">
-        <div
-          class="screen"
-          :style="{
-            aspectRatio: width > 1 ? width + '/' + height : '16/9',
-            width: width > 1 ? 'min(100%,' + (57 * width) / height + 'vh)' : '100%',
-          }"
-        >
-          <video
-            ref="video"
-            preload="auto"
-            controls
-            playsinline
-            muted
-            :src="url('video', { id: v.id })"
-            @loadedmetadata="loaded"
-            @play="play"
-            @pause="
+    <div :class="{ observables: !tracking }">
+      <Pane :title="'视频 ' + (where + 1) + ' / ' + clips.length">
+        <template #tools>
+          <label class="inline"><input type="checkbox" v-model="overlay" />轨迹</label>
+          <button
+            class="textbtn"
+            @click="
               () => {
-                cancel()
-                activeTime = time
+                video.pause()
+                editing = !editing
               }
             "
-            @timeupdate="time = $event.target.currentTime"
-            @seeking="time = $event.target.currentTime"
-            @error="error = '视频加载失败，请检查素材索引。'"
-          ></video>
-          <svg
-            v-if="overlay || editing"
-            :viewBox="'0 0 ' + width + ' ' + height"
-            :class="{ editing }"
-            @pointerdown="begin"
-            @pointermove="draw"
-            @pointerup="anchor = null"
-            @pointercancel="anchor = null"
           >
-            <g v-if="overlay">
-              <path :d="path" fill="none" stroke="#0d3048" :stroke-width="width * 0.005" />
-              <path :d="path" fill="none" stroke="#75ffd6" :stroke-width="width * 0.0028" />
-              <circle
-                v-if="mark"
-                :cx="mark.p[1] * width"
-                :cy="mark.p[2] * height"
-                :r="width * 0.0105"
-                fill="none"
-                stroke="#ffde55"
-                :stroke-width="0.003 * width"
-              />
-            </g>
-            <rect
-              v-if="!editing && overlay && activeROI"
-              :x="activeROI[0] * width"
-              :y="activeROI[1] * height"
-              :width="(activeROI[2] - activeROI[0]) * width"
-              :height="(activeROI[3] - activeROI[1]) * height"
-              stroke="#8fe4ec"
-              fill="none"
-              :stroke-width="0.0018 * width"
-              stroke-dasharray="6 5"
-            />
-            <rect
-              v-if="editing && roi"
-              :x="roi[0] * width"
-              :y="roi[1] * height"
-              :width="(roi[2] - roi[0]) * width"
-              :height="(roi[3] - roi[1]) * height"
-              stroke="#84cdfd"
-              fill="#68caff18"
-              :stroke-width="0.004 * width"
-              stroke-dasharray="6 5"
-            />
-          </svg>
-        </div>
-      </div>
-      <template #caption v-if="editing || evidence?.windows.length">
-        <span v-if="editing">拖选工作区后点击重新提取</span>
-        <div v-else-if="reading" class="live-reading">
-          <b>模型解读　{{ fmt(reading.start) }} – {{ fmt(reading.end) }} s</b>
-          {{ reading.text || reading.error }}
-        </div>
-      </template>
-    </Pane>
-
-    <section class="chapter" id="timeline">
-      <div class="split">
-        <h2>02　时序解读</h2>
-        <span class="source" v-if="evidence?.model"
-          >{{ evidence.model }} · {{ (evidence.precision || 'BF16').toUpperCase() }} · 模型解读</span
-        >
-      </div>
-      <div class="readings" ref="readings" v-if="evidence?.windows?.length">
-        <button
-          v-for="w in evidence.windows"
-          :key="w.id"
-          :class="{ active: w.start <= time && time < w.end }"
-          @click="replay(w)"
-        >
-          <span
-            >▶　{{ fmt(w.start, 2) }} – {{ fmt(w.end, 2) }} s<br /><small v-if="evidence.start"
-              >原片 {{ fmt(w.source_start, 2) }} s<br /></small
-            ><small>{{ w.activity || '待复核' }} · {{ w.samples.length }} 帧</small><br />
-            <small v-if="w.human">人员{{ w.human }}</small></span
+            {{ editing ? '结束框选' : '工作区' }}
+          </button>
+          <button v-if="v.span" class="textbtn" @click="jump(v.span[0])">有效段</button>
+          <button :disabled="!!studio.busy" class="textbtn" @click="extract(!editing)">
+            {{ editing ? '按框选区提取' : '自动分析' }}
+          </button>
+        </template>
+        <div class="film">
+          <div
+            class="screen"
+            :style="{
+              aspectRatio: width > 1 ? width + '/' + height : '16/9',
+              width: width > 1 ? 'min(100%,' + ((tracking ? 34 : 51) * width) / height + 'vh)' : '100%',
+            }"
           >
-          <span
-            >{{ w.text || w.error }}
-            <small class="measure" v-for="m in w.measurements" :key="m.run"
-              >工作点测量　{{ fmt(m.start) }}–{{ fmt(m.end) }} s　Δu {{ fmt(m.du_px, 1) }} px　Δv
-              {{ fmt(m.dv_px, 1) }} px　{{ m.count }} 点</small
+            <video
+              ref="video"
+              preload="auto"
+              controls
+              playsinline
+              muted
+              :src="url('video', { id: v.id })"
+              @loadedmetadata="loaded"
+              @play="play"
+              @pause="
+                () => {
+                  cancel()
+                  activeTime = time
+                }
+              "
+              @timeupdate="time = $event.target.currentTime"
+              @seeking="time = $event.target.currentTime"
+              @error="error = '视频加载失败，请检查素材索引。'"
+            ></video>
+            <svg
+              v-if="overlay || editing"
+              :viewBox="'0 0 ' + width + ' ' + height"
+              :class="{ editing }"
+              @pointerdown="begin"
+              @pointermove="draw"
+              @pointerup="anchor = null"
+              @pointercancel="anchor = null"
             >
-          </span>
+              <g v-if="overlay">
+                <path :d="path" fill="none" stroke="#0d3048" :stroke-width="width * 0.005" />
+                <path :d="path" fill="none" stroke="#75ffd6" :stroke-width="width * 0.0028" />
+                <circle
+                  v-if="mark"
+                  :cx="mark.p[1] * width"
+                  :cy="mark.p[2] * height"
+                  :r="width * 0.0105"
+                  fill="none"
+                  stroke="#ffde55"
+                  :stroke-width="0.003 * width"
+                />
+              </g>
+              <rect
+                v-if="!editing && overlay && activeROI"
+                :x="activeROI[0] * width"
+                :y="activeROI[1] * height"
+                :width="(activeROI[2] - activeROI[0]) * width"
+                :height="(activeROI[3] - activeROI[1]) * height"
+                stroke="#8fe4ec"
+                fill="none"
+                :stroke-width="0.0018 * width"
+                stroke-dasharray="6 5"
+              />
+              <rect
+                v-if="editing && roi"
+                :x="roi[0] * width"
+                :y="roi[1] * height"
+                :width="(roi[2] - roi[0]) * width"
+                :height="(roi[3] - roi[1]) * height"
+                stroke="#84cdfd"
+                fill="#68caff18"
+                :stroke-width="0.004 * width"
+                stroke-dasharray="6 5"
+              />
+            </svg>
+          </div>
+        </div>
+        <template #caption v-if="editing">拖选工作区后重新提取</template>
+      </Pane>
+
+      <section v-if="!tracking" id="timeline">
+        <div class="split">
+          <h3>时序解读</h3>
+          <span class="source" v-if="evidence?.model">{{ evidence.model }}</span>
+        </div>
+        <div class="readings" ref="readings" v-if="evidence?.windows?.length">
+          <button
+            v-for="w in evidence.windows"
+            :key="w.id"
+            :class="{ active: w.start <= time && time < w.end }"
+            @click="replay(w)"
+          >
+            <span class="reading-time"
+              >{{ fmt(w.start, 2) }} – {{ fmt(w.end, 2) }} s
+              <span>{{ w.activity || '待复核' }} · {{ w.samples.length }} 帧</span></span
+            >
+            <span
+              >{{ w.text || w.error }}
+              <small class="measure" v-for="m in w.measurements" :key="m.run"
+                >{{ fmt(m.start) }}–{{ fmt(m.end) }} s　Δu {{ fmt(m.du_px, 1) }} px　Δv
+                {{ fmt(m.dv_px, 1) }} px　{{ m.count }} 点</small
+              >
+            </span>
+          </button>
+        </div>
+        <p v-else-if="evidence?.interpret_error" class="notice">{{ evidence.interpret_error }}</p>
+        <button v-else class="textbtn" :disabled="!!studio.busy" @click="extract(true)">
+          分析此视频
         </button>
-      </div>
-      <p v-else-if="evidence?.interpret_error" class="notice">{{ evidence.interpret_error }}</p>
-      <button v-else class="textbtn" :disabled="!!studio.busy" @click="extract(true)">
-        分析此视频 →
-      </button>
-      <p v-if="evidence?.interpret_from" class="notice">
-        沿用原视频上一次解读 · {{ evidence.interpret_from }}
-      </p>
+        <p v-if="evidence?.interpret_from" class="notice">
+          沿用原视频上一次解读 · {{ evidence.interpret_from }}
+        </p>
+      </section>
+    </div>
+    <section v-if="!tracking" class="evidence-notes">
+      <details v-if="evidence?.windows?.length">
+        <summary>时段观测明细</summary>
+        <div class="tablebox">
+          <table>
+            <thead>
+              <tr>
+                <th>片段时间 / s</th>
+                <th>原片时间 / s</th>
+                <th>采样帧数</th>
+                <th>人员可见性</th>
+                <th>操作状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="w in evidence.windows" :key="w.id">
+                <td>
+                  <button class="textbtn" @click="replay(w)">{{ fmt(w.start) }}–{{ fmt(w.end) }}</button>
+                </td>
+                <td>{{ fmt(w.source_start) }}–{{ fmt(w.source_end) }}</td>
+                <td>{{ w.samples.length }}</td>
+                <td>{{ w.human || '—' }}</td>
+                <td>{{ w.activity || '待复核' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
       <div
         v-if="v.caption || v.notes.revisions"
         class="explanation"
@@ -633,8 +645,8 @@ async function annotate() {
         </form>
       </details>
     </section>
-    <section class="chapter" id="detect">
-      <h2>03　工作点跟踪</h2>
+    <section v-if="tracking" class="chapter" id="detect">
+      <h3>工作点检测</h3>
 
       <div class="controls">
         <select
@@ -713,8 +725,8 @@ async function annotate() {
           :scale="[1, 1, temporal.slope]"
       /></Pane>
     </section>
-    <section class="chapter" id="decompose">
-      <h2>04　动作基元</h2>
+    <section v-if="tracking" class="chapter" id="decompose">
+      <h3>动作基元分割</h3>
       <template v-if="v.profile">
         <Pane title="工作点的相对运动" :name="v.id + '-motion'" graphic>
           <Plate
@@ -739,9 +751,7 @@ async function annotate() {
             <tbody>
               <tr v-for="s in segments" :key="s.id">
                 <td>
-                  <button class="textbtn" @click="replay(s)">
-                    ▶ {{ fmt(s.start) }}–{{ fmt(s.end) }}
-                  </button>
+                  <button class="textbtn" @click="replay(s)">{{ fmt(s.start) }}–{{ fmt(s.end) }}</button>
                 </td>
                 <td>{{ s.count }}</td>
                 <td>{{ fmt(s.features.advance, 3) }}</td>
@@ -760,63 +770,80 @@ async function annotate() {
 <style scoped>
 #input-video {
   scroll-margin-top: 72px;
-  margin-top: 24px;
 }
-.live-reading {
-  font-size: 16px;
-  text-align: left;
-  line-height: 1.7;
-  overflow-wrap: anywhere;
-  color: #18384f;
+.observables {
+  display: grid;
+  grid-template-columns: minmax(0, 1.28fr) minmax(0, 1fr);
+  gap: 0 24px;
+  align-items: start;
 }
-.live-reading b {
-  display: inline-block;
-  margin-right: 12px;
-  color: #007572;
+.observables :deep(.figure) {
+  margin: 0;
+}
+.observables :deep(.figurebar) {
+  gap: 6px;
+}
+.observables :deep(.actions) {
+  gap: 6px 10px;
+}
+#timeline .split {
+  min-height: 44px;
+  margin-bottom: 6px;
+}
+#timeline h3 {
+  margin: 0;
 }
 .readings {
-  max-height: 430px;
+  max-height: clamp(310px, 25vw, 485px);
   overflow: auto;
-  margin: 12px 0 20px;
+  scrollbar-width: thin;
 }
 .readings button {
   display: grid;
-  grid-template-columns: 180px minmax(0, 1fr);
+  gap: 5px;
   white-space: normal;
   overflow-wrap: anywhere;
   height: auto;
-  gap: 14px;
   text-align: left;
   border: none;
   border-radius: 0;
-  border-bottom: 1px solid var(--line);
   width: 100%;
-  line-height: 1.7;
-  padding: 13px;
+  line-height: 1.65;
+  padding: 12px 15px;
+  background: #f6f8fa;
+  margin-bottom: 7px;
 }
-.readings button span:first-child {
+.reading-time {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
   color: var(--blue);
   font-weight: 600;
 }
+.reading-time span {
+  font-weight: 400;
+}
 .readings button.active,
 .readings button:hover {
-  background: #ebf4f8;
-}
-.readings small {
-  color: var(--muted);
-  font-weight: 400;
+  background: #e8f3fb;
 }
 .readings .measure {
   display: block;
-  margin-top: 5px;
-  color: #007572;
+  color: #385469;
+  font-variant-numeric: tabular-nums;
 }
-@media (max-width: 680px) {
-  .readings button {
+.evidence-notes {
+  margin-top: 20px;
+}
+@media (max-width: 1150px) {
+  .observables {
     grid-template-columns: 1fr;
+    gap: 16px;
+  }
+  .readings {
+    max-height: 360px;
   }
 }
-
 .explanation {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -855,15 +882,15 @@ async function annotate() {
 }
 
 .filters select {
-  max-width: 24%;
+  max-width: 20%;
 }
 .filters .choose {
-  max-width: 45%;
+  max-width: 48%;
   flex: 1;
 }
 .film {
   background: #0d1924;
-  border-radius: 6px;
+  border-radius: 0;
   overflow: hidden;
 }
 .screen {
@@ -891,12 +918,22 @@ async function annotate() {
   height: min(74vh, 55vw);
 }
 @media (max-width: 800px) {
+  .filters {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .filters select {
+    width: 100%;
+  }
+  .filters .seg {
+    justify-self: end;
+  }
   .filters select,
   .filters .choose {
     max-width: 100%;
   }
   .filters .choose {
-    min-width: 154px;
+    min-width: 0;
   }
 }
 </style>

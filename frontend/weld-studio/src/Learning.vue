@@ -8,7 +8,6 @@ import {
   axisScale,
   fmt,
   names,
-  condition,
   submit,
   usePlayback,
   csv,
@@ -22,8 +21,8 @@ import Scrubber from './Scrubber.vue'
 import Pane from './Pane.vue'
 import Plate from './Plate.vue'
 import Encoding from './Encoding.vue'
-import Process from './Process.vue'
 import SpatialPlot from './SpatialPlot.vue'
+const props = defineProps({ page: String })
 const { data: d, error } = useRecord('prediction', () => ({ id: trackId.value, model: studio.model }))
 const channel = ref(1),
   task = ref(''),
@@ -44,6 +43,28 @@ const phase = computed(() =>
 )
 const len = computed(() => d.value.seam_mm)
 const decoded = computed(() => decode(d.value.controls, d.value.mask, 8 * (count.value - 1) + 1))
+const vectors = computed(() =>
+  [...d.value.tokens, ...(d.value.language_state ? [d.value.language_state] : [])].map((row, i) => ({
+    row,
+    name: ['接头几何', '工件条件', '经验响应', '运动特征', '融合状态'][i],
+  })),
+)
+const embedding = computed(() =>
+  vectors.value.slice(0, d.value.tokens.length).map(({ name, row }, i) => ({
+    title: name,
+    xlabel: 'Embedding dimension',
+    ylabel: 'Activation',
+    integer: true,
+    lines: [
+      series(
+        name,
+        row.map((v, j) => [j + 1, v]),
+        i,
+        { dash: '', dots: true, width: 1.9, r: 2.3 },
+      ),
+    ],
+  })),
+)
 const coefficient = computed(() => {
   const k = channel.value,
     scale = axisScale(k, len.value)
@@ -118,7 +139,7 @@ const space = computed(() => [
 watch(d, (v) => {
   clock.stop()
   if (v) {
-    task.value = v.instruction
+    task.value = v.kind === 'simulation' && !v.custom_image ? '' : v.instruction
     clock.frame.value = Math.floor(count.value / 2)
     upload.value = ''
     if (!v.mask[channel.value]) channel.value = 0
@@ -169,42 +190,46 @@ async function generate() {
 }
 </script>
 <template>
-  <h1>连续动作生成</h1>
-  <Process
-    goal="将工况下的动作特征映射到连续轨迹"
-    problem="同一指令在不同接头上对应不同的动作节奏"
-    input="仿真配对经验图谱、工件图像、任务指令"
-    output="轨迹控制系数、预测时长、局部连续参考轨迹"
-  />
-  <section id="workpiece">
-    <h2>01　工件和指令</h2>
-    <Picker model />
-    <p class="error" v-if="error">{{ error }}</p>
-    <template v-if="d">
-      <div class="double inputview">
+  <Picker model />
+  <p class="error" v-if="error">{{ error }}</p>
+  <template v-if="d">
+    <section v-if="props.page === 'encoding'" id="encoding">
+      <div v-if="d.custom_image || d.kind !== 'simulation'" class="double inputview">
         <figure>
-          <img
-            alt="本次模型使用的工件输入图像"
-            :src="url('image', { id: d.custom_image ? d.id : d.image_id })"
-          />
-          <figcaption>
-            {{ studio.overview.geometry[d.geometry] }} · {{ condition[d.condition] }} · {{ len }} mm
-          </figcaption>
+          <img alt="模型输入工件" :src="url('image', { id: d.custom_image ? d.id : d.image_id })" />
         </figure>
-        <div class="given">
+        <div>
           <h3>任务指令</h3>
           <p>{{ d.instruction }}</p>
-          <h3>经验来源</h3>
-          <p>
-            {{ d.graph.sources.length }} 名{{ d.kind === 'simulation' ? '仿真示范者' : '示范者' }}的
-            {{ d.graph.count }} 对训练样本，变化区间为全长的
-            {{ d.region.map((x) => fmt(x * 100, 1)).join('–') }}%。
-          </p>
-          <a href="#pairs">查看配对示范和经验图谱 →</a>
         </div>
       </div>
+      <Encoding :row="d" />
+      <Pane v-if="d.tokens?.length" title="各类关系的嵌入分量" :name="d.id + '-embedding'" graphic>
+        <Plate :panels="embedding" :columns="2" :legend="false" />
+      </Pane>
+      <details v-if="d.tokens?.length">
+        <summary>嵌入矩阵数值</summary>
+        <div class="tablebox">
+          <table>
+            <thead>
+              <tr>
+                <th>维度</th>
+                <th v-for="p in vectors">{{ p.name }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(_, i) in d.tokens[0]">
+                <td>{{ i + 1 }}</td>
+                <td v-for="p in vectors">{{ fmt(p.row[i], 5) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+    <template v-else>
       <details v-if="studio.overview.can_generate">
-        <summary>调整输入并生成新轨迹</summary>
+        <summary>自定义图像推理</summary>
         <label>任务指令<textarea v-model="task" rows="2" maxlength="320"></textarea></label>
         <label
           >工件图片<input type="file" accept="image/png,image/jpeg,image/webp" @change="chooseImage"
@@ -214,7 +239,12 @@ async function generate() {
           <button
             class="primary"
             @click="generate"
-            :disabled="!!studio.busy || !studio.overview.can_generate || !task.trim()"
+            :disabled="
+              !!studio.busy ||
+              !studio.overview.can_generate ||
+              !task.trim() ||
+              (!upload && d.kind === 'simulation')
+            "
           >
             运行 Fast-RUA</button
           ><span>{{ studio.model }}</span>
@@ -222,101 +252,99 @@ async function generate() {
 
         <p v-if="msg" class="error">{{ msg }}</p>
       </details>
-    </template>
-  </section>
-  <template v-if="d">
-    <section class="chapter" id="encoding">
-      <h2>02　经验图谱编码</h2>
-
-      <Encoding :row="d" />
-      <a href="#training">联合微调记录 →</a>
-    </section>
-    <section class="chapter" id="decode">
-      <h2>03　三次样条解码</h2>
-
-      <Pane title="控制系数及局部基函数" :name="d.id + '-spline-' + channel" graphic>
-        <template #tools
-          ><select v-model.number="channel" aria-label="样条通道">
-            <option v-for="(s, i) in names" :value="i" :disabled="!d.mask[i]">{{ s }}</option>
-          </select></template
-        >
-        <Plate :panels="coefficient" :columns="2" :legend="false" />
-      </Pane>
-      <details>
-        <summary>全部控制系数和时间参数</summary>
-        <button class="textbtn" @click="downloadJson(d.id, d)">完整模型输出 ↓</button>
-        <div class="tablebox">
-          <table>
-            <thead>
-              <tr>
-                <th>序号</th>
-                <th>推进修正 / L</th>
-                <th>横向 / L</th>
-                <th>法向 / L</th>
-                <th>工作角 / rad</th>
-                <th>前进角 / rad</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="(row, i) in d.controls">
-                <td>{{ i + 1 }}</td>
-                <td v-for="(x, j) in row">{{ d.mask[j] ? fmt(x, 6) : '—' }}</td>
-              </tr>
-            </tbody>
-          </table>
+      <section id="decode">
+        <div class="stats">
+          <span
+            >控制点 <b>{{ d.controls.length }}</b></span
+          ><span
+            >轨迹采样 <b>{{ count }}</b></span
+          ><span
+            >时长 <b>{{ fmt(duration, 3) }} s</b></span
+          >
         </div>
-      </details>
-    </section>
-    <section id="prediction" class="chapter">
-      <h2>04　输出局部连续参考轨迹</h2>
-      <Pane title="模型生成的局部运动" :name="d.id + '-ref'" graphic>
-        <template #tools><button class="textbtn" @click="exportCsv">CSV ↓</button></template>
-        <Plate :panels="panels" />
-      </Pane>
-      <Pane
-        v-if="d.mask.slice(0, 3).every(Boolean)"
-        title="局部坐标系中的三维参考"
-        :name="d.id + '-local'"
-        graphic
-      >
-        <template #tools
-          ><div class="seg">
-            <button
-              v-for="(txt, k) in { iso: '三维', top: 's–d', front: 's–h', side: 'd–h' }"
-              :aria-pressed="cam === k"
-              @click="cam = k"
-            >
-              {{ txt }}
-            </button>
-          </div></template
+
+        <Pane title="控制系数及局部基函数" :name="d.id + '-spline-' + channel" graphic>
+          <template #tools
+            ><select v-model.number="channel" aria-label="样条通道">
+              <option v-for="(s, i) in names" :value="i" :disabled="!d.mask[i]">{{ s }}</option>
+            </select></template
+          >
+          <Plate :panels="coefficient" :columns="2" :legend="false" />
+        </Pane>
+        <details>
+          <summary>全部控制系数和时间参数</summary>
+          <button class="textbtn" @click="downloadJson(d.id, d)">完整模型输出</button>
+          <div class="tablebox">
+            <table>
+              <thead>
+                <tr>
+                  <th>序号</th>
+                  <th>推进修正 / L</th>
+                  <th>横向 / L</th>
+                  <th>法向 / L</th>
+                  <th>工作角 / rad</th>
+                  <th>前进角 / rad</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(row, i) in d.controls">
+                  <td>{{ i + 1 }}</td>
+                  <td v-for="(x, j) in row">{{ d.mask[j] ? fmt(x, 6) : '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
+      </section>
+      <section id="prediction" class="chapter">
+        <Pane title="局部连续参考轨迹" :name="d.id + '-ref'" graphic>
+          <template #tools><button class="textbtn" @click="exportCsv">CSV</button></template>
+          <Plate :panels="panels" />
+        </Pane>
+        <Pane
+          v-if="d.mask.slice(0, 3).every(Boolean)"
+          title="局部坐标系中的三维参考"
+          :name="d.id + '-local'"
+          graphic
         >
-        <SpatialPlot
-          :key="cam"
-          :mode="cam"
-          :traces="space"
-          :index="8 * t"
-          :axes="['s (mm)', 'd (mm)', 'h (mm)']"
-        />
-        <Scrubber :clock="clock" :duration="duration" :count="count" :phase="phase" />
-        <template #caption
-          ><div class="split">
-            <span
-              >局部位置　{{
-                point
-                  .slice(0, 3)
-                  .map((x) => fmt(x * len))
-                  .join(' / ')
-              }}
-              mm</span
-            ><span
-              >工作角 {{ point[3] == null ? '—' : fmt((point[3] * 180) / Math.PI) }}°　前进角
-              {{ point[4] == null ? '—' : fmt((point[4] * 180) / Math.PI) }}°</span
-            >
-          </div></template
-        >
-      </Pane>
-    </section>
-    <div class="next"><a href="#transfer">将当前参考轨迹映射到三维工件 →</a></div>
+          <template #tools
+            ><div class="seg">
+              <button
+                v-for="(txt, k) in { iso: '三维', top: 's–d', front: 's–h', side: 'd–h' }"
+                :aria-pressed="cam === k"
+                @click="cam = k"
+              >
+                {{ txt }}
+              </button>
+            </div></template
+          >
+          <SpatialPlot
+            :key="cam"
+            :mode="cam"
+            :traces="space"
+            :index="8 * t"
+            :axes="['s (mm)', 'd (mm)', 'h (mm)']"
+          />
+          <Scrubber :clock="clock" :duration="duration" :count="count" :phase="phase" />
+          <template #caption
+            ><div class="split">
+              <span
+                >局部位置　{{
+                  point
+                    .slice(0, 3)
+                    .map((x) => fmt(x * len))
+                    .join(' / ')
+                }}
+                mm</span
+              ><span
+                >工作角 {{ point[3] == null ? '—' : fmt((point[3] * 180) / Math.PI) }}°　前进角
+                {{ point[4] == null ? '—' : fmt((point[4] * 180) / Math.PI) }}°</span
+              >
+            </div></template
+          >
+        </Pane>
+      </section>
+    </template>
   </template>
 </template>
 <style scoped>

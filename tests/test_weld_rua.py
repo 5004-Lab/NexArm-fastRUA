@@ -73,6 +73,23 @@ def test_training_and_transfer_routes_coexist_with_discovery(tmp_path, monkeypat
             {"epoch": 1}
         ]
         assert "runs" in client.get(prefix + "pilot").json()
+        assert client.get(prefix + "replays").json() == []
+        for name in (
+            "SIM-1720000000000000010",
+            "SIM-1720000000000000009",
+            "SIM-pending",
+        ):
+            save(
+                rec.work / "simulations" / (name + ".json"), {"initial": {"run": name}}
+            )
+        archived = client.get(prefix + "replays").json()
+        assert archived == ["SIM-1720000000000000010", "SIM-1720000000000000009"]
+        assert (
+            client.get(prefix + "simulation", params={"id": archived[0]}).json()[
+                "initial"
+            ]["run"]
+            == archived[0]
+        )
         client.headers.update({"Origin": base, "X-Weld-Key": overview["key"]})
         for job in (
             {"job": "discover"},

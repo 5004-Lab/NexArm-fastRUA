@@ -53,7 +53,7 @@ const columns = computed(() =>
           <thead>
             <tr>
               <th>步</th>
-              <th>配对</th>
+              <th>轨迹组</th>
               <th>图文片段</th>
               <th>轨迹损失</th>
               <th>图文损失</th>

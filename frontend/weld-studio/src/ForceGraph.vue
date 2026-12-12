@@ -271,7 +271,7 @@ onBeforeUnmount(() => {
           class="textbtn"
           @click="emit('choose', { ...info, seek: true })"
         >
-          定位 {{ info.time.toFixed(2) }} s ↗
+          定位 {{ info.time.toFixed(2) }} s
         </button>
       </div></template
     >

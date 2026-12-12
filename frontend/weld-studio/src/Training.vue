@@ -139,14 +139,6 @@ const selected = computed(() =>
 )
 </script>
 <template>
-  <h1>{{ title }}</h1>
-  <div class="flowinfo">
-    <span
-      ><b>输入</b
-      >{{ reinforcement ? '模型参考轨迹、仿真运动状态' : '视频图文、配对示范、工件图像' }}</span
-    >
-    <span><b>输出</b>{{ reinforcement ? 'PPO 残差策略' : 'LoRA 参数、连续轨迹头' }}</span>
-  </div>
   <div class="controls">
     <label
       >模型<select :disabled="!!live" :value="studio.model" @change="loadModel($event.target.value)">
@@ -181,7 +173,7 @@ const selected = computed(() =>
   <Pane
     v-if="hist.length"
     :name="(job?.output || (reinforcement ? studio.policy : studio.model)) + '-' + key"
-    :title="reinforcement ? 'PPO 策略优化' : 'Fast-RUA 联合微调'"
+    :title="reinforcement ? 'PPO 训练指标' : '逐轮训练指标'"
     graphic
   >
     <template #tools>
@@ -197,17 +189,13 @@ const selected = computed(() =>
             reinforcement ? { policy: studio.policy } : { id: 'epochs' },
           )
         "
-        >日志 ↓</a
+        >日志</a
       >
     </template>
     <Plate :panels="panels" :columns="panels.length === 4 ? 2 : 3" />
     <template #caption>
       <div class="split">
-        <span
-          >{{ hist.length }} 轮{{
-            selected ? '　验证集选择第 ' + selected + ' 轮' : ''
-          }}</span
-        >
+        <span>{{ hist.length }} 轮{{ selected ? '　验证集选择第 ' + selected + ' 轮' : '' }}</span>
         <span v-if="!live">{{
           reinforcement
             ? policy.info.episodes + ' 个仿真回合'
@@ -217,7 +205,7 @@ const selected = computed(() =>
     </template>
   </Pane>
   <section v-if="!live" class="chapter">
-    <h2>{{ reinforcement ? '策略设置' : '训练数据组成' }}</h2>
+    <h2>{{ reinforcement ? '策略设置' : '训练数据分布' }}</h2>
     <div class="tablebox" v-if="!reinforcement">
       <table>
         <thead>
@@ -230,7 +218,7 @@ const selected = computed(() =>
         </thead>
         <tbody>
           <tr>
-            <td>仿真示范对</td>
+            <td>合成轨迹组</td>
             <td>{{ report.pair_counts.train }}</td>
             <td>{{ report.pair_counts.val }}</td>
             <td>{{ report.pair_counts.test }}</td>
@@ -257,7 +245,7 @@ const selected = computed(() =>
             </option>
           </select></label
         >
-        <a href="#experience" @click="studio.clip = example.id">定位原视频 →</a>
+        <a href="#experience" @click="studio.clip = example.id">原始视频</a>
       </div>
       <div class="double">
         <figure>
@@ -267,7 +255,6 @@ const selected = computed(() =>
             width="288"
             height="128"
           />
-          <figcaption>帧序列的 16%、50% 和 84% 位置</figcaption>
         </figure>
         <div>
           <b
@@ -358,26 +345,15 @@ const selected = computed(() =>
       </table>
     </div>
   </details>
-  <div class="next">
-    <a :href="reinforcement ? '#transfer' : '#learning'"
-      >{{ reinforcement ? '三维仿真' : '查看模型输出' }} →</a
-    >
-  </div>
 </template>
 <style scoped>
-.flowinfo,
 .running {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px 26px;
-  border-block: 1px solid var(--line);
-  padding: 14px 0;
+  padding: 0;
   margin: 16px 0;
-}
-.flowinfo b {
-  color: #007572;
-  margin-right: 12px;
 }
 .running progress {
   width: 100%;
@@ -387,7 +363,6 @@ const selected = computed(() =>
 .training-clip {
   margin: 25px 0;
   padding: 3px 0 20px;
-  border-block: 1px solid var(--line);
 }
 .training-clip img {
   display: block;

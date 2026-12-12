@@ -36,10 +36,10 @@ const forecast = computed(() =>
     ['推进', '横向调整', '法向高度'].map((title, j) => {
       const path = (seq) => seq.map((q, i) => [i / (seq.length - 1), q[j] * row.seam_mm])
       return {
-        title: row.side + ' · ' + title,
+        title: title + ' · ' + (row.side === 'A' ? '01' : '02'),
         xlabel: 'Time / T',
         ylabel: ['Longitudinal / mm', 'Transverse / mm', 'Height / mm'][j],
-        lines: [series('仿真示范', path(row.target)), series('模型参考', path(row.reference), 1)],
+        lines: [series('合成参考', path(row.target)), series('模型参考', path(row.reference), 1)],
       }
     }),
   ),
@@ -184,7 +184,7 @@ const methods = {
 const traces = computed(() => {
   const p = result.value.trials[side.value].paths
   return [
-    series('仿真示范', p.target, 0),
+    series('合成参考', p.target, 0),
     series('模型参考', p.reference, 1),
     series('残差补偿', p.corrected, 2),
   ]
@@ -194,7 +194,6 @@ const elapsed = computed(() =>
 )
 </script>
 <template>
-  <h1>{{ evaluate ? '小样本仿真评估' : '小样本训练' }}</h1>
   <div class="controls">
     <label v-if="info?.runs.length"
       >运行记录<select v-model="chosen" aria-label="训练记录">
@@ -210,7 +209,7 @@ const elapsed = computed(() =>
     >
       启动小样本训练
     </button>
-    <button v-if="run" class="textbtn" @click="downloadJson(current, info)">日志 ↓</button>
+    <button v-if="run" class="textbtn" @click="downloadJson(current, info)">日志</button>
     <span class="source" v-if="run" role="status"
       >{{ labels[run.status] }} · {{ stamp(current) }}
       <template v-if="ongoing || run.end"> · {{ elapsed }} s</template></span
@@ -221,8 +220,7 @@ const elapsed = computed(() =>
   <template v-if="run && !evaluate">
     <div class="flow" v-if="info.meta">
       <div>
-        <b>输入</b> {{ info.meta.videos.length }} 段视频图文 ·
-        {{ info.meta.pairs.length }} 对圆弧仿真示范
+        <b>输入</b> {{ info.meta.videos.length }} 段视频图文 · {{ info.meta.pairs.length }} 组合成轨迹
       </div>
       <div v-if="result">
         <b>输出</b> {{ result.predictions }} 条参考轨迹 · {{ result.trials.length }} 条留出仿真轨迹
@@ -236,7 +234,7 @@ const elapsed = computed(() =>
           @click="phase = phase === p.k ? '' : p.k"
         >
           <strong>{{ p.label }}</strong
-          ><progress :aria-label="p.label" :value="p.done" :max="p.total"></progress>
+          ><progress v-if="ongoing" :aria-label="p.label" :value="p.done" :max="p.total"></progress>
           <span v-if="p.status">{{ p.done }} / {{ p.total }} {{ p.unit }}</span>
           <span v-else>—</span>
         </button>
@@ -256,7 +254,7 @@ const elapsed = computed(() =>
       <figure v-for="v in info.captions" :key="v.id">
         <a href="#experience" @click="studio.clip = v.id">
           <img :src="url('pilot-image', { run: current, id: v.id })" :alt="v.caption" />
-          {{ splitName[v.split] }} · {{ v.revisions?.length ? '人工讲解' : '弱标注' }}　查看视频 ↗
+          {{ splitName[v.split] }} · {{ v.revisions?.length ? '人工讲解' : '弱标注' }}　原始视频
         </a>
         <figcaption>{{ v.caption }}</figcaption>
       </figure>
@@ -268,7 +266,7 @@ const elapsed = computed(() =>
       graphic
     >
       <template #tools>
-        <select v-model="pair" aria-label="仿真示范配对">
+        <select v-model="pair" aria-label="轨迹组">
           <option v-for="p in info.meta.pairs" :key="p.pair" :value="p.pair">
             {{ p.operator }} · {{ splitName[p.split] }}
           </option>
@@ -296,9 +294,7 @@ const elapsed = computed(() =>
     >
       <Plate :panels="chart" :columns="chart.length === 4 ? 2 : 3" />
     </Pane>
-    <div class="next" v-if="result">
-      <a href="#pilotResults" @click="studio.pilotId = current">留出仿真评估 →</a>
-    </div>
+
     <section v-if="info.meta" class="chapter">
       <h2>训练输入</h2>
       <div class="tablebox">
@@ -316,7 +312,7 @@ const elapsed = computed(() =>
             <tr
               v-for="[key, label, goal] in [
                 ['videos', '视频图文', '画面描述'],
-                ['pairs', '仿真配对', '连续轨迹'],
+                ['pairs', '合成轨迹组', '连续轨迹'],
               ]"
             >
               <td>{{ label }}</td>
@@ -357,7 +353,7 @@ const elapsed = computed(() =>
             <th>局部 ADE / mm</th>
             <th>P95 / mm</th>
             <th>特征偏差</th>
-            <th>配对差分偏差</th>
+            <th>工况差分偏差</th>
           </tr>
         </thead>
         <tbody>
@@ -371,7 +367,6 @@ const elapsed = computed(() =>
       </table>
     </div>
   </template>
-  <a v-if="evaluate" href="#pilot" @click="studio.pilotId = current">小样本训练记录 →</a>
 </template>
 <style scoped>
 .pipeline {
@@ -387,7 +382,12 @@ const elapsed = computed(() =>
   text-align: left;
   border: 0;
   background: none;
-  padding: 8px 0;
+  display: grid;
+  gap: 5px;
+  padding: 10px 13px;
+  background: var(--pale);
+  white-space: normal;
+  height: 100%;
 }
 .pipeline progress {
   display: block;
@@ -402,6 +402,9 @@ const elapsed = computed(() =>
 }
 .pipeline progress::-webkit-progress-value {
   background: #087777;
+}
+.pipeline [aria-pressed='true'] {
+  background: #e5f2fb;
 }
 .pipeline [aria-pressed='true'] strong {
   color: #0072bd;
@@ -419,7 +422,7 @@ const elapsed = computed(() =>
   flex-wrap: wrap;
   margin-top: 18px;
   padding: 12px 0;
-  border-block: 1px solid var(--line);
+
   justify-content: space-between;
 }
 .flow b {

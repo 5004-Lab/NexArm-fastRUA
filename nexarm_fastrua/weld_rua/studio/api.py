@@ -189,6 +189,19 @@ class Studio:
             )
         if page == "simulation":
             return h.media(simulation_path(rec, uid), True)
+        if page == "replays":
+            # Only enumerate saved runs. Reading the report never starts a rollout.
+            folder = rec.work / "simulations"
+            return h.reply(
+                sorted(
+                    (
+                        f.stem
+                        for f in folder.glob("SIM-*.json")
+                        if f.stem[4:].isdigit() and not f.is_symlink() and f.is_file()
+                    ),
+                    reverse=True,
+                )
+            )
         model = rec.model(q.get("model"))
         if page == "model":
             return h.reply(rec.history(model.name))
