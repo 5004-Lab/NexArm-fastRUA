@@ -130,7 +130,71 @@ function renderVideo(s){
 }
 videoView.onchange=()=>renderVideo(controlState||{});
 
-function render(s){const wrist=s.cameras?.wrist?.status,head=s.cameras?.realsense_rgb?.status;$('#external-status').textContent=s.cameras?.external?.status==='live'?'实时':'未连接';$('#d405-status').textContent=head==='live'?'实时深度':'未连接';const wristSource=wrist==='live'?'wrist':'head';const wristReady=wrist==='live'||head==='live';if(wristReady&&$('#wrist-camera').dataset.source!==wristSource){$('#wrist-camera').src='/fastrua/api/real/camera?view='+wristSource;$('#wrist-camera').dataset.source=wristSource;}$('#wrist-status').textContent=wrist==='live'?'USB RGB':head==='live'?'D405 RGB':'未连接';$('#wrist-empty').hidden=wristReady;$('#wrist-camera').hidden=!wristReady;$('#wrist-empty').textContent='腕部相机未连接';const busy=s.state==='running',r=s.robot||{};$('#connection').textContent=r.connected?`已连接 · ${Number(r.voltage||0).toFixed(2)} V`:'机械臂未连接';$('#connection').style.color=r.connected?'#277348':'#b76744';$('#pose').textContent='TCP '+(r.connected&&r.tcp?r.tcp.map(x=>Number(x).toFixed(0)).join(' / '):'—')+' mm';$('#turn-count').textContent='轮次 '+(s.turn||0);$('#elapsed').textContent=s.started_at?clock(Math.max(0,(s.finished_at||Date.now()/1000)-s.started_at)):'00:00';$('#status-dot').className='dot'+(busy?' running':s.state==='failed'?' failed':'');$('#status').textContent=busy?(phaseNames[s.phase]||s.phase):phaseNames[s.state]||s.state;$('#job-label').textContent=s.id?`${s.id}${s.imported?' · 实机联调快照':''}`:'尚未启动';$('#instruction').textContent=s.task||'抓起桌面上竖立的绿色积木，放入绿色容器';$('#outcome').textContent=s.visual_result||(s.verdict?.verdict?.status==='completed'?'动作完成':s.verdict?.verdict?.status)|| (busy?'执行中':s.state==='failed'?'执行中断':s.state==='completed'?'已结束':'尚未运行');$('#outcome').className=s.state==='failed'?'failure':s.verdict?.verdict?.status==='success'?'success':'';
+// The gateway ends an MJPEG response when a camera goes away. Reopen it
+// on recovery using the existing status poll, without restarting healthy feeds.
+function cameraTile(image, status, name) {
+ const empty=image.nextElementSibling || document.createElement('div');
+ if (!image.nextElementSibling) {
+   empty.className='placeholder';
+   image.after(empty);
+ }
+ let source='', started=0, retryAt=0;
+ function placeholder(label, message) {
+   image.hidden=true;
+   empty.hidden=false;
+   empty.textContent=message;
+   status.textContent=label;
+ }
+ function disconnect() {
+   source='';
+   image.removeAttribute('src');
+ }
+ function retry() {
+   if (!source) return;
+   disconnect();
+   retryAt=Date.now()+1500;
+   placeholder('重连中', name+'画面中断，正在重连…');
+ }
+ image.onerror=retry;
+ placeholder('连接中','正在读取相机状态…');
+ return (view, label) => {
+   const now=Date.now();
+   if (!view) {
+     if (source) disconnect();
+     retryAt=0;
+     placeholder('未连接',name+'未连接，等待设备上线');
+     return;
+   }
+   if (now<retryAt) return;
+   if (view!==source) {
+     source=view;
+     started=now;
+     placeholder('连接中','正在连接'+name+'…');
+     image.src='/fastrua/api/real/camera?view='+view;
+   } else if (image.naturalWidth) {
+     image.hidden=false;
+     empty.hidden=true;
+     status.textContent=label;
+   } else if (now-started>8000) {
+     retry();
+   }
+ };
+}
+const showExternal=cameraTile($('#main-camera'),$('#external-status'),'外部相机');
+const showDepth=cameraTile($('#pip-camera'),$('#d405-status'),'深度相机');
+const showWrist=cameraTile($('#wrist-camera'),$('#wrist-status'),'腕部相机');
+
+function renderCameras(cameras) {
+ const live=key=>cameras?.[key]?.status==='live';
+ showExternal(live('external') && 'external','实时');
+ showDepth(live('depth') && 'depth','实时深度');
+ const usb=live('wrist');
+ showWrist(usb?'wrist':live('realsense_rgb') && 'head',usb?'USB RGB':'D405 RGB');
+}
+
+function render(s){
+ renderCameras(s.cameras);
+ const busy=s.state==='running',r=s.robot||{};$('#connection').textContent=r.connected?`已连接 · ${Number(r.voltage||0).toFixed(2)} V`:'机械臂未连接';$('#connection').style.color=r.connected?'#277348':'#b76744';$('#pose').textContent='TCP '+(r.connected&&r.tcp?r.tcp.map(x=>Number(x).toFixed(0)).join(' / '):'—')+' mm';$('#turn-count').textContent='轮次 '+(s.turn||0);$('#elapsed').textContent=s.started_at?clock(Math.max(0,(s.finished_at||Date.now()/1000)-s.started_at)):'00:00';$('#status-dot').className='dot'+(busy?' running':s.state==='failed'?' failed':'');$('#status').textContent=busy?(phaseNames[s.phase]||s.phase):phaseNames[s.state]||s.state;$('#job-label').textContent=s.id?`${s.id}${s.imported?' · 实机联调快照':''}`:'尚未启动';$('#instruction').textContent=s.task||'抓起桌面上竖立的绿色积木，放入绿色容器';$('#outcome').textContent=s.visual_result||(s.verdict?.verdict?.status==='completed'?'动作完成':s.verdict?.verdict?.status)|| (busy?'执行中':s.state==='failed'?'执行中断':s.state==='completed'?'已结束':'尚未运行');$('#outcome').className=s.state==='failed'?'failure':s.verdict?.verdict?.status==='success'?'success':'';
  const tool=r.tool_pose;
  $('#tool-pose').textContent=tool?.rpy_deg?`R / P / Y ${tool.rpy_deg.map(v=>v.toFixed(1)).join(' / ')}°`:'R / P / Y —';
  $('#tool-offset').textContent=tool?`工具点 ${tool.tool_frame}  ${tool.offset_mm.join(' / ')} mm`:'工具点 —';
@@ -152,6 +216,7 @@ async function refresh(){
    statusError='';
    render(s);
  } catch(e) {
+   renderCameras(null);
    statusError='无法读取机械臂状态：'+e.message;
  } finally {
    renderControls();
@@ -202,8 +267,6 @@ $('#wall-mode').onclick=()=>{
 (async()=>{
  try {
    token=(await api('session')).key;
-   $('#main-camera').src='/fastrua/api/real/camera?view=external';
-   $('#pip-camera').src='/fastrua/api/real/camera?view=depth';
    history().catch(e=>error(e.message));
    await refresh();
  } catch(e) {
