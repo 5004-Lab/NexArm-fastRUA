@@ -1,9 +1,32 @@
 <script setup>
 import { onMounted, watch, onBeforeUnmount, nextTick, ref } from 'vue'
 import * as plots from './archivePlots.js'
+import { studio } from './research.js'
 const props = defineProps(['page', 'title'])
 let archive, sheet
 const error = ref('')
+const replay = ref(null)
+const source = ref('')
+function replayClip(c, available) {
+  error.value = ''
+  const [start, end] = c.range
+  if (available) {
+    source.value =
+      '/fastrua/rl/research/video?id=' + encodeURIComponent(c.video) + '#t=' + start + ',' + end
+    replay.value.showModal()
+    return
+  }
+  const clip = studio.overview.clips.find(
+    (v) => v.source_id === c.source && v.start <= start && v.end >= end,
+  )
+  if (!clip) {
+    error.value = '本地数据包未包含该实验时段的完整视频。'
+    return
+  }
+  studio.clip = clip.id
+  studio.seek = { id: clip.id, time: start - clip.start }
+  location.hash = 'experience'
+}
 async function open() {
   if (!props.page) {
     archive?.pauseLegacy()
@@ -20,7 +43,7 @@ async function open() {
       document.head.append(sheet)
     }
     await nextTick()
-    if (key === props.page) await archive.legacyPage(key)
+    if (key === props.page) await archive.legacyPage(key, replayClip)
   } catch (e) {
     error.value = e.message
   }
@@ -43,6 +66,21 @@ onBeforeUnmount(() => {
     <section id="knowledge" hidden></section>
     <section id="protocol" hidden></section>
     <section id="results" hidden></section>
+    <dialog ref="replay" aria-label="实验片段回放" @close="source = ''">
+      <div class="title">
+        <h2>实验片段回放</h2>
+        <button @click="replay.close()">关闭</button>
+      </div>
+      <video
+        v-if="source"
+        :src="source"
+        controls
+        autoplay
+        muted
+        playsinline
+        style="width: min(86vw, 960px); max-height: 72vh"
+      ></video>
+    </dialog>
     <dialog id="enlarge">
       <div class="title">
         <h2>论文图</h2>

@@ -11,7 +11,7 @@ import {
   url,
   primitives,
   load,
-  stageTitle,
+  videoStageTitle as stageTitle,
 } from './research.js'
 import Plate from './Plate.vue'
 import { series } from './paper.js'

@@ -31,7 +31,7 @@ def sample(path, times):
         out.mux(stream.encode(None))
 
 
-def test_pts_and_new_library(tmp_path):
+def test_pts_and_new_library(tmp_path, monkeypatch):
     from nexarm_fastrua.weld_rua.studio.evidence import detection
     from nexarm_fastrua.weld_rua.studio.media import ingest
 
@@ -67,6 +67,11 @@ def test_pts_and_new_library(tmp_path):
         "edges_removed": 0,
     }
     assert not report["stale"]
+    # Both edits in the same clock tick must remain visible to training.
+    monkeypatch.setattr(
+        "nexarm_fastrua.weld_rua.studio.records.time",
+        SimpleNamespace(time_ns=lambda: 1740000000000000000),
+    )
     for start in (0.0, 1.0):
         rec.note(
             {

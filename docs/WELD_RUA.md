@@ -1,13 +1,24 @@
-# Weld-RUA 操作经验发现智能体
+# Weld-RUA 焊接操作经验研究台
 
-输入单段或多段焊接示范，输出带原片时间戳的模型解读、图像平面轨迹、动作基元、跨视频候选模式和可追溯图谱。可以只有视频。阶段、工况、专家讲解和工作区可后补。当前入口只分析视频，不连接机械臂。
+研究台按经验提炼、经验学习和经验迁移组织。实验评估独立展示。三维执行使用仿真，不连接机械臂。
+
+| 入口 | 输入 | 可跟踪的过程及输出 |
+| --- | --- | --- |
+| [经验提炼](http://127.0.0.1:13006/fastrua/rl/#experience) | 单段或批量焊接视频，可补充专家讲解 | 带时间戳的画面解读、二维轨迹、动作基元、跨视频重复模式、经验图谱及版本变化 |
+| [经验学习](http://127.0.0.1:13006/fastrua/rl/#learning) | 当前模型对应的图文、操作特征和示范轨迹 | [小样本训练](http://127.0.0.1:13006/fastrua/rl/#pilot)、[联合微调](http://127.0.0.1:13006/fastrua/rl/#training)、控制点和连续参考轨迹 |
+| [经验迁移](http://127.0.0.1:13006/fastrua/rl/#transfer) | 参考轨迹、目标几何和所选策略 | [残差策略训练](http://127.0.0.1:13006/fastrua/rl/#residual)、三维仿真回放、补偿量及执行误差 |
+| [实验](http://127.0.0.1:13006/fastrua/rl/#experiments) | 已完成的模型和策略记录 | 小样本仿真评估、留出示范评估、策略对照和早期视频轨迹实验 |
+
+顶部“训练追踪”进入小样本记录。运行中的任务从日志更新进度，完成后可按版本查阅。历史训练使用当时的图文和仿真配对示范。新的视频经验图谱单独保存，更新经验库不会重训模型或改写已完成的实验。只做视频提炼时无需配对。
+
+完整研究目录由 `configs/weld_rua/live.json` 指定示范、模型和策略版本。使用数据包时，将 `research/WELD-001` 解压到项目根目录下，保留 `06_evaluation`、`07_figures` 和 `09_weld_rua`。空目录只提供视频分析，需加载已有示范和对应的模型产物才能回看训练和迁移。
 
 ## 使用
 
 打开 [研究台](http://127.0.0.1:13006/fastrua/rl/#experience)，选择“批量导入并分析”。支持 MP4、MOV、AVI、MKV 和 WebM。每个文件单独显示导入结果。目录中的文件可以使用命令行递归导入。
 
 ```sh
-python -m pip install -e ".[weld-video]"
+python -m pip install -e ".[weld-video,training]"
 npm ci --prefix frontend/weld-studio
 npm run build --prefix frontend/weld-studio
 export WELD_RUA_BASE=/path/to/Fast-RUA-4B-SFT

@@ -127,7 +127,7 @@ const steps = ['before', 'during', 'after']
 </script>
 
 <template>
-  <h1>配对经验图谱</h1>
+  <h1>仿真配对示范</h1>
 
   <section id="paired">
     <h2>01　同一操作者的两次示范</h2>

@@ -17,9 +17,10 @@ export const studio = reactive({
   jobs: { running: [], recent: [] },
   simRun: null,
 })
-export const sample = computed(() => studio.overview?.samples.find((d) => d.id === studio.selected))
+export const sample = computed(() => studio.overview?.samples?.find((d) => d.id === studio.selected))
 export const trackId = computed(() => studio.generated || studio.selected)
-export const stageTitle = { before: '准备', during: '操作', after: '结束' }
+export const stageTitle = { before: '进入前', during: '变化段', after: '离开后' }
+export const videoStageTitle = { before: '准备', during: '操作', after: '结束' }
 export const condition = { width_step: '局部增宽', uniform: '等宽基准', curvature_step: '曲率变化' }
 export const primitives = { advance: '推进', weave: '摆动', pause: '停留', lift: '提枪', orient: '调姿' }
 export const quality = {
@@ -125,12 +126,26 @@ export async function load(id = '') {
   studio.overview = markRaw(data)
   studio.report = report ? markRaw(report) : null
   studio.version = id
+  if (data.research) {
+    if (!data.samples.some((x) => x.id === studio.selected)) {
+      studio.selected = (
+        data.samples.find((r) => r.split === 'test' && r.geometry === 'arc' && r.side === 'B') ||
+        data.samples[0]
+      ).id
+    }
+    if (!data.models.includes(studio.model)) {
+      studio.model = data.selected
+      studio.policy = data.policy
+    }
+  }
   if (!data.clips.some((v) => v.id === studio.clip)) {
     studio.clip =
       [...(report?.clips || [])].sort((a, b) => b.segments.length - a.segments.length)[0]?.id ||
       data.clips[0]?.id ||
       ''
   }
+  if (data.research && (!studio.history || studio.history.name !== studio.model))
+    await loadModel(studio.model)
 }
 export async function loadModel(name) {
   const r = await request('model', { model: name })
@@ -171,7 +186,14 @@ export function useRecord(page, query) {
   )
   return { data, error, loading, reload: () => refresh.value++ }
 }
-export const jobLabels = { discover: '经验发现', extract: '重新跟踪' }
+export const jobLabels = {
+  pilot: '小样本训练',
+  train: '联合微调',
+  generate: '参考轨迹生成',
+  ppo: '残差策略训练',
+  discover: '经验发现',
+  extract: '重新跟踪',
+}
 export async function submit(body) {
   const job = await request('job', {}, body)
   studio.busy = job
@@ -188,7 +210,17 @@ export async function poll() {
     const done = jobs.recent.find((x) => x.id === studio.busy?.id)
     if (done) {
       recent.value = done
-      if (done.status === 'complete') await load()
+      if (done.status === 'complete' && done.job !== 'pilot') {
+        await load(['extract', 'discover'].includes(done.job) ? '' : studio.version)
+        if (done.job === 'train') await loadModel(done.output)
+        if (done.job === 'ppo' || done.job === 'generate') {
+          await loadModel(studio.model)
+          if (done.job === 'generate' && studio.history.generated.includes(done.output))
+            studio.generated = done.output
+          if (done.job === 'ppo' && studio.history.policies.some((p) => p.name === done.output))
+            studio.policy = done.output
+        }
+      }
     }
     studio.busy = jobs.active
     studio.modelError = ''

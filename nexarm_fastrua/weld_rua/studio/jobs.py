@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import base64
+import io
+import os
 import shutil
+import subprocess
+import sys
 import threading
 import time
 
-from ..files import inside, key, load_rows, read, save
+from ... import ROOT
+from ..files import digest, inside, key, load_rows, read, save
 
 
 def training_text(rec, directory, include=None):
@@ -45,6 +51,28 @@ def training_text(rec, directory, include=None):
     return directory
 
 
+def image_from_request(rec, body, directory):
+    from PIL import Image
+
+    image = body.get("image")
+    if not image:
+        return rec.image(body["id"])
+    data = base64.b64decode(image, validate=True)
+    with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as photo:
+        if photo.width * photo.height > 8_000_000 or min(photo.size) < 16:
+            raise ValueError("工件图像尺寸不在 16 px 至 800 万像素范围内")
+        photo.thumbnail((1024, 1024))
+        photo.convert("RGB").save(directory / "input.png")
+    return directory / "input.png"
+
+
+def quantity(body, name, minimum, maximum):
+    n = int(body[name])
+    if not minimum <= n <= maximum:
+        raise ValueError(f"数值范围为 {minimum}–{maximum}")
+    return n
+
+
 class Jobs:
     def __init__(self, rec):
         self.rec = rec
@@ -55,7 +83,7 @@ class Jobs:
 
     def start(self, body):
         job = body.get("job")
-        if job not in ("extract", "discover"):
+        if job not in ("extract", "discover", "generate", "train", "pilot", "ppo"):
             raise ValueError("未知研究操作")
         with self.lock:
             if self.active is not None:
@@ -90,12 +118,170 @@ class Jobs:
             path = self.rec.work / "jobs" / active["id"] / "decoding.json"
             if path.exists():
                 active.update(read(path))
-        return {"active": active, "recent": recent, "running": [], "now": time.time()}
+        return {
+            "active": active,
+            "recent": recent,
+            "running": self.rec.progress(active),
+            "now": time.time(),
+        }
+
+    def command(self, output, *args):
+        self.update(stage=args[0])
+        with (output / "process.log").open("a", encoding="utf8") as stream:
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-u",
+                    "-m",
+                    "nexarm_fastrua.weld_rua",
+                    *map(str, args),
+                ],
+                cwd=ROOT,
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                check=True,
+                env=dict(os.environ, HF_HUB_OFFLINE="1", OMP_NUM_THREADS="3"),
+            )
 
     def execute(self, body, stamp, directory):
-        from .discovery import run
+        from ..experience.graph import CONDITIONS, GEOMETRIES
 
-        return run(self, directory, body if body["job"] == "extract" else None)
+        rec = self.rec
+        if body["job"] in ("extract", "discover"):
+            from .discovery import run
+
+            return run(self, directory, body if body["job"] == "extract" else None)
+        if body["job"] == "ppo":
+            model = rec.model(body["model"])
+            seed = quantity(body, "seed", 0, 2147483647)
+            iterations = quantity(body, "iterations", 1, 1200)
+            mode = body["feedback"]
+            if mode not in ("prior", "phase", "plain", "end"):
+                raise ValueError("无效策略目标")
+            out = rec.root / f"WLD-PPO-{mode}-{seed}-{stamp}"
+            self.update(output=out.name)
+            self.command(
+                directory,
+                "transfer",
+                "--predictions",
+                model / "all.jsonl",
+                "--out",
+                out,
+                "--seed",
+                seed,
+                "--iterations",
+                iterations,
+                "--skill-weight",
+                0 if mode == "plain" else 1,
+                "--feedback",
+                "end" if mode == "end" else "phase",
+                *(["--knowledge", rec.dataset] if mode == "prior" else []),
+            )
+            return out.name
+        if not (rec.base / "model.safetensors").is_file():
+            raise ValueError("此服务器未挂载 Fast-RUA 基础模型")
+        if body["job"] == "pilot":
+            from .pilot import run
+
+            return run(self, directory)
+        common = [
+            "--data",
+            rec.dataset,
+            "--base",
+            rec.base,
+            "--device",
+            "cuda",
+            "--fraction",
+            ".305",
+        ]
+        if body["job"] == "train":
+            epochs = quantity(body, "epochs", 1, 30)
+            out = rec.root / ("WLD-RUA-" + stamp)
+            self.update(output=out.name)
+            captions = training_text(rec, directory / "captions")
+            self.command(
+                directory,
+                "train",
+                *common,
+                "--init",
+                rec.root / key(rec.config["baseline"]),
+                "--nf4",
+                "--captions",
+                captions,
+                "--epochs",
+                epochs,
+                "--exp-weight",
+                ".5",
+                "--action-lr",
+                ".00004",
+                "--vlm-scale",
+                ".25",
+                "--out",
+                out,
+            )
+            self.command(
+                directory,
+                "predict",
+                *common,
+                "--trained",
+                out,
+                "--out",
+                out / "all.jsonl",
+            )
+            return out.name
+        model = rec.model(body["model"])
+        source = rec.samples()[key(body["id"])]
+        left, right = float(body["left"]), float(body["right"])
+        length = float(body["length"])
+        task = body["instruction"]
+        if (
+            not 0.05 < left < right < 0.95
+            or not 60 <= length <= 360
+            or not isinstance(task, str)
+            or not 1 <= len(task.strip()) <= 320
+            or body["geometry"] not in GEOMETRIES
+            or body["condition"] not in CONDITIONS
+        ):
+            raise ValueError("请核对指令、几何、工件长度和变化区间")
+        uid = "GEN-" + stamp
+        self.update(output=uid)
+        out = rec.work / "generations" / uid
+        out.mkdir(parents=True)
+        im = image_from_request(rec, body, out)
+        save(
+            out / "input.json",
+            {
+                "image_id": source["id"],
+                "custom_image": bool(body.get("image")),
+                "sha256": digest(im),
+            },
+        )
+        save(
+            out / "query.json",
+            {
+                "id": uid,
+                "geometry": body["geometry"],
+                "condition": body["condition"],
+                "seam_mm": length,
+                "region": [left, right],
+                "instruction": task.strip(),
+            },
+        )
+        self.command(
+            directory,
+            "infer",
+            *common,
+            "--trained",
+            model,
+            "--image",
+            im,
+            "--query",
+            out / "query.json",
+            "--out",
+            out / "result.json",
+        )
+        return uid
 
     def run(self, body, stamp):
         d = self.rec.work / "jobs" / ("JOB-" + stamp)

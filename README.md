@@ -1,6 +1,6 @@
 # NexArm-fastRUA
 
-[Weld-RUA 操作经验发现智能体](docs/WELD_RUA.md) 可批量导入焊接视频，用 Fast-RUA 按时段解读画面，提取动作基元，发现跨视频重复模式并更新可回溯的经验图谱。视频和研究数据单独保存。
+[Weld-RUA 焊接操作经验研究台](docs/WELD_RUA.md) 支持视频时序解读、操作经验图谱、连续轨迹学习和三维仿真迁移。可追踪小样本训练、联合微调和残差策略更新，在独立实验页查看留出评估。视频和研究数据单独保存。
 
 将 [Fast-RUA](https://github.com/roboterax/Fast-RUA) 的视觉语言模型、SAM3 感知和 Python 工具闭环接入 Hiwonder NexArm。GPU 服务器负责推理及生成代码的系统隔离执行，NexArm 主机使用现有 `nexarm-console` 采集 RGB-D 和执行已检查的运动。上游固定为 `652562b661f726fa02150ff681ce79fe9fd035ce`，保留原许可证和署名。
 

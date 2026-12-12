@@ -243,7 +243,7 @@ async function openProtocol(){
   };
   $('family').onchange();
 }
-function openResults(){
+function openResults(replayClip){
   if($('case'))return;
   const p=D.pilot, g=D.scores, tests=D.trajectories;
   $('results').innerHTML='<div class="bar"><h2>能否预测未见过的操作轨迹？</h2><div class="row">'+download('evaluation','逐片段 CSV')+download('report','实验 JSON')+download('figures','全部论文图')+'</div></div>'+
@@ -259,7 +259,7 @@ function openResults(){
       ['消融经验与数据增强','相同初始化和训练预算下对照原始模型、轨迹监督、轨迹加 Aug、轨迹加专家知识、二者同时加入。增加错配知识对照，检查模型是否真正依据经验做决策。'],
       ['验证技能迁移','同一初始观测下多步闭环预测，与人工参考及其重复示范的自然差异对比。报告轨迹误差、速度、起步抖动、仿真成功率，按焊工做配对统计及 95% 置信区间。质量结论另需独立焊缝检测。']])));
   $('case').innerHTML=options(tests.map(t=>[t.id,t.id+' · 来源 '+t.group]));
-  $('watch').onclick=()=>{const c=find($('case').value);if(!$('v'))openData();location.hash='data';choose(c.video,c.id)};
+  $('watch').onclick=()=>{const c=find($('case').value);if(replayClip)return replayClip(c,D.sources.find(s=>s.asset===c.video)?.available);if(!$('v'))openData();location.hash='data';choose(c.video,c.id)};
   $('aggregate').onchange=$('case').onchange=()=>{
     const t=tests[$('case').selectedIndex], selected=$('aggregate').value, mode=g.groups.indexOf(selected);
     const scores=mode>=0?g.group_scores[mode]:selected==='single'?t.estimates.map(r=>r.errors):g.mean;
@@ -281,7 +281,7 @@ export function pauseLegacy() {
   stop();
   tabVersion++;
 }
-export async function legacyPage(id) {
+export async function legacyPage(id, replayClip) {
   pauseLegacy()
   const ticket=tabVersion
   for(const k of ['methods','data','knowledge','protocol','results'])$(k).hidden=k!==id
@@ -296,7 +296,7 @@ export async function legacyPage(id) {
   if(id==='knowledge')openKnowledge()
   if(id==='protocol')await openProtocol()
   if(id==='results'){
-    openResults()
+    openResults(replayClip)
     const fig=$('figure')
     fig.style.cursor='zoom-in'
     fig.onclick=()=>{

@@ -8,9 +8,12 @@ import time
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 
 from ... import ROOT
 from ..files import DEFAULT, STUDY, digest, inside, key, load_rows, read, save
+
+_note_lock = Lock()
 
 
 @lru_cache(maxsize=12)
@@ -132,7 +135,7 @@ class Records:
 
     def overview(self):
         demos = self.samples()
-        clips = [self.current_clip(uid) for uid in self.clips()]
+        clips = [c for c in self.clips().values() if c["kind"] == "archive_rgb"]
         summary = read(self.archive / "summary.json")
         counts = Counter(row["quality"] for row in clips)
         summary.update(
@@ -151,7 +154,7 @@ class Records:
             "clips": [
                 pick(
                     r,
-                    "id caption process title quality source_id source_hash start end split",
+                    "id caption process title quality source_id source_hash start end split imported",
                 )
                 for r in clips
             ],
@@ -212,10 +215,8 @@ class Records:
         approved = body.get("reviewed") is True
         if approved and len(fields["reviewer"]) < 2:
             raise ValueError("请填写审核人标识")
-        rev = str(time.time_ns())
         note = dict(
             **fields,
-            revision=rev,
             id=uid,
             source_sha256=row["source_sha256"],
             clip_sha256=row["sha256"],
@@ -227,7 +228,16 @@ class Records:
             split=row["split"],
             trainable=approved and row["split"] == "train",
         )
-        save(self.work / "notes" / uid / (rev + ".json"), note)
+        # Multiple annotations can arrive in the same system clock tick.
+        folder = self.work / "notes" / uid
+        with _note_lock:
+            latest = max(
+                (int(p.stem) for p in folder.glob("*.json") if p.stem.isdigit()),
+                default=0,
+            )
+            rev = str(max(time.time_ns(), latest + 1))
+            note["revision"] = rev
+            save(folder / (rev + ".json"), note)
         return note
 
     def current_clip(self, uid):

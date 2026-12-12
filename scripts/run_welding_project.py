@@ -111,20 +111,28 @@ def note_revision(key, payload, track):
 
 def supplement():
     # A separate snapshot protects both the training inputs and the held-out split.
-    src = [json.loads(v) for v in (ACTION / "train.jsonl").read_text(encoding="utf-8").splitlines()]
+    src = [
+        json.loads(v)
+        for v in (ACTION / "train.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
     used = []
     for row in src:
         notes = annotations(row["id"].rsplit("-", 1)[0])
         approved = [
-            notes[k] for k in ("起始段", "跟踪段", "结束段") if k in notes and notes[k]["included"]
+            notes[k]
+            for k in ("起始段", "跟踪段", "结束段")
+            if k in notes and notes[k]["included"]
         ]
         if approved:
             guidance = [
-                {v: k[v] for v in ["phase", "condition", "action", "reason", "exception"]}
+                {
+                    v: k[v]
+                    for v in ["phase", "condition", "action", "reason", "exception"]
+                }
                 for k in approved
             ]
-            row["messages"][1]["content"][-1]["text"] += "\n焊工审核的经验提示（仅仿真）" + line(
-                guidance
+            row["messages"][1]["content"][-1]["text"] += (
+                "\n焊工审核的经验提示（仅仿真）" + line(guidance)
             )
             row["meta"]["knowledge"] = [k["version"] for k in approved]
             used.extend(approved)
@@ -133,7 +141,9 @@ def supplement():
     code = "WLD-KSFT-" + str(time.time_ns())
     folder = WORK / "04_dataset" / code
     folder.mkdir()
-    (folder / "train.jsonl").write_text("".join(line(x) + "\n" for x in src), encoding="utf-8")
+    (folder / "train.jsonl").write_text(
+        "".join(line(x) + "\n" for x in src), encoding="utf-8"
+    )
     write(folder / "knowledge.json", used)
     (folder / "val.jsonl").write_bytes((ACTION / "val.jsonl").read_bytes())
     (folder / "images").mkdir()
@@ -187,7 +197,11 @@ class Archive:
             return self.reply({"error": "当前为离线研究快照"}, 404)
         if page == "overview":
             sources = read(RAW / "index.json")
-            extra = read(RAW / "supplement.json") if (RAW / "supplement.json").exists() else {}
+            extra = (
+                read(RAW / "supplement.json")
+                if (RAW / "supplement.json").exists()
+                else {}
+            )
             for s in sources:
                 if s["asset"] == extra.get("asset"):
                     s["supplement"] = extra
@@ -202,10 +216,13 @@ class Archive:
                     key=self.server.token,
                     reader=read(audit) if audit.exists() else None,
                     checked=DOWNLOAD["upstream"].is_file()
-                    and "Train length index:" in DOWNLOAD["upstream"].read_text(encoding="utf8"),
+                    and "Train length index:"
+                    in DOWNLOAD["upstream"].read_text(encoding="utf8"),
                     snapshots=[
                         p.name
-                        for p in sorted((WORK / "04_dataset").glob("WLD-KSFT-*"), reverse=True)
+                        for p in sorted(
+                            (WORK / "04_dataset").glob("WLD-KSFT-*"), reverse=True
+                        )
                         if (p / (p.name + ".zip")).is_file()
                     ],
                 )
@@ -221,7 +238,9 @@ class Archive:
             if page == "original":
                 return self.media(RAW / "video" / s["filename"], True)
             preview = RAW / "preview" / (key + ".mp4")
-            return self.media(preview if preview.is_file() else RAW / "video" / s["filename"])
+            return self.media(
+                preview if preview.is_file() else RAW / "video" / s["filename"]
+            )
         if page == "examples":
             return self.reply(
                 [
@@ -236,7 +255,10 @@ class Archive:
                     }
                     for part in ["train", "val"]
                     for row in map(
-                        json.loads, (PILOT / (part + ".jsonl")).read_text(encoding="utf-8").splitlines()
+                        json.loads,
+                        (PILOT / (part + ".jsonl"))
+                        .read_text(encoding="utf-8")
+                        .splitlines(),
                     )
                 ]
             )
@@ -246,24 +268,32 @@ class Archive:
             rows = [
                 dict(part=part, **json.loads(v))
                 for part in ["train", "val"]
-                for v in (ACTION / (part + ".jsonl")).read_text(encoding="utf-8").splitlines()
+                for v in (ACTION / (part + ".jsonl"))
+                .read_text(encoding="utf-8")
+                .splitlines()
             ]
             return self.reply(rows)
         tr = next(c for c in data["clips"] if c["asset"] == key)
         if page == "track":
-            return self.reply(dict(**read(TRACKS / (key + ".json")), notes=annotations(key)))
+            return self.reply(
+                dict(**read(TRACKS / (key + ".json")), notes=annotations(key))
+            )
         if page == "csv":
             return self.media(TRACKS / (key + ".csv"), True)
         if page == "frame":
             return self.media(PILOT / tr["sample"])
         if page == "simulation" and query.get("joint") in JOINT:
-            return self.reply(read(PILOT / "replay" / (tr["id"] + "-" + query["joint"] + ".json")))
+            return self.reply(
+                read(PILOT / "replay" / (tr["id"] + "-" + query["joint"] + ".json"))
+            )
 
         return self.reply({"error": "无对应记录"}, 404)
 
     def post(self, page, body):
         if page == "knowledge":
-            track = next(c for c in self.server.data["clips"] if c["asset"] == body["id"])
+            track = next(
+                c for c in self.server.data["clips"] if c["asset"] == body["id"]
+            )
             return self.reply(note_revision(track["asset"], body, track))
         if page == "snapshot":
             if not BUILD.acquire(blocking=False):
@@ -284,21 +314,33 @@ def main():
     parser.add_argument("--bind", type=IPv4Address, default=IPv4Address("127.0.0.1"))
     parser.add_argument("--allow-client", type=IPv4Address, action="append", default=[])
     parser.add_argument("--port", type=int, default=13006)
-    parser.add_argument("--methods-root", type=Path, help="只读加载指定的三阶段研究存档")
-    parser.add_argument("--live-root", type=Path, help="加载当前研究目录，允许独立于前期实验部署")
+    parser.add_argument(
+        "--methods-root", type=Path, help="只读加载指定的三阶段研究存档"
+    )
+    parser.add_argument(
+        "--live-root", type=Path, help="加载当前研究目录，允许独立于前期实验部署"
+    )
     args = parser.parse_args()
     if args.bind.is_unspecified or (
-        not args.bind.is_loopback and (not args.bind.is_private or not args.allow_client)
+        not args.bind.is_loopback
+        and (not args.bind.is_private or not args.allow_client)
     ):
         parser.error("Private interface and --allow-client IP required on LAN")
     if args.methods_root and args.live_root:
         parser.error("离线存档和研究目录只能选择一种")
     if args.methods_root:
         viewer.lookup(args.methods_root)
+    from nexarm_fastrua.weld_rua.files import DEFAULT
+
     if not args.methods_root and not args.live_root:
-        from nexarm_fastrua.weld_rua.files import DEFAULT
         args.live_root = DEFAULT
     data = None
+    if (
+        args.live_root
+        and args.live_root.resolve() == DEFAULT.resolve()
+        and STUDY.is_file()
+    ):
+        data = read(STUDY)
     app = create_app(
         str(args.bind),
         args.port,
