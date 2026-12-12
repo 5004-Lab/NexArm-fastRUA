@@ -69,6 +69,7 @@ const experiments = computed(() => [
 ])
 const chapters = computed(() => modules.slice(0, studio.overview?.research ? 3 : 1))
 const aliases = {
+  teaching: 'experience',
   timeline: 'experience',
   decompose: 'detect',
   patterns: 'net',
@@ -142,6 +143,32 @@ const report = computed(() => studio.report)
 const job = computed(() => studio.busy)
 const locked = computed(() => !!job.value || !!uploading.value || submitted.value)
 const counts = computed(() => report.value?.counts)
+const teaching = computed(() => studio.overview?.clips.filter((c) => c.dataset === 'teaching') || [])
+const isTeaching = computed(() => teaching.value.some((r) => r.id === studio.clip))
+const teachingStats = computed(() => {
+  const rows = teaching.value
+  const seen = new Set(report.value?.clips.map((r) => r.id))
+  return [
+    ['教学原片', rows.length],
+    ['主题分类', new Set(rows.map((r) => r.folder.split('/')[0])).size],
+    ['总时长 / h', fmt(rows.reduce((s, r) => s + r.end, 0) / 3600, 2)],
+    ['已分析', rows.filter((r) => seen.has(r.id)).length],
+  ]
+})
+const lastClip = { teaching: '', experience: '' }
+watch(
+  () => studio.clip,
+  (id) => {
+    if (id) lastClip[isTeaching.value ? 'teaching' : 'experience'] = id
+  },
+)
+watch([hash, () => studio.overview], ([route, data]) => {
+  if (!data || !['teaching', 'experience'].includes(route)) return
+  const rows = data.clips.filter((r) => (r.dataset === 'teaching') === (route === 'teaching'))
+  if (rows.length && !rows.some((r) => r.id === studio.clip)) {
+    studio.clip = rows.find((r) => r.id === lastClip[route])?.id || rows[0].id
+  }
+})
 const formatId = (id) => new Date(Number(id.slice(4)) / 1e6).toLocaleString('zh-CN', { hour12: false })
 let timer
 async function run() {
@@ -184,7 +211,7 @@ async function upload(e) {
     if (first) {
       await load()
       studio.clip = first
-      location.hash = 'experience'
+      location.hash = isTeaching.value ? 'teaching' : 'experience'
       await run()
     }
   } catch (ex) {
@@ -207,7 +234,7 @@ async function boot() {
 function seek(id, time) {
   studio.clip = id
   studio.seek = { id, time }
-  location.hash = 'experience'
+  location.hash = isTeaching.value ? 'teaching' : 'experience'
 }
 onMounted(() => {
   window.addEventListener('hashchange', go)
@@ -321,6 +348,17 @@ onErrorCaptured((e) => {
               <span>{{ Math.max(0, chapterIndex) + 1 }}.{{ stepIndex + 1 }}</span
               >{{ chapter.steps[stepIndex][1] }}
             </h2>
+            <nav v-if="stepId === 'experience' && teaching.length" class="views" aria-label="数据来源">
+              <a
+                v-if="studio.overview.clips.length > teaching.length"
+                href="#experience"
+                :aria-current="!isTeaching ? 'page' : null"
+                >研究片段 · {{ studio.overview.clips.length - teaching.length }}</a
+              >
+              <a href="#teaching" :aria-current="isTeaching ? 'page' : null"
+                >焊接教学 · {{ teaching.length }}</a
+              >
+            </nav>
             <nav v-if="stepId === 'training'" class="views" aria-label="训练规模">
               <a href="#training" :aria-current="page[0] === 'training' ? 'page' : null">联合训练</a>
               <a href="#pilot" :aria-current="page[0] === 'pilot' ? 'page' : null">小样本训练</a>
@@ -328,7 +366,13 @@ onErrorCaptured((e) => {
           </div>
         </template>
         <template v-if="!page[2]">
-          <div v-if="counts && stepIndex === 0" class="stats">
+          <div v-if="isTeaching && stepIndex === 0" class="stats">
+            <div v-for="[label, value] in teachingStats" :key="label">
+              <span>{{ label }}</span
+              ><b>{{ value }}</b>
+            </div>
+          </div>
+          <div v-else-if="counts && stepIndex === 0" class="stats">
             <div
               v-for="[k, label] in [
                 ['candidates', '分析片段'],
@@ -345,7 +389,7 @@ onErrorCaptured((e) => {
           </div>
 
           <template v-if="studio.overview">
-            <div v-if="stepIndex !== 1" class="controls jobs">
+            <div v-if="stepIndex === 2 || (stepIndex === 0 && !isTeaching)" class="controls jobs">
               <button
                 v-if="stepIndex === 0"
                 class="primary"

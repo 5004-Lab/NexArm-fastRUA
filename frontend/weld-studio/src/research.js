@@ -207,6 +207,14 @@ export async function poll() {
   try {
     const jobs = await request('jobs')
     studio.jobs = markRaw(jobs)
+    if (
+      studio.overview &&
+      jobs.teaching_count > studio.overview.clips.filter((r) => r.dataset === 'teaching').length
+    ) {
+      const videos = await request('teaching')
+      const archive = studio.overview.clips.filter((r) => r.dataset !== 'teaching')
+      studio.overview = markRaw({ ...studio.overview, clips: [...archive, ...videos] })
+    }
     const done = jobs.recent.find((x) => x.id === studio.busy?.id)
     if (done) {
       recent.value = done

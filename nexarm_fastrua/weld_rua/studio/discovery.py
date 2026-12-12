@@ -330,6 +330,15 @@ def graph(clips, patterns):
 def candidates(rec):
     # Archived clips use their existing inclusion policy. All imports are analyzed,
     # including clips having no caption, quality labels or previous observation.
+    # A mounted library can be large. Only explicit selections, notes or ROIs
+    # add its originals to discovery. Scan the three small marker folders once.
+    chosen = {
+        p.stem
+        for group in ("included", "regions")
+        for p in (rec.work / group).glob("*.json")
+        if p.is_file()
+    }
+    chosen.update(p.name for p in (rec.work / "notes").glob("*") if p.is_dir())
     return [
         r
         for _, r in sorted(rec.clips().items())
@@ -337,9 +346,7 @@ def candidates(rec):
         and (
             r.get("imported")
             or r.get("quality") in ("whole", "partial")
-            or (rec.work / "included" / (key(r["id"]) + ".json")).is_file()
-            or (rec.work / "notes" / key(r["id"])).is_dir()
-            or (rec.work / "regions" / (key(r["id"]) + ".json")).is_file()
+            or r["id"] in chosen
         )
     ]
 

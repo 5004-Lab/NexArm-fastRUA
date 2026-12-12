@@ -12,6 +12,7 @@ from threading import Lock
 
 from ... import ROOT
 from ..files import DEFAULT, STUDY, digest, inside, key, load_rows, read, save
+from . import teaching
 
 _note_lock = Lock()
 
@@ -77,22 +78,37 @@ class Records:
     def clips(self):
         ledger = self.archive / "ledger.jsonl"
         clips = dict(index(ledger)) if ledger.is_file() else {}
+        clips.update(teaching.catalog(self.work)["clips"])
         for directory in catalog(self.work / "library", "WLD-VID-", "record.json"):
             row = read(directory / "record.json")
             if row["id"] == directory.name:
                 clips[row["id"]] = row
         return clips
 
-    def video(self, uid, row=None):
-        r = row or self.clips()[key(uid)]
-        if r.get("imported"):
+    def clip_list(self, rows=None):
+        return [
+            pick(
+                r,
+                "id caption process title quality source_id source_hash start end split imported dataset folder",
+            )
+            for r in (self.clips().values() if rows is None else rows)
+            if r["kind"] == "archive_rgb"
+        ]
+
+    def video(self, uid, row=None, *, playback=False):
+        uid = key(uid)
+        r = row or self.clips()[uid]
+        expected = r["sha256"]
+        if uid.startswith(teaching.PREFIX):
+            path, expected = teaching.resolve(self.work, uid, expected, playback)
+        elif r.get("imported"):
             path = inside(self.work / "library", key(uid) + "/video.mp4")
         else:
             version = key(read(self.archive / "summary.json")["version"])
             path = inside(
                 self.study / "04_dataset", version + "/videos/" + key(uid) + ".mp4"
             )
-        if checksum(path) != r["sha256"]:
+        if checksum(path) != expected:
             raise ValueError("视频与索引版本不一致")
         return path
 
@@ -137,7 +153,7 @@ class Records:
         demos = self.samples()
         clips = [c for c in self.clips().values() if c["kind"] == "archive_rgb"]
         summary = read(self.archive / "summary.json")
-        counts = Counter(row["quality"] for row in clips)
+        counts = Counter(row["quality"] for row in clips if not row.get("dataset"))
         summary.update(
             whole=counts["whole"],
             partial=counts["partial"],
@@ -151,13 +167,7 @@ class Records:
             "text": dict(
                 Counter(r["split"] for r in index(self.archive / "text.jsonl").values())
             ),
-            "clips": [
-                pick(
-                    r,
-                    "id caption process title quality source_id source_hash start end split imported",
-                )
-                for r in clips
-            ],
+            "clips": self.clip_list(clips),
             "samples": [
                 pick(
                     r,
@@ -376,12 +386,12 @@ class Records:
                 baseline = None
         policies = self.policies(m)
         folder = self.caption_source(m)
+        clips = self.clips()
         captions = (
             [
                 pick(r, "id caption split revisions")
                 for r in index(folder / "text.jsonl").values()
-                if r["id"] in self.clips()
-                and r["sha256"] == self.clips()[r["id"]]["sha256"]
+                if r["id"] in clips and r["sha256"] == clips[r["id"]]["sha256"]
             ]
             if folder
             else []

@@ -15,6 +15,16 @@
 
 完整研究目录由 `configs/weld_rua/live.json` 指定示范、模型和策略版本。使用数据包时，将 `research/WELD-001` 解压到项目根目录下，保留 `06_evaluation`、`07_figures` 和 `09_weld_rua`。空目录只提供视频分析，需加载已有示范和对应的模型产物才能回看训练和迁移。
 
+## 教学原片目录
+
+在研究台主机上为本机已有的 MP4 目录建立只读索引。进入[焊接教学](http://127.0.0.1:13006/fastrua/rl/#teaching)后，可按子目录、标题、分析状态筛选。选中视频后点击“自动分析”或框选工作区。目录入库不会触发全量分析或训练。
+
+```sh
+python -m nexarm_fastrua.weld_rua.studio.teaching research/WELD-001/01_sources/焊接教学 --root research/WELD-001/09_weld_rua
+```
+
+目录可以是指向数据盘的链接。新增文件后重新执行命令并刷新网页。可传入 `--manifest` 指定 JSONL 清单，每行包含相对路径 `path`、字节数 `size` 和 `sha256`。服务按内容摘要定位原片，分析时读取原文件。索引及非 H.264 原片的播放副本写入 `--root` 下的 `live/teaching/`。文本和播放列表保留在源目录，不列为视频。
+
 ## 使用
 
 打开 [研究台](http://127.0.0.1:13006/fastrua/rl/#experience)，选择“批量导入并分析”。支持 MP4、MOV、AVI、MKV 和 WebM。每个文件单独显示导入结果。目录中的文件可以使用命令行递归导入。

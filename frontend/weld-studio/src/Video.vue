@@ -22,15 +22,19 @@ defineProps({ tracking: Boolean })
 const activeTime = ref(0)
 
 const ov = computed(() => studio.overview)
+const teaching = computed(() => ov.value.clips.find((c) => c.id === studio.clip)?.dataset === 'teaching')
 const catalog = computed(() => {
   const analyzed = new Map((studio.report?.clips || []).map((c) => [c.id, c]))
-  return ov.value.clips.map((c) => {
-    const result = analyzed.get(c.id)
-    return result ? { ...c, quality: result.segments.length ? 'tracked' : 'untracked' } : c
-  })
+  return ov.value.clips
+    .filter((c) => (c.dataset === 'teaching') === teaching.value)
+    .map((c) => {
+      const result = analyzed.get(c.id)
+      return result ? { ...c, quality: result.segments.length ? 'tracked' : 'untracked' } : c
+    })
 })
 const screen = ref(''),
   source = ref(''),
+  query = ref(''),
   video = ref(),
   index = ref(0),
   time = ref(0),
@@ -52,20 +56,33 @@ const roi = ref(),
     reviewed: false,
   })
 let anchor, callback, current
-const clips = computed(() =>
-  catalog.value.filter(
+const clips = computed(() => {
+  const words = query.value.trim().toLowerCase().split(/\s+/)
+  return catalog.value.filter(
     (r) =>
-      (!screen.value || r.quality === screen.value) && (!source.value || source.value === r.source_id),
-  ),
-)
+      (!screen.value || r.quality === screen.value) &&
+      (!source.value || (teaching.value ? r.folder === source.value : r.source_id === source.value)) &&
+      (!teaching.value || words.every((w) => (r.folder + ' ' + r.title).toLowerCase().includes(w))),
+  )
+})
+const folders = computed(() => {
+  const counts = new Map()
+  for (const r of catalog.value) counts.set(r.folder, (counts.get(r.folder) || 0) + 1)
+  return [...counts]
+})
+function clearFilters() {
+  query.value = screen.value = source.value = ''
+}
+const duration = (t) => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0')
+const selected = computed(() => (clips.value.some((c) => c.id === studio.clip) ? studio.clip : ''))
 const sources = computed(() =>
-  Array.from(new Map(ov.value.clips.map((r) => [r.source_id, r.title])).entries()),
+  Array.from(new Map(catalog.value.map((r) => [r.source_id, r.title])).entries()),
 )
 const {
   data: raw,
   error: fetchError,
   reload,
-} = useRecord('clip', () => (clips.value.length ? { id: studio.clip } : null))
+} = useRecord('clip', () => (selected.value ? { id: selected.value } : null))
 const evidence = computed(() => studio.report?.clips.find((c) => c.id === studio.clip))
 const reading = computed(() =>
   evidence.value?.windows.find((w) => w.start <= time.value && time.value < w.end),
@@ -103,17 +120,14 @@ watch(
   () => studio.clip,
   () => {
     spanIndex.value = 0
-    if (!clips.value.some((c) => c.id === studio.clip)) {
-      screen.value = ''
-      source.value = ''
-    }
+    if (!clips.value.some((c) => c.id === studio.clip)) clearFilters()
   },
 )
 watch(
   () => studio.seek,
   (request) => {
     if (!request) return
-    screen.value = source.value = ''
+    clearFilters()
     if (video.value && raw.value?.id === request.id) goTo(request.time)
   },
 )
@@ -222,11 +236,23 @@ const temporal = computed(() => {
   return { traces, slope }
 })
 const activeROI = computed(() => v.value?.tracking?.roi || roi.value)
-watch([screen, source], () => {
+watch(teaching, clearFilters)
+watch([screen, source, query], () => {
   if (clips.value.length && !clips.value.find((r) => r.id === studio.clip))
     studio.clip = clips.value[0].id
 })
 const where = computed(() => clips.value.findIndex((c) => c.id === studio.clip))
+const page = ref(0)
+const pageSize = 8
+const pages = computed(() => Math.ceil(clips.value.length / pageSize))
+const visible = computed(() => clips.value.slice(page.value * pageSize, (page.value + 1) * pageSize))
+watch(
+  [where, screen, source, query],
+  () => {
+    page.value = Math.max(0, Math.floor(where.value / pageSize))
+  },
+  { immediate: true },
+)
 
 function next(d) {
   const rows = clips.value
@@ -372,8 +398,17 @@ async function annotate() {
 </script>
 <template>
   <div id="input-video">
-    <div class="controls filters">
-      <select aria-label="筛选视频来源" v-model="source">
+    <div class="controls filters" :class="{ teaching }">
+      <template v-if="teaching">
+        <select aria-label="选择教学目录" v-model="source">
+          <option value="">全部教学目录</option>
+          <option v-for="[folder, n] in folders" :key="folder" :value="folder">
+            {{ folder }} · {{ n }}
+          </option>
+        </select>
+        <input v-model="query" type="search" aria-label="搜索教学视频" placeholder="搜索标题或目录" />
+      </template>
+      <select v-else aria-label="筛选视频来源" v-model="source">
         <option value="">全部来源</option>
         <option v-for="[k, t] in sources" :key="k" :value="k">{{ k }} · {{ t }}</option>
       </select>
@@ -383,7 +418,7 @@ async function annotate() {
           {{ t }} · {{ catalog.filter((r) => r.quality === k).length }}
         </option>
       </select>
-      <select class="choose" aria-label="示范片段" v-model="studio.clip">
+      <select v-if="!teaching" class="choose" aria-label="示范片段" v-model="studio.clip">
         <option v-for="c in clips" :value="c.id" :key="c.id">
           {{
             c.imported
@@ -405,11 +440,12 @@ async function annotate() {
     </div>
   </div>
   <p v-if="!clips.length">
-    此来源没有符合筛选条件的片段。<button class="textbtn" @click="source = screen = ''">清除筛选</button>
+    此来源没有符合筛选条件的片段。<button class="textbtn" @click="clearFilters">清除筛选</button>
   </p>
   <p v-if="fetchError || error" class="error" role="alert">{{ fetchError || error }}</p>
   <p v-if="msg" class="notice" role="status">{{ msg }}</p>
   <template v-if="v">
+    <h3 v-if="teaching" class="video-title">{{ v.title }}</h3>
     <div :class="{ observables: !tracking }">
       <Pane :title="'视频 ' + (where + 1) + ' / ' + clips.length">
         <template #tools>
@@ -440,7 +476,7 @@ async function annotate() {
           >
             <video
               ref="video"
-              preload="auto"
+              :preload="teaching ? 'metadata' : 'auto'"
               controls
               playsinline
               muted
@@ -480,7 +516,7 @@ async function annotate() {
                 />
               </g>
               <rect
-                v-if="!editing && overlay && activeROI"
+                v-if="!editing && overlay && activeROI && (!teaching || v.tracking)"
                 :x="activeROI[0] * width"
                 :y="activeROI[1] * height"
                 :width="(activeROI[2] - activeROI[0]) * width"
@@ -507,7 +543,28 @@ async function annotate() {
         <template #caption v-if="editing">拖选工作区后重新提取</template>
       </Pane>
 
-      <section v-if="!tracking" id="timeline">
+      <section class="directory" v-if="!tracking && teaching" aria-label="教学视频列表">
+        <div class="split">
+          <h3>视频目录</h3>
+          <div class="actions">
+            <button class="textbtn" @click="page--" :disabled="!page">上一页</button>
+            <span>{{ page + 1 }} / {{ pages }}</span>
+            <button class="textbtn" @click="page++" :disabled="page + 1 >= pages">下一页</button>
+          </div>
+        </div>
+        <button
+          v-for="r in visible"
+          :key="r.id"
+          class="entry"
+          :aria-current="r.id === v.id ? 'true' : null"
+          :title="r.folder + ' / ' + r.title"
+          @click="studio.clip = r.id"
+        >
+          <span>{{ r.title }}</span
+          ><time>{{ duration(r.end) }}</time>
+        </button>
+      </section>
+      <section v-if="!tracking && (!teaching || evidence)" id="timeline" :class="{ full: teaching }">
         <div class="split">
           <h3>时序解读</h3>
           <span class="source" v-if="evidence?.model">{{ evidence.model }}</span>
@@ -888,6 +945,63 @@ async function annotate() {
   max-width: 48%;
   flex: 1;
 }
+.filters.teaching select:first-child {
+  max-width: 36%;
+  flex: 1.5;
+}
+.filters.teaching input {
+  flex: 1;
+  min-width: 0;
+}
+.video-title {
+  overflow-wrap: anywhere;
+  margin: 12px 0;
+}
+.directory h3 {
+  margin: 0;
+}
+.directory .split {
+  min-height: 44px;
+}
+.directory .actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.directory .entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  text-align: left;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  border: none;
+  border-radius: 0;
+  padding: 8px 12px;
+}
+.directory .entry span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.entry time {
+  font-variant-numeric: tabular-nums;
+  color: #45607a;
+}
+.directory .entry:nth-child(even) {
+  background: #f6f8fa;
+}
+.directory .entry:hover,
+.directory .entry[aria-current] {
+  background: #e5f1fa;
+  color: #005fa3;
+}
+#timeline.full {
+  grid-column: 1 / -1;
+  margin-top: 12px;
+}
 .film {
   background: #0d1924;
   border-radius: 0;
@@ -918,6 +1032,11 @@ async function annotate() {
   height: min(74vh, 55vw);
 }
 @media (max-width: 800px) {
+  .filters.teaching select:first-child,
+  .filters.teaching input {
+    max-width: 100%;
+    grid-column: 1 / -1;
+  }
   .filters {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;

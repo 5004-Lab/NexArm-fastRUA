@@ -22,8 +22,9 @@ from starlette.concurrency import run_in_threadpool
 from ... import ROOT
 from ..files import DEFAULT, encode, key, load_rows, read
 from ..viewer import PAGES
+from . import teaching
 from .jobs import Jobs
-from .records import Records, checksum, log_rows, pick
+from .records import Records, checksum, log_rows
 from .simulation import GEOMETRY, prepare, run, simulation_path
 
 
@@ -126,16 +127,7 @@ class Studio:
             if self.research:
                 data = rec.overview()
             else:
-                data = {
-                    "clips": [
-                        pick(
-                            c,
-                            "id caption process title quality source_id start end split imported",
-                        )
-                        for c in rec.clips().values()
-                        if c["kind"] == "archive_rgb"
-                    ]
-                }
+                data = {"clips": rec.clip_list()}
             return h.reply(
                 dict(
                     **data,
@@ -146,13 +138,16 @@ class Studio:
                 )
             )
         if page == "jobs":
-            return h.reply(self.jobs.state())
+            count = len(teaching.catalog(rec.work)["clips"])
+            return h.reply({**self.jobs.state(), "teaching_count": count})
+        if page == "teaching":
+            return h.reply(rec.clip_list(teaching.catalog(rec.work)["clips"].values()))
         if page == "discovery":
             from .discovery import latest
 
             return h.reply(latest(rec, uid))
         if page == "video":
-            return h.media(rec.video(uid))
+            return h.media(rec.video(uid, playback=True))
         if page == "clip":
             row = rec.clip(uid)
             return h.reply(row)

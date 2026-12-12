@@ -198,3 +198,66 @@ def test_video_upload_api_isolated(tmp_path, monkeypatch):
         result = client.get(prefix + "discovery").json()
         assert result["counts"]["candidates"] == 2
         assert not result["patterns"]
+
+
+def test_teaching_source_is_read_only_and_opt_in(tmp_path):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from nexarm_fastrua.weld_rua.files import digest, save
+    from nexarm_fastrua.weld_rua.studio.api import create_app
+    from nexarm_fastrua.weld_rua.studio.teaching import build
+
+    root = tmp_path / "study"
+    library = tmp_path / "焊接教学"
+    folder = library / "教学" / "第一课"
+    folder.mkdir(parents=True)
+    first = folder / "2 手法.mp4"
+    sample(first, [0, 200, 400, 650, 980])
+    (folder / "索引.m3u8").write_text("2 手法.mp4", encoding="utf8")
+    second = folder / "10 讲解.MP4"
+    app = create_app(live_root=root, clients=["testclient"])
+    rec = app.state.resources.studio.rec
+    assert not rec.clips()
+    assert build(rec.work, library)["videos"] == 1
+    uid = next(iter(rec.clips()))
+    assert rec.video(uid) == first.resolve()
+    assert not discovery.candidates(rec)
+    sample(second, [0, 200, 700, 1400])
+    manifest = tmp_path / "manifest.jsonl"
+    rows = [
+        {
+            "path": p.relative_to(library).as_posix(),
+            "sha256": digest(p),
+            "size": p.stat().st_size,
+        }
+        for p in folder.iterdir()
+    ]
+    save(manifest, rows, lines=True)
+    assert build(rec.work, library, manifest)["files"] == 3
+    api = "/fastrua/rl/research/live/"
+    with TestClient(app, base_url="http://127.0.0.1:13006") as client:
+        clips = client.get(api + "overview").json()["clips"]
+        assert client.get(api + "jobs").json()["teaching_count"] == 2
+        assert client.get(api + "teaching").json() == clips
+        assert [r["title"] for r in clips] == ["2 手法", "10 讲解"]
+        assert clips[0]["id"] == uid and clips[0]["folder"] == "教学/第一课"
+        assert clips[0]["dataset"] == "teaching"
+        resp = client.get(
+            api + "video", params={"id": uid}, headers={"Range": "bytes=3-17"}
+        )
+        assert resp.status_code == 206 and resp.content == first.read_bytes()[3:18]
+        assert (
+            client.get(api + "video", params={"id": "../manifest.jsonl"}).status_code
+            >= 400
+        )
+    save(rec.work / "regions" / (uid + ".json"), {"roi": None})
+    chosen = discovery.prepare(rec, discovery.candidates(rec))
+    assert len(chosen) == 1 and rec.video(uid, chosen[0]) == first.resolve()
+    assert chosen[0]["split"] == "archive"
+    first.write_bytes(b"changed")
+    with pytest.raises(ValueError):
+        build(rec.work, library, manifest)
+    assert len(rec.clips()) == 2
+    with pytest.raises(ValueError):
+        rec.video(uid)
