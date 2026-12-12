@@ -8,6 +8,8 @@
   <link rel="stylesheet" href="/fastrua/shell.css">
   <link rel="stylesheet" href="/fastrua/rl/style.css">
   <link rel="stylesheet" href="/fastrua/rl/lab.css">
+  <link rel="stylesheet" href="/fastrua/rl/weld.css">
+  <script type="module" src="/fastrua/rl/weld.js"></script>
   <script src="/fastrua/plans.js" defer></script>
   <script src="/fastrua/rl/app.js" defer></script>
   <script src="/fastrua/rl/lab.js" defer></script>
@@ -20,9 +22,80 @@
   <!-- workbench-nav -->
   <main class="rl-page">
     <nav class="lab-tabs" aria-label="实验流程">
-      <a href="#tasks">任务设计</a><a href="#rollouts">仿真采样</a><a href="#data">数据构建</a><a href="#train">微调与后训练</a><a href="#benchmark">下游评测</a>
+      <a href="#tasks">任务设计</a><a href="#weld">焊接仿真</a><a href="#rollouts">仿真采样</a><a href="#data">数据构建</a><a href="#train">微调与后训练</a><a href="#benchmark">下游评测</a>
     </nav>
     <div id="lab-alert" class="rl-error" role="alert" hidden></div>
+    <section data-pane="weld" id="weld-panel" hidden>
+      <header class="w-bar">
+        <h1>焊缝跟踪实验</h1><span class="w-tag">纯仿真 · 无引弧</span>
+        <span class="w-info">几何轨迹 + 残差强化学习</span>
+        <label>实验记录 <select id="w-history"><option value="">新实验</option></select></label>
+        <button id="w-new">新建</button>
+      </header>
+      <div id="w-error" role="alert" hidden></div>
+      <div class="w-grid">
+        <article class="rl-panel w-config">
+          <header class="rl-heading"><h2>工件与工况</h2><button id="w-reset">恢复默认</button></header>
+          <fieldset id="w-settings">
+            <label>焊缝形式<select id="w-joint" data-key="joint"><option value="diagonal">板面对角焊</option></select></label>
+            <p class="w-note" id="w-description"></p>
+            <div class="w-inputs">
+              <label>焊缝长度 mm<input data-key="length" type="number" value="144" min="80" max="240"></label>
+              <label>枪尖间距 mm<input data-key="gap" type="number" value="9" min="6" max="16" step=".5"></label>
+              <label>跟踪速度 mm/s<input data-key="speed" type="number" value="10" min="4" max="18" step=".5"></label>
+              <label>扰动倍率<input data-key="noise" type="number" value="1.5" min="0" max="3" step=".05"></label>
+              <label>随机种子<input data-key="seed" type="number" value="42" min="0" max="9999999"></label>
+              <label>平滑惩罚 λ<input data-key="smoothness" type="number" value="2" min="0" max="3" step=".001"></label>
+            </div>
+          </fieldset>
+          <header class="rl-heading"><h2>实验流程</h2><span>CPU · ARS</span></header>
+          <fieldset id="w-training">
+            <div class="w-modes"><button data-action="collect">采集示范</button><button data-action="train">强化训练</button><button data-action="evaluate">迁移评估</button></div>
+            <label id="w-parent-box" hidden>数据或策略<select id="w-parent"></select></label>
+            <div class="w-inputs">
+              <label id="w-count-box">示范回合<input id="w-count" type="number" min="4" max="128" value="24"></label>
+              <label id="w-updates-box" hidden>训练迭代<input id="w-updates" type="number" min="1" max="200" value="32"></label>
+              <button id="w-load" hidden>载入配置</button>
+            </div>
+            <p id="w-hint" class="w-note"></p>
+          </fieldset>
+          <div class="w-actions"><button id="w-run" class="w-run" disabled>开始采集</button><button id="w-stop" disabled>停止</button></div>
+        </article>
+        <article class="rl-panel w-preview">
+          <header class="rl-heading"><h2 id="w-model">三维工件</h2><div class="w-modes"><button data-view="iso">轴测</button><button data-view="top">俯视</button><button data-view="front">正视</button><button id="w-enlarge">放大</button></div></header>
+          <div id="w-stage">
+            <div id="w-render"></div>
+            <div id="w-legend"><span>焊缝</span><span>参考 TCP</span><span>仿真 TCP</span></div>
+            <output id="w-state">正在加载三维工件…</output>
+          </div>
+          <div class="w-scrub"><button id="w-play">播放</button><input type="range" min="0" max="72" value="0" id="w-frame" aria-label="轨迹进度"><output id="w-clock"></output><select id="w-rate" aria-label="回放倍率"><option value="1">1×</option><option value="2" selected>2×</option><option value="5">5×</option></select></div>
+          <div class="w-readout" id="w-readout"></div>
+        </article>
+        <article class="rl-panel w-track">
+          <header class="rl-heading"><h2>运行与回放</h2><span id="w-phase">待采集</span></header>
+          <div class="w-track-body">
+            <progress id="w-progress" max="100" value="0"></progress>
+            <div class="w-meta" id="w-meta"></div>
+            <div class="w-inputs"><label>回放策略<select id="w-policy" disabled></select></label><label>回合<select id="w-episode" disabled></select></label></div>
+            <div class="w-chart-title"><b>枪尖位置误差</b><span>mm · 弧长 mm</span></div><div class="w-chart" id="w-errors"></div>
+            <div class="w-chart-title"><b>枪轴角误差</b><span>° · 弧长 mm</span></div><div class="w-chart" id="w-angles"></div>
+            <div class="w-chart-title"><b>验证集平均奖励</b><span>每步 · 迭代</span></div><div class="w-chart" id="w-rewards"></div>
+          </div>
+        </article>
+      </div>
+      <article class="rl-panel">
+        <header class="rl-heading"><h2>策略对比</h2><span id="w-criterion">各回合 P95 位置误差 ≤ 1.5 mm、枪轴误差 ≤ 4°，全程无接触</span><div id="w-download"></div></header>
+        <div class="rl-table"><table><thead><tr><th>策略</th><th>合格回合</th><th>位置 RMSE / mm</th><th>位置 P95 / mm</th><th>枪轴 P95 / °</th><th>接触回合</th><th>动作变化 RMS</th><th>平均奖励</th></tr></thead><tbody id="w-scores"></tbody></table></div>
+        <div class="w-foot" id="w-detail"></div>
+      </article>
+      <details class="rl-panel w-guide"><summary>实验设计与数据定义</summary><div>
+        <p><b>1　采集示范</b>　先用固定 PD 控制器采集多条扰动轨迹，记录观测、修正量、参考与仿真位姿、回报及接触标志。保留失败回合，仅用合格示范做行为克隆。</p>
+        <p><b>2　强化训练</b>　选择从零开始或使用示范初始化。在同一工况下成对评估正负参数扰动，用验证集平均奖励选出策略。误差越小奖励越高，调大 λ 会增加对动作突变的惩罚。</p>
+        <p><b>3　独立评估</b>　固定策略，换用新种子、不同接头和更强扰动。每种策略使用相同的 32 组测试条件。表格先按回合计算指标再取平均。接触回合提前终止，须同时查看接触率。</p>
+        <p><b>4　诊断起始段</b>　板面对角焊可先用 144 mm 焊缝、1.5 倍扰动采集 24 回合。用相同示范分别训练 λ 为 0、0.5、2 的策略各 32 轮，再将评估扰动调到 2.25。点击曲线前 16 mm，对照起步误差、全程合格率与动作变化。比较奖励时使用相同的评估 λ。</p>
+        <p><b>范围</b>　沿几何中心线模拟虚拟焊枪的三维位置和两轴倾角，检测离散枪头包络与工件接触。未建模机械臂关节、全身碰撞、电弧、温度场或材料熔合。图中间距、速度和合格线仅用于仿真实验。</p>
+      </div></details>
+    </section>
     <section data-pane="tasks" class="lab-grid">
       <article class="rl-panel">
         <header class="rl-heading"><h1>任务库</h1><select id="family" aria-label="筛选任务"></select></header>

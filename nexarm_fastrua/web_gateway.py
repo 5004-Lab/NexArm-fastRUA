@@ -215,6 +215,8 @@ def application(base,host,port,sim_port=18881,*,history_database=None,console_so
             filename={'/fastrua/':'index.html','/fastrua/app.js':'app.js','/fastrua/style.css':'style.css','/fastrua/shell.css':'shell.css','/fastrua/real/':'real.html','/fastrua/real.js':'real.js','/fastrua/real.css':'real.css',
                       CAL_PAGE:'calibration.html',CAL_PAGE+'calibration.js':'calibration.js',CAL_PAGE+'calibration.css':'calibration.css',
                       '/fastrua/plans.js':'plans.js','/fastrua/rl/lab.js':'lab.js','/fastrua/rl/lab.css':'lab.css',
+                      '/fastrua/rl/weld.js':'weld.js','/fastrua/rl/weld.css':'weld.css',
+                      '/fastrua/rl/weld3d.js':'weld3d.js','/fastrua/rl/weld-three.js':'weld-three.js',
                       '/fastrua/rl/':'rl.html','/fastrua/rl/app.js':'rl.js','/fastrua/rl/style.css':'rl.css'}.get(path)
             if not filename:return self.reply(404,{'error':'资源不存在'})
             file=WEB/filename
@@ -257,7 +259,8 @@ def application(base,host,port,sim_port=18881,*,history_database=None,console_so
                     if not isinstance(body,dict):raise ValueError('请求内容无效')
                     return self.reply(200,real.start(body.get('task'),body.get('preview_id')) if self.path.endswith('/start') else real.stop())
                 except (ValueError,OSError) as error:return self.reply(409,{'error':str(error)})
-            if self.path in ('/fastrua/api/rl/lab/build','/fastrua/api/rl/lab/train','/fastrua/api/rl/lab/stop'):
+            if self.path in ('/fastrua/api/rl/lab/build','/fastrua/api/rl/lab/train','/fastrua/api/rl/lab/stop',
+                             '/fastrua/api/rl/weld/scene','/fastrua/api/rl/weld/start','/fastrua/api/rl/weld/stop'):
                 try:size=int(self.headers.get('Content-Length','0'))
                 except ValueError:size=0
                 if not 0<size<=2_000_000:return self.reply(400,{'error':'单次标注请求需小于 2 MB'})

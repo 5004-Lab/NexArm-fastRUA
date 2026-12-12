@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="356" viewBox="0 0 1100 356">
+<title>板面对角焊，2.25 倍扰动下的起始误差与平滑惩罚对照</title>
+<rect width="1100" height="356" fill="white"/>
+<g font-family="Arial, Microsoft YaHei, sans-serif" font-size="14" fill="#172e43">
+<text x="56.00" y="25.00" text-anchor="start" font-size="17">(a)  起始段的超差比例</text>
+<text x="606.00" y="25.00" text-anchor="start" font-size="17">(b)  平滑性与合格率</text>
+<text x="56.00" y="49.00" text-anchor="start" font-size="14">位置误差大于 1.5 mm 的回合占比 (%)</text>
+<text x="606.00" y="49.00" text-anchor="start" font-size="14">全程合格率 (%)</text>
+<rect x="56" y="66" width="184.8" height="209" fill="#edf6fc"/>
+<text x="47.00" y="280.00" text-anchor="end" font-size="14">0</text>
+<path d="M56.00 275.00 L518.00 275.00" stroke="#dce2e6" stroke-width="1"/>
+<text x="47.00" y="238.20" text-anchor="end" font-size="14">20</text>
+<path d="M56.00 233.20 L518.00 233.20" stroke="#dce2e6" stroke-width="1"/>
+<text x="47.00" y="196.40" text-anchor="end" font-size="14">40</text>
+<path d="M56.00 191.40 L518.00 191.40" stroke="#dce2e6" stroke-width="1"/>
+<text x="47.00" y="154.60" text-anchor="end" font-size="14">60</text>
+<path d="M56.00 149.60 L518.00 149.60" stroke="#dce2e6" stroke-width="1"/>
+<text x="47.00" y="112.80" text-anchor="end" font-size="14">80</text>
+<path d="M56.00 107.80 L518.00 107.80" stroke="#dce2e6" stroke-width="1"/>
+<text x="47.00" y="71.00" text-anchor="end" font-size="14">100</text>
+<path d="M56.00 66.00 L518.00 66.00" stroke="#dce2e6" stroke-width="1"/>
+<text x="56.00" y="295.00" text-anchor="middle" font-size="14">0</text>
+<path d="M56.00 66.00 L56.00 275.00" stroke="#dce2e6" stroke-width="1"/>
+<text x="102.20" y="295.00" text-anchor="middle" font-size="14">4</text>
+<path d="M102.20 66.00 L102.20 275.00" stroke="#dce2e6" stroke-width="1"/>
+<text x="148.40" y="295.00" text-anchor="middle" font-size="14">8</text>
+<path d="M148.40 66.00 L148.40 275.00" stroke="#dce2e6" stroke-width="1"/>
+<text x="194.60" y="295.00" text-anchor="middle" font-size="14">12</text>
+<path d="M194.60 66.00 L194.60 275.00" stroke="#dce2e6" stroke-width="1"/>
+<text x="240.80" y="295.00" text-anchor="middle" font-size="14">16</text>
+<path d="M240.80 66.00 L240.80 275.00" stroke="#dce2e6" stroke-width="1"/>
+<text x="287.00" y="295.00" text-anchor="middle" font-size="14">20</text>
+<path d="M287.00 66.00 L287.00 275.00" stroke="#dce2e6" stroke-width="1"/>
+<text x="333.20" y="295.00" text-anchor="middle" font-size="14">24</text>
+<path d="M333.20 66.00 L333.20 275.00" stroke="#dce2e6" stroke-width="1"/>
+<text x="379.40" y="295.00" text-anchor="middle" font-size="14">28</text>
+<path d="M379.40 66.00 L379.40 275.00" stroke="#dce2e6" stroke-width="1"/>
+<text x="425.60" y="295.00" text-anchor="middle" font-size="14">32</text>
+<path d="M425.60 66.00 L425.60 275.00" stroke="#dce2e6" stroke-width="1"/>
+<text x="471.80" y="295.00" text-anchor="middle" font-size="14">36</text>
+<path d="M471.80 66.00 L471.80 275.00" stroke="#dce2e6" stroke-width="1"/>
+<text x="518.00" y="295.00" text-anchor="middle" font-size="14">40</text>
+<path d="M518.00 66.00 L518.00 275.00" stroke="#dce2e6" stroke-width="1"/>
+<rect x="56" y="66" width="462" height="209" fill="none" stroke="#334b5a"/>
+<polyline points="79.10,99.96 102.20,152.21 125.30,224.06 148.40,248.88 171.50,261.94 194.60,263.24 217.70,264.55 240.80,263.24 263.90,260.63 287.00,263.24 310.10,260.63 333.20,260.63 356.30,260.63 379.40,260.63 402.50,258.02 425.60,259.32 448.70,261.94 471.80,260.63 494.90,260.63 518.00,261.94" stroke="#0068a3" fill="none" stroke-width="2.5" stroke-dasharray="7 3"/>
+<path d="M332.00 88.00 L360.00 88.00" stroke="#0068a3" stroke-width="2.5"/>
+<text x="368.00" y="93.00" text-anchor="start" font-size="14">PD</text>
+<polyline points="79.10,99.96 102.20,161.36 125.30,242.34 148.40,256.71 171.50,235.81 194.60,208.38 217.70,204.46 240.80,218.83 263.90,234.51 287.00,263.24 310.10,269.77 333.20,273.69 356.30,275.00 379.40,273.69 402.50,275.00 425.60,275.00 448.70,275.00 471.80,275.00 494.90,275.00 518.00,275.00" stroke="#c94d06" fill="none" stroke-width="2.5"/>
+<path d="M332.00 111.00 L360.00 111.00" stroke="#c94d06" stroke-width="2.5"/>
+<text x="368.00" y="116.00" text-anchor="start" font-size="14">BC+ARS   λ = 2</text>
+<text x="287.00" y="320.00" text-anchor="middle" font-size="14">距起点的弧长 (mm)</text>
+<text x="287.00" y="344.00" text-anchor="middle" font-size="14">仅放大前 40 mm，底色为前 16 mm</text>
+<text x="597.00" y="280.00" text-anchor="end" font-size="14">60</text>
+<path d="M606.00 275.00 L1068.00 275.00" stroke="#dce2e6" stroke-width="1"/>
+<text x="597.00" y="227.75" text-anchor="end" font-size="14">70</text>
+<path d="M606.00 222.75 L1068.00 222.75" stroke="#dce2e6" stroke-width="1"/>
+<text x="597.00" y="175.50" text-anchor="end" font-size="14">80</text>
+<path d="M606.00 170.50 L1068.00 170.50" stroke="#dce2e6" stroke-width="1"/>
+<text x="597.00" y="123.25" text-anchor="end" font-size="14">90</text>
+<path d="M606.00 118.25 L1068.00 118.25" stroke="#dce2e6" stroke-width="1"/>
+<text x="597.00" y="71.00" text-anchor="end" font-size="14">100</text>
+<path d="M606.00 66.00 L1068.00 66.00" stroke="#dce2e6" stroke-width="1"/>
+<text x="606.00" y="295.00" text-anchor="middle" font-size="14">0.10</text>
+<path d="M606.00 66.00 L606.00 275.00" stroke="#dce2e6" stroke-width="1"/>
+<text x="683.00" y="295.00" text-anchor="middle" font-size="14">0.14</text>
+<path d="M683.00 66.00 L683.00 275.00" stroke="#dce2e6" stroke-width="1"/>
+<text x="760.00" y="295.00" text-anchor="middle" font-size="14">0.18</text>
+<path d="M760.00 66.00 L760.00 275.00" stroke="#dce2e6" stroke-width="1"/>
+<text x="837.00" y="295.00" text-anchor="middle" font-size="14">0.22</text>
+<path d="M837.00 66.00 L837.00 275.00" stroke="#dce2e6" stroke-width="1"/>
+<text x="914.00" y="295.00" text-anchor="middle" font-size="14">0.26</text>
+<path d="M914.00 66.00 L914.00 275.00" stroke="#dce2e6" stroke-width="1"/>
+<text x="991.00" y="295.00" text-anchor="middle" font-size="14">0.30</text>
+<path d="M991.00 66.00 L991.00 275.00" stroke="#dce2e6" stroke-width="1"/>
+<text x="1068.00" y="295.00" text-anchor="middle" font-size="14">0.34</text>
+<path d="M1068.00 66.00 L1068.00 275.00" stroke="#dce2e6" stroke-width="1"/>
+<rect x="606" y="66" width="462" height="209" fill="none" stroke="#334b5a"/>
+<rect x="724.07" y="207.95" width="10" height="10" fill="#0068a3"/>
+<text x="712.07" y="200.95" text-anchor="middle" font-size="14">PD</text>
+<circle cx="685.03" cy="245.61" r="5" fill="#c94d06"/>
+<text x="689.03" y="264.61" text-anchor="middle" font-size="14">λ = 2.0</text>
+<circle cx="803.74" cy="121.52" r="5" fill="#c94d06"/>
+<text x="785.74" y="108.52" text-anchor="middle" font-size="14">λ = 0.5</text>
+<circle cx="988.44" cy="85.59" r="5" fill="#c94d06"/>
+<text x="981.44" y="107.59" text-anchor="middle" font-size="14">λ = 0.0</text>
+<polyline points="685.03,245.61 803.74,121.52 988.44,85.59" stroke="#c94d06" fill="none" stroke-dasharray="4 4"/>
+<text x="837.00" y="320.00" text-anchor="middle" font-size="14">动作变化 RMS（归一化）</text>
+<text x="837.00" y="344.00" text-anchor="middle" font-size="14">每点 5 个新种子 × 32 回合，越靠左上越好</text>
+</g></svg>

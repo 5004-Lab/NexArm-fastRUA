@@ -47,7 +47,8 @@ def main():
             for name in source.namelist():
                 if not name.endswith('/'):
                     out.writestr('source/'+name,source.read(name))
-            out.writestr('README.md',source.read('docs/TASK_STUDIO.md'))
+            guide=source.read('docs/TASK_STUDIO.md').replace(b'](WELDING.md)',b'](source/docs/WELDING.md)')
+            out.writestr('README.md',guide)
             out.writestr('update.json',json.dumps(manifest,indent=2))
             out.write(work/'studio.bundle','studio.bundle')
     digest=sha256(kit.read_bytes())

@@ -50,7 +50,7 @@
   }
   function route() {
     pane=location.hash.slice(1) || (location.search.includes('id=')?'rollouts':'tasks');
-    if (!['tasks','rollouts','data','train','benchmark'].includes(pane)) pane='tasks';
+    if (!['tasks','rollouts','data','train','benchmark','weld'].includes(pane)) pane='tasks';
     if (local && pane==='rollouts') pane='tasks';
     document.querySelectorAll('[data-pane]').forEach(el=>el.hidden=el.dataset.pane!==pane);
     document.querySelectorAll('.lab-tabs a').forEach(el=>{
@@ -137,7 +137,7 @@
       $('data-suite').add(new Option(title,id));
     }
     if (local) {
-      $('gpu').textContent='本地工作台 · 解析与数据构建';
+      $('gpu').textContent='本地工作台 · 指令数据与焊缝仿真';
       $('training').textContent='连接 5090 后可查看设备与训练状态';
       $('source').querySelector('[value="simulation"]').disabled=true;
     } else {

@@ -11,15 +11,19 @@ from urllib.parse import parse_qs, urlsplit
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from nexarm_fastrua import ROOT
 from nexarm_fastrua.lab_service import TrainingLab, artifact
+from nexarm_fastrua.weld_service import WeldLab
 from nexarm_fastrua.task_catalog import TASKS, SIM_TASKS
 from nexarm_fastrua.task_plans import parse_task
 from nexarm_fastrua.workbench_shell import brand
 
 WEB=ROOT/'nexarm_fastrua/web'
 LAB='/fastrua/api/rl/lab/'
+WELD='/fastrua/api/rl/weld/'
 STATIC={'/fastrua/shell.css':'shell.css','/fastrua/rl/style.css':'rl.css',
         '/fastrua/rl/app.js':'rl.js','/fastrua/plans.js':'plans.js',
-        '/fastrua/rl/lab.js':'lab.js','/fastrua/rl/lab.css':'lab.css'}
+        '/fastrua/rl/lab.js':'lab.js','/fastrua/rl/lab.css':'lab.css',
+        '/fastrua/rl/weld.js':'weld.js','/fastrua/rl/weld.css':'weld.css',
+        '/fastrua/rl/weld3d.js':'weld3d.js','/fastrua/rl/weld-three.js':'weld-three.js'}
 
 
 class Studio(BaseHTTPRequestHandler):
@@ -56,9 +60,17 @@ class Studio(BaseHTTPRequestHandler):
             return self.respond({'tasks':TASKS,'suites':SIM_TASKS})
         if path==LAB+'status':
             return self.respond(self.server.lab.status(params.get('run_id'),params.get('dataset')))
-        if path==LAB+'file' and params.get('kind') in ('dataset','train','val'):
+        if path==WELD+'status':
+            return self.respond(self.server.weld.status(params.get('id')))
+        if path==WELD+'episode':
             try:
-                file=artifact(params['kind'],params.get('id'))
+                return self.respond(self.server.weld.episode(params['id'],int(params['index'])))
+            except (ValueError,OSError,KeyError):
+                return self.respond({'error':'仿真回合不存在'},404)
+        if path==WELD+'file' or (path==LAB+'file' and params.get('kind') in ('dataset','train','val')):
+            try:
+                file=(self.server.weld.file(params.get('id'),params.get('kind')) if path==WELD+'file'
+                      else artifact(params['kind'],params.get('id')))
                 stream=file.open('rb')
             except (ValueError,OSError):
                 return self.respond({'error':'文件不存在'},404)
@@ -83,11 +95,20 @@ class Studio(BaseHTTPRequestHandler):
             data=json.loads(self.rfile.read(length))
             if not isinstance(data,dict):
                 raise ValueError('请求格式无效')
+            weld=self.server.weld
+            if self.path==WELD+'scene':
+                return self.respond(weld.scene(data))
+            if self.path==WELD+'start':
+                return self.respond(weld.start(data))
+            if self.path==WELD+'stop':
+                return self.respond(weld.stop(data.get('id')))
             if self.path=='/fastrua/api/real/plan':
                 return self.respond({'plan':parse_task(data.get('task'))})
             if self.path==LAB+'build' and data.get('source') in ('templates','reviewed'):
                 return self.respond(self.server.lab.create(data))
             self.respond({'error':'此操作需要服务器'},404)
+        except ModuleNotFoundError:
+            self.respond({'error':'焊缝仿真需要 NumPy。请使用项目的 .venv 启动本地服务。'},503)
         except (ValueError,TypeError,OSError) as exc:
             self.respond({'error':str(exc)},422)
 
@@ -99,5 +120,6 @@ if __name__=='__main__':
     with ThreadingHTTPServer(('127.0.0.1',args.port),Studio) as server:
         server.key=secrets.token_urlsafe(32)
         server.lab=TrainingLab(local=True)
+        server.weld=WeldLab()
         print(f'http://127.0.0.1:{server.server_port}/fastrua/rl/',flush=True)
         server.serve_forever()

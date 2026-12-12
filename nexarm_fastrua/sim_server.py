@@ -18,6 +18,7 @@ from . import ROOT, enable_upstream
 from .model_runtime import request_start
 from .rl_rollouts import RolloutRuns
 from .lab_service import TrainingLab, register_lab
+from .weld_service import WeldLab, register_welding
 
 enable_upstream()
 HARNESS = ROOT / 'upstream/Fast-RUA/harness'
@@ -269,3 +270,4 @@ rollouts = RolloutRuns(ROOT / '.runs/rl-rollouts', lock, tasks, start_rollout, r
 app.include_router(rollouts.router)
 lab=TrainingLab(lock,lambda:rollouts.active() or (process is not None and process.poll() is None))
 register_lab(app,lab)
+register_welding(app,WeldLab())
