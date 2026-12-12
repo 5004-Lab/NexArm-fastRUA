@@ -4,6 +4,10 @@ import math
 import struct
 import threading
 import time
+from collections import deque
+
+from .motion_profile import advance
+import time
 
 # Allow the encoder to alternate by a couple of counts at rest. This is
 # measured relative to another feedback sample, never to the goal.
@@ -23,6 +27,42 @@ def install_bridge_motion(server):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             self.lock = threading.RLock()
+            self.drive_samples = deque(maxlen=24)
+            self.last_bridge_request = 0.
+
+        def transmit(self, link, frame):
+            super().transmit(link, frame)
+            if frame[4] == server.BRIDGE_READ:
+                self.last_bridge_request = time.monotonic()
+
+        def update_feedback(self, joints, now):
+            previous = self.last_feedback
+            if not super().update_feedback(joints, now):
+                return False
+            if previous <= 0 or now - previous > server.FEEDBACK_TIMEOUT:
+                self.drive_samples.clear()
+            m = self.motion
+            command = self.commands[-1] if self.commands and self.bridge_started is not None else None
+            phase = ('policy' if self.policy_stream else 'idle') if not m else (
+                'correct' if m.get('corrections') else 'settle' if m.get('final_after') is not None
+                else m.get('profile_phase', 'start'))
+            # Preserve the setpoint actually transmitted *before* the feedback arrived.
+            self.drive_samples.append((
+                round(now, 5), self.positions(), list(command[1]) if command else None,
+                list(m['target']) if m and m.get('target') else None,
+                phase, round(command[0], 5) if command else None,
+                m.get('sent_speed') if m else None,
+            ))
+            return True
+
+        def snapshot(self, client):
+            with self.lock:
+                result = super().snapshot(client)
+                result['servo_scope'] = {
+                    'profile': 'smoothstep', 'samples': list(self.drive_samples) if result['connected'] else [],
+                    'age_ms': round((time.monotonic()-self.last_feedback)*1000) if self.last_feedback else None,
+                }
+                return result
 
         def act(self, action, client, data):
             jaw_jog = action == "jog" and data.get("device") == 6
@@ -64,7 +104,8 @@ def install_bridge_motion(server):
         def set_motion_leg(self, motion, start, target):
             super().set_motion_leg(motion, start, target)
             self.fastrua_hold = None
-            motion.update(still_sample=None, final_after=None, corrections=0, trims=0,
+            motion.update(profile_at=None, profile_elapsed=0., profile_phase="start",
+                          still_sample=None, final_after=None, corrections=0, trims=0,
                           drive_target=list(target), initial=list(start),
                           active_axes=[i for i, (a, b) in enumerate(zip(start, target)) if a != b])
             self.report_arrival(motion, start, "tracking")
@@ -132,6 +173,7 @@ def install_bridge_motion(server):
                 self.stop(now, True, f"到位修正路径未通过：{exc}")
                 return
             motion.update(origin=actual, cursor=0., command=None, final_after=None, still_sample=None,
+                          profile_at=None, profile_elapsed=0., profile_phase='start',
                           drive_target=drive, corrections=motion["corrections"] + 1,
                           trims=motion["trims"] + bool(motion["corrections"]))
             self.report_arrival(motion, actual, "correcting", settled=settled)
@@ -206,9 +248,10 @@ def install_bridge_motion(server):
                 default=1,
             )
             old_command = motion["command"]
-            step = speed * min(.16, now - motion["sent_at"]) if old_command is not None else lead
-            cursor = min(span, ceiling * span, motion["cursor"] + step)
-            if old_command is not None and cursor < motion["cursor"] + 2 and cursor < span:
+            cursor = advance(motion, now, span, speed, ceiling)
+            if old_command is None and cursor < .5 and span:
+                return
+            if old_command is not None and cursor < motion["cursor"] + .5 and cursor < span:
                 if now - motion["sent_at"] >= 2 * STATIONARY_SECONDS:
                     sample = motion["still_sample"]
                     if sample is None or self.encoder_changed(actual, sample[1]):
@@ -300,6 +343,11 @@ def install_bridge_motion(server):
 
         def tick(self, link, now):
             super().tick(link, now)
+            # Use the existing serial reader and only request a new sample once
+            # the preceding one arrived. Idle and timeout polling remain unchanged.
+            if (self.motion and self.bridge_ready and self.last_feedback >= self.last_bridge_request
+                    and now - self.last_bridge_request >= .048):
+                self.read_pending = True
             hold = getattr(self, "fastrua_hold", None)
             if hold is None or self.motion or self.policy_stream or self.task:
                 return

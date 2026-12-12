@@ -496,8 +496,38 @@ class Hover:
         self.cameras.invalidate()
         return state
 
+    def join_transit(self,state,route,validate_segment):
+        """Remove redundant stops only along the same checked joint/TCP chord."""
+        if len(route)<2 or getattr(self,'motion_stage',None) in ('grasp','clear'):
+            return route
+        start=np.asarray(state['feedback'])[:,0]
+        origin=np.asarray(state['tcp'])/1000
+        joined=[]
+        for point,target in route:
+            if joined:
+                mid,via=joined[-1]
+                chord=(target-start)[:5].astype(float)
+                first=(via-start)[:5].astype(float)
+                progress=float(first@chord)/max(1.,float(chord@chord))
+                straight=(0.<progress<1. and np.max(abs(first-progress*chord))<=2
+                          and np.linalg.norm(mid-(origin+progress*(point-origin)))<=.002)
+                if straight:
+                    try:
+                        bend=self.check_joint_segment(start,target,origin,point)
+                        if validate_segment:
+                            validate_segment(start,target)
+                        if bend<=.003:
+                            joined[-1]=(point,target)
+                            continue
+                    except ValueError:
+                        pass
+                origin,start=mid,via
+            joined.append((point,target))
+        return joined
+
     def follow_route(self,state,route,validate_segment=None):
         r=self.robot
+        route=self.join_transit(state,route,validate_segment)
         for leg,(point,pulses) in enumerate(route,1):
             segments=[(point,pulses)]
             replanned=False
