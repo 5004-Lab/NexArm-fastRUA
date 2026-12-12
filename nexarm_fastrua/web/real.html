@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/fastrua/shell.css">
   <link rel="stylesheet" href="/fastrua/style.css">
   <link rel="stylesheet" href="/fastrua/real.css">
+  <script src="/fastrua/plans.js" defer></script>
   <script src="/fastrua/real.js" defer></script>
 </head>
 <body class="real-page">
@@ -18,12 +19,17 @@
   <!-- workbench-nav -->
   <main class="run-page">
     <section class="run-toolbar" aria-labelledby="page-title">
-      <div class="section-title"><h1 id="page-title">真机任务</h1></div>
+      <div class="section-title task-heading"><h1 id="page-title">真机任务</h1>
+        <select id="templates" aria-label="填入示例"><option value="">任务示例</option></select>
+        <button id="parse-task" type="button">仅解析</button>
+        <a href="/fastrua/rl/#tasks">任务与数据</a>
+      </div>
       <form id="task-form" class="controls">
         <label class="task-input" for="task"><span>输入任务</span><textarea id="task" name="task" rows="2" maxlength="800" required placeholder="输入桌面物体、目标容器和顺序，或输入观察、复位任务">抓起桌面上竖立的绿色积木，放入绿色容器</textarea></label>
         <label>运行记录<select id="history"><option value="">当前任务</option></select></label>
         <div class="task-actions"><div class="actions"><button id="run" type="submit" class="primary" disabled>执行任务</button><button id="stop" type="button" class="stop" disabled>停止任务</button></div><span id="run-status" role="status"></span></div>
       </form>
+      <div id="plan-view" role="status" hidden></div>
       <div class="statusbar"><div><span id="status-dot" class="dot"></span><span id="status">正在连接真实机械臂…</span></div><div class="stats"><span id="turn-count">轮次 —</span><span id="pose">TCP —</span><span id="tool-pose">R / P / Y —</span><span id="tool-offset">工具点 —</span><span id="elapsed">00:00</span></div></div>
     </section>
     <div id="error" class="error" role="alert" hidden></div>

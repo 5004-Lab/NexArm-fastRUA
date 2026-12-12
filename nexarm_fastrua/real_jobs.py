@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import secrets
 import subprocess
 import threading
 import time
@@ -47,6 +48,7 @@ def save_job(folder,job):
 class RealJobs:
     def __init__(self, geometry=None):
         self.geometry=geometry
+        self.previews={}
         self.lock=threading.Lock();self.process=None;self.job=None
         self.recorder=None
         self.calibration_action=None
@@ -131,11 +133,28 @@ class RealJobs:
             if verdicts:result['verdict']=verdicts[-1]
         return result
 
-    def start(self,task):
+    def preview(self,task):
+        from .task_plans import parse_task,model_parser
+        config=json.loads((ROOT/'configs/nexarm.local.json').read_text(encoding='utf-8'))
+        plan=parse_task(task,model_parser(config['model_url']))
+        identifier=secrets.token_hex(16)
+        with self.lock:
+            if len(self.previews)>=64:
+                self.previews.pop(next(iter(self.previews)))
+            self.previews[identifier]=(task.strip(),plan,time.monotonic())
+        return {'id':identifier,'plan':plan}
+
+    def start(self,task,preview_id=None):
         if not isinstance(task,str) or not task.strip():raise ValueError('请输入要执行的任务')
         task=task.strip()
         if len(task)>800:raise ValueError('任务请控制在 800 字以内')
         with self.lock:
+            plan=None
+            if preview_id is not None:
+                saved=self.previews.get(preview_id) if isinstance(preview_id,str) else None
+                if not saved or task!=saved[0] or time.monotonic()-saved[2]>600:
+                    raise ValueError('预览已过期或指令变化，请重新解析')
+                plan=saved[1]
             if self.manual and self.manual.status.get('active'):
                 raise ValueError('机械臂控制台正在执行操作')
             if self.calibration_action:
@@ -151,6 +170,9 @@ class RealJobs:
             env=os.environ.copy();env.update(NEXARM_REAL_RUN_DIR=str(folder),NEXARM_MOTION_RECEIPTS='fastrua',
                                              NEXARM_REAL_STARTED_AT=str(self.job['started_at']),
                                              PYTHONUNBUFFERED='1',OPENBLAS_NUM_THREADS='1')
+            env.pop('NEXARM_TASK_PLAN',None)
+            if plan:
+                env['NEXARM_TASK_PLAN']=json.dumps(plan,ensure_ascii=False)
             command=[str(ROOT/'.venv/bin/python'),'-u',str(ROOT/'scripts/run_real_pick_place.py'),str(ROOT/'configs/nexarm.local.json'),'--automatic',f'--task={task}']
             output=(folder/'console.log').open('w')
             self.process=subprocess.Popen(command,cwd=ROOT,env=env,stdout=output,stderr=subprocess.STDOUT,start_new_session=True)

@@ -7,7 +7,10 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/fastrua/shell.css">
   <link rel="stylesheet" href="/fastrua/rl/style.css">
+  <link rel="stylesheet" href="/fastrua/rl/lab.css">
+  <script src="/fastrua/plans.js" defer></script>
   <script src="/fastrua/rl/app.js" defer></script>
+  <script src="/fastrua/rl/lab.js" defer></script>
 </head>
 <body>
   <header class="app-bar">
@@ -16,7 +19,92 @@
   </header>
   <!-- workbench-nav -->
   <main class="rl-page">
-    <section class="rl-panel">
+    <nav class="lab-tabs" aria-label="实验流程">
+      <a href="#tasks">任务设计</a><a href="#rollouts">仿真采样</a><a href="#data">数据构建</a><a href="#train">微调与后训练</a><a href="#benchmark">下游评测</a>
+    </nav>
+    <div id="lab-alert" class="rl-error" role="alert" hidden></div>
+    <section data-pane="tasks" class="lab-grid">
+      <article class="rl-panel">
+        <header class="rl-heading"><h1>任务库</h1><select id="family" aria-label="筛选任务"></select></header>
+        <div id="cards"></div>
+      </article>
+      <div class="lab-stack">
+        <article class="rl-panel">
+          <header class="rl-heading"><h2 id="card-title">指令与执行计划</h2><span id="plan-source"></span></header>
+          <div class="lab-pad">
+            <div class="lab-flex" id="variants"></div>
+            <textarea id="instruction" maxlength="800" rows="3" aria-label="任务指令"></textarea>
+            <div class="lab-flex"><button id="parse" class="lab-primary">解析指令</button><button id="annotate">加入人工标注</button><button id="handoff">填入真机页</button><small>仅预览，未下发运动</small></div>
+            <ol class="lab-plan" id="steps" aria-live="polite"></ol>
+            <dl class="lab-notes"><dt>采集要点</dt><dd id="collect"></dd><dt>评估指标</dt><dd id="metric"></dd></dl>
+            <small>未点名的积木按外部相机中已配置的类别排序。新物体须能被识别、测深和夹持，计划解析不代表已验证可达。</small>
+          </div>
+        </article>
+        <article class="rl-panel"><header class="rl-heading"><h2>LIBERO 仿真任务</h2><small>选择套件后设置编号与种子</small></header><div id="suites" class="lab-options"></div></article>
+      </div>
+    </section>
+    <section data-pane="data" class="lab-grid" hidden>
+      <article class="rl-panel">
+        <header class="rl-heading"><h2>新建数据集</h2><small>每次构建保留独立版本</small></header>
+        <div class="lab-pad">
+          <label>名称<input id="set-name" maxlength="72" value="桌面任务指令集"></label>
+          <label>来源<select id="source"><option value="templates">任务库 · 合成指令</option><option value="reviewed">人工审核 · 真机指令或手工录入</option><option value="simulation">LIBERO · 成功轨迹</option></select></label>
+          <div id="templates"><div class="lab-flex"><strong>选择任务</strong><button id="all-cards">全选 / 清空</button></div><div id="checks"></div><small>合成计划用于解析训练。拒选答案刻意包含错序、漏项等错误。</small></div>
+          <div id="simulation" hidden><label>仿真套件<select id="data-suite"><option value="">全部套件</option></select></label><small>仅导入环境判定成功的轨迹，保留图像与工具调用。同一任务的不同种子进入同一分区。</small></div>
+          <div id="reviewed" class="lab-stack" hidden>
+            <label>导入已审核的指令 JSONL<input id="review-file" type="file" accept=".jsonl" multiple></label>
+            <small>可同时选择本地导出的 train.jsonl 和 val.jsonl。仅接收指令计划，导入后可移除单条并重新构建。</small>
+            <label>关联真机记录<select id="review-run"><option value="">手工录入</option></select></label>
+            <label>原始指令<textarea id="review-task" rows="2" maxlength="800"></textarea></label>
+            <button id="review-parse">生成标注草稿</button>
+            <label>优选计划 JSON<textarea id="chosen" rows="6" spellcheck="false"></textarea></label>
+            <label>拒选计划 JSON（DPO 用，可空）<textarea id="rejected" rows="3" spellcheck="false"></textarea></label>
+            <small>核对目标、顺序和容器。这里只标注意图，运行结束不等于抓放成功。</small>
+            <button id="add-row">审核通过并加入本批</button><div id="review-list"></div>
+          </div>
+          <label>验证集比例（按组，%）<input type="number" id="split" value="20" min="0" max="40"></label>
+          <button class="lab-primary" id="build">构建数据集</button>
+        </div>
+      </article>
+      <div class="lab-stack">
+        <article class="rl-panel">
+          <header class="rl-heading"><h2>构建进度</h2><select id="versions" aria-label="数据版本"></select></header>
+          <div class="lab-pad">
+            <div id="set-phase" role="status"></div><progress id="set-progress" value="0"></progress>
+            <div class="lab-stats" id="set-stats"></div>
+            <div id="set-actions" class="lab-flex"></div>
+          </div>
+        </article>
+        <article class="rl-panel"><header class="rl-heading"><h2>样本预览</h2><small>训练集与验证集 · JSONL</small></header><div id="examples" class="lab-pad"></div></article>
+      </div>
+    </section>
+    <section data-pane="train" class="lab-grid" hidden>
+      <article class="rl-panel">
+        <header class="rl-heading"><h2>训练配置</h2><span>Fast-RUA-4B · LoRA</span></header>
+        <div class="lab-pad">
+          <label>数据集<select id="train-set"></select></label>
+          <label>阶段<select id="method"><option value="sft">监督微调 · SFT</option><option value="dpo">偏好后训练 · DPO</option></select></label>
+          <div id="strategy"></div>
+          <label id="parent-label" hidden>起点与参考策略<select id="parent"></select></label>
+          <div class="lab-options"><label>轮数<input id="epochs" type="number" min="1" max="20" value="2"></label><label>LoRA 秩<select id="rank"><option>4</option><option selected>8</option><option>16</option><option>32</option></select></label></div>
+          <label>学习率<input id="rate" type="number" min=".0000001" max=".001" step="any" value="0.0001"></label>
+          <small id="requirements"></small>
+          <button class="lab-primary" id="train-start" disabled>启动训练</button>
+          <small>权重按任务单独保存。训练结束后先离线评估，真机继续使用当前模型。</small>
+        </div>
+      </article>
+      <div class="lab-stack">
+        <article class="rl-panel">
+          <header class="rl-heading"><h2>训练进度</h2><select id="jobs" aria-label="训练记录"></select><button id="train-stop" disabled>停止训练</button></header>
+          <div class="lab-pad">
+            <div id="train-phase" role="status"></div><progress id="train-progress" value="0"></progress>
+            <div class="lab-stats" id="run-stats"></div><div class="lab-flex" id="run-actions"></div>
+          </div>
+        </article>
+        <article class="rl-panel"><header class="rl-heading"><h2>损失曲线</h2><small>最近 2,000 条指标 · 按优化步</small></header><div id="loss" class="lab-chart"></div><div id="margin" class="lab-chart" hidden></div></article>
+      </div>
+    </section>
+    <section class="rl-panel" data-pane="rollouts" hidden>
       <header class="rl-heading"><h1>强化学习</h1><span>Fast-RUA-4B-SFT + SAM3 · LIBERO</span></header>
       <form id="rollout-form" class="rl-form">
         <label>任务套件<select id="suite"><option value="libero_spatial">空间关系</option><option value="libero_object">物体操作</option><option value="libero_goal">目标条件</option><option value="libero_10">长程任务</option></select></label>
@@ -30,7 +118,7 @@
       <div id="summary" class="rl-status" role="status">正在连接</div>
       <div id="error" class="rl-error" role="alert" hidden></div>
     </section>
-    <section class="rl-panel rollout-panel">
+    <section class="rl-panel rollout-panel" data-pane="rollouts" hidden>
       <header class="rl-heading"><h2>Rollout 可视化</h2><div class="rl-history"><label>记录 <select id="history"><option value="">最新记录</option></select></label><a id="report" hidden download="libero-rollouts.json">导出 JSON</a></div></header>
       <div class="rollout-visuals">
         <section class="rollout-preview" aria-label="选中轨迹的仿真画面">
@@ -54,7 +142,7 @@
         <tbody id="trials"></tbody>
       </table></div>
     </section>
-    <section class="rl-panel" id="benchmark-panel">
+    <section class="rl-panel" id="benchmark-panel" data-pane="benchmark" hidden>
       <header class="rl-heading"><h2>下游评测 · 成功率与不确定性</h2><a href="https://github.com/roboterax/Fast-RUA/tree/main/examples/eval">Fast-RUA 官方评测入口</a></header>
       <div class="benchmark-toolbar">
         <label>评测平台 <select id="benchmark-platform"></select></label>
@@ -66,13 +154,13 @@
       <p class="benchmark-note" id="benchmark-note" role="status"></p>
       <p class="benchmark-note" id="benchmark-error" role="alert" hidden></p>
     </section>
-    <section class="rl-panel">
-      <header class="rl-heading"><h2>权重训练</h2><a href="https://github.com/roboterax/Fast-RUA/tree/main/rl">上游 GRPO 配方</a></header>
+    <section class="rl-panel" data-pane="train" hidden>
+      <header class="rl-heading"><h2>设备与上游配方</h2><a href="https://github.com/roboterax/Fast-RUA/tree/main/rl">上游 GRPO 配方</a></header>
       <p id="training" class="rl-status">读取 GPU 与训练组件…</p>
       <div class="rl-table"><table aria-label="5090 D v2 单卡训练方案">
         <thead><tr><th>方案</th><th>5090 D v2 · 24 GB</th></tr></thead>
-        <tbody><tr><th scope="row">4B LoRA / QLoRA 监督微调</th><td>可尝试，先留出显存并验证小样本反向传播</td></tr>
-        <tr><th scope="row">4B 小规模在线强化学习</th><td>可实验，使用短轨迹、少量并发和 LoRA，先验证显存峰值</td></tr>
+        <tbody><tr><th scope="row">4B LoRA 监督微调与偏好优化</th><td>支持 SFT 与 DPO，须配置已核验的基座、PEFT 和空闲显存</td></tr>
+        <tr><th scope="row">LIBERO 环境反馈</th><td>按种子采样、记录奖励并将成功轨迹用于 SFT。当前未接入在线策略更新。</td></tr>
         <tr><th scope="row">论文 27B 在线 GRPO</th><td>按原配方需要独立训练节点与采样节点</td></tr></tbody>
       </table></div>
     </section>

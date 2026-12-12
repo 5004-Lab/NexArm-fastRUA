@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from . import ROOT, enable_upstream
 from .model_runtime import request_start
 from .rl_rollouts import RolloutRuns
+from .lab_service import TrainingLab, register_lab
 
 enable_upstream()
 HARNESS = ROOT / 'upstream/Fast-RUA/harness'
@@ -75,7 +76,10 @@ def task_list():
 @app.post('/api/sim/model/start')
 def start_model():
     try:
-        request_start()
+        with lock:
+            if lab.training():
+                raise HTTPException(409,'训练进行中，无法启动推理服务')
+            request_start()
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         raise HTTPException(503, str(error)) from error
     return {'requested': True}
@@ -154,6 +158,8 @@ def start_job(request, batch_id=None):
     if not SIM_PY.is_file() or not SIM_ENV.is_file():
         raise HTTPException(409, 'LIBERO 环境正在安装，完成后即可运行')
     with lock:
+        if lab.training():
+            raise HTTPException(409,'当前 GPU 正在训练，请等待训练完成')
         if not batch_id and rollouts.active():
             raise HTTPException(409, '强化学习工作台正在采样')
         refresh()
@@ -261,3 +267,5 @@ def live(id: str,view: str='agentview'):
 
 rollouts = RolloutRuns(ROOT / '.runs/rl-rollouts', lock, tasks, start_rollout, read_rollout, stop_job)
 app.include_router(rollouts.router)
+lab=TrainingLab(lock,lambda:rollouts.active() or (process is not None and process.poll() is None))
+register_lab(app,lab)

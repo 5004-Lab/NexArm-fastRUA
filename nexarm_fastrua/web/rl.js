@@ -27,8 +27,8 @@ function buttons() {
   $('stop').disabled = !connected || busy || !active;
 }
 
-async function request(path, body) {
-  const options = { cache: 'no-store', signal: AbortSignal.timeout(7000) };
+async function request(path, body, timeout = 7000) {
+  const options = { cache: 'no-store', signal: AbortSignal.timeout(timeout) };
   if (body !== undefined) {
     key ??= (await request('/fastrua/api/session')).key;
     Object.assign(options, { method: 'POST', headers: {'Content-Type': 'application/json', 'X-Sim-Key': key},
@@ -407,4 +407,4 @@ $('benchmark-csv').onclick = () => {
   exportBenchmark([keys.join(','), ...rows].join('\n'), 'text/csv;charset=utf-8', 'Fast-RUA-benchmark.csv');
 };
 renderBenchmark();
-poll();
+if (!document.body.hasAttribute('data-local')) poll();

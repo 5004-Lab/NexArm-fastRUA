@@ -43,3 +43,7 @@
   .real-page .wall-caption span { text-align: start; }
   .camera-wall { grid-template-columns: minmax(0, 1fr); }
 }
+.task-heading { flex-wrap:wrap; justify-content:flex-start; gap:8px; }
+.task-heading h1 { margin-right:auto; }
+.task-heading :is(select, button, a) { font-size:13px; }
+#plan-view { color:var(--blue-dark); background:#edf6fa; border-top:1px solid var(--line); padding:6px 10px; overflow-wrap:anywhere; }

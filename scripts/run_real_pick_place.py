@@ -18,6 +18,7 @@ from run_real_hover import (Hover,Console,Cameras,Sam3Client,Conversation,TOOLS,
                             RemoteKernel,ScenePoseError,container_footprint,load_config,locate,forward,inverse,emit,
                             matching_masks,outside_container,segment_target,PICK_LABELS)
 from nexarm_fastrua.real_trace import picture as trace_picture
+from nexarm_fastrua.task_plans import parse_task, model_parser, checked_plan, ITEMS
 from nexarm_fastrua.bridge_motion import PRECISION_TICKS
 from nexarm_fastrua.console import (GRIPPER_OPEN_PULSE,GRIPPER_CLOSE_PULSE,MotionRefused,
                                    SettledShortfall,TrajectoryIncomplete,motion_failure_matches)
@@ -73,7 +74,7 @@ COUNTED_OBJECTS=r'([一二两三四0-9]+)\s*(?:个|块)\s*(?:积木|物体|物�
 COLOUR_TARGETS={'绿色':'green block','红色':'red cylinder','蓝色':'blue block',
                 '粉色':'pink puck','粉红色':'pink puck'}
 # A named follow-up is separate from the automatic block inventory.
-ITEM_NAMES={**PICK_LABELS,'screwdriver':'螺丝刀'}
+ITEM_NAMES={**{label:name for name,label in ITEMS.items()},**PICK_LABELS}
 
 
 def ordered_tabletop_group(text):
@@ -132,75 +133,6 @@ def requested_batch(task):
     return None
 
 
-def resolve_transfer(config,task):
-    """Ask Fast-RUA for the ordered SAM3 descriptions of a tabletop transfer."""
-    from nexarm_fastrua.model_runtime import ensure_models
-
-    ensure_models(config['model_url'],lambda phase,note:emit(phase=phase,note=note))
-    conversation=Conversation(
-        'You are a text-only translator. Extract the requested tabletop source objects and single open destination. '
-        'Keep order, color and shape. Provide only English JSON with keys targets and destination. '
-        'For an unnamed group, repeat its category with an ordinal, such as block 1, block 2. '
-        'For unclear references, observations, prohibitions or unsupported actions, return empty targets '
-        'and an empty destination. Reset before or after a transfer is supported. Do not move anything.')
-    conversation.user('把蓝色杯子放进红色盒子')
-    conversation.assistant('{"targets":["blue cup"],"destination":"open red box"}',[])
-    conversation.user('Text only, translate and extract the object and destination: '+task)
-    with httpx.Client(timeout=60,trust_env=False) as api:
-        response=api.post(config['model_url']+'/v1/chat/completions',json={
-            'model':config['model'],'messages':conversation.wire(),
-            'temperature':0,'max_tokens':256}).raise_for_status().json()
-    message=response['choices'][0]['message']
-    try:
-        plan=json.loads(message['content'])
-    except (KeyError,TypeError,ValueError):
-        return None
-    if not isinstance(plan,dict):
-        return None
-    targets=plan.get('targets')
-    destination=plan.get('destination')
-    if (isinstance(targets,list) and targets and isinstance(destination,str)
-            and all(isinstance(label,str) and 0<len(label.strip())<=120 for label in [*targets,destination])):
-        targets=[label.strip().casefold() for label in targets]
-        destination=destination.strip().casefold()
-        if len(set(targets))==len(targets) and destination not in targets:
-            emit(phase='task_plan',note='Fast-RUA 已解析物体顺序和目标容器。',targets=targets,destination=destination)
-            return targets,destination
-    return None
-
-
-def transfer_instruction(task):
-    text=task.casefold()
-    if re.search(r'(?:是否|有没有)\s*(?:已经)?放|(?:不要|禁止|别)\s*(?:抓|夹|拿|放|把|将|移动)|\bdo not (?:pick|grasp|place|put|drop)\b',text):
-        return False
-    return bool(re.search(r'(?:抓|夹|拿|把|将|\bpick\b|\bgrasp\b|\bput\b|\bplace\b|\bdrop\b)',text)
-                and re.search(r'放|投|\bput\b|\bplace\b|\bdrop\b',text))
-
-
-def grouped_transfer(config,task):
-    """Keep a counted/ordered group separate from later named transfers."""
-    parts=re.split(r'(?:然后|接着|随后|最后|再)\s*(?=把|将)',task)
-    if len(parts)<2:
-        return None
-    group=requested_batch(parts[0])
-    if group is None:
-        return None
-    following=[]
-    for clause in parts[1:]:
-        if not transfer_instruction(clause):
-            raise ScenePoseError('未能明确识别积木之后的抓放指令')
-        # Common literal requests need no extra model round trip. Keep other
-        # descriptions (including colours and qualifiers) intact for Fast-RUA.
-        literal=re.fullmatch(r'(?:把|将)\s*(?:桌面上?的)?(.+?)\s*放(?:进|入|到)\s*绿色?(?:容器|盒子?)里?[。！!，,；;\s]*',clause)
-        label=next((key for key,name in ITEM_NAMES.items() if literal and name==literal[1]),None)
-        if label:
-            following.append(label)
-            continue
-        transfer=resolve_transfer(config,clause)
-        if not transfer or transfer[1] not in GREEN_RECEPTACLE_NAMES or is_unlabelled_group(transfer[0]):
-            raise ScenePoseError('后续物体或目标容器不明确，请指定放入同一绿色容器的物体')
-        following.extend(transfer[0])
-    return group,following
 
 
 def distinct_inventory(candidates):
@@ -247,8 +179,6 @@ def tabletop_inventory(robot,targets=None,*,destination='green container',right_
     return [label for label,_ in sorted(candidates,key=lambda item:item[1].box[0]+item[1].box[2],reverse=right_to_left)]
 
 
-def is_unlabelled_group(targets):
-    return bool(targets) and all(re.fullmatch(r'(?:.+\s)?(?:block|object|item|piece)\s+#?\d+',label) for label in targets)
 
 
 # Base-frame metres. Automatic observation starts at the stopped tool pose,
@@ -1314,32 +1244,30 @@ class PickPlace(Hover):
         return super().dispatch(name,args,kwargs)
 
 
-def run_batch(args,config,batch,*,destination='green container',following=()):
+def run_batch(args,config,batch,*,destination='green container',order=None,resets=None,grouped=False):
     from nexarm_fastrua.model_runtime import ensure_models
     ensure_models(config['model_url'],lambda phase,note:emit(phase=phase,note=note))
     requested,count=batch
     robot=Console(config)
-    reset_before,reset_after=requested_resets(args.task)
+    reset_before,reset_after=requested_resets(args.task) if resets is None else resets
     try:
         held=requested[0] if args.continue_held and args.resume_grasp and requested else None
         if args.continue_held and held is None:
             raise MotionRefused('续跑连续抓放需要指定首件，并提供实测夹持点')
         robot.check_joint_readiness(robot.state())
-        right_to_left=bool(re.search(r'右[往到向至]左|right.to.left',args.task or '',re.I))
-        targets=requested or tabletop_inventory(robot,destination=destination,right_to_left=right_to_left)
+        if reset_before and not held:
+            return_to_initial(robot,when='before_batch')
+        spatial=order in ('left_to_right','right_to_left') or not requested
+        right_to_left=order=='right_to_left' if order else bool(re.search(r'右[往到向至]左|right.to.left',args.task or '',re.I))
+        targets=tabletop_inventory(robot,requested or None,destination=destination,right_to_left=right_to_left) if spatial else requested
         if not targets or (count is not None and len(targets)!=count):
             count_note=f'任务要求 {count} 个，' if count is not None else ''
             raise ScenePoseError(f'{count_note}当前识别到 {len(targets)} 个符合条件的物体')
-        # Only the first group is counted and spatially sorted. Later objects
-        # are localized from new RGB-D images at their own turn.
-        targets=[*targets,*following]
-        order='' if requested else ('从右到左 · ' if right_to_left else '从左到右 · ')
+        order='' if not spatial else ('从右到左 · ' if right_to_left else '从左到右 · ')
         emit(phase='batch_plan',note=order+'依次抓放：'+'、'.join(ITEM_NAMES.get(target,target) for target in targets),
              targets=targets,destination=destination)
         if held:
             emit(phase='batch_resume',note=f'从仍夹持的{PICK_LABELS.get(held,held)}续跑，后续顺序不变。')
-        elif reset_before:
-            return_to_initial(robot,when='before_batch')
     finally:
         robot.close()
     for index,target in enumerate(targets,1):
@@ -1359,6 +1287,9 @@ def run_batch(args,config,batch,*,destination='green container',following=()):
         finally:
             robot.close()
         summary+= '机械臂已执行回位轨迹并停稳。'
+    if grouped:
+        emit(phase='group_complete',note=summary,released=len(targets))
+        return len(targets)
     emit(phase='model_finish',verdict={'status':'completed','summary':summary,'visual_verified':False},released=True)
 
 
@@ -1368,7 +1299,28 @@ def main():
     if args.continue_release:args.continue_place=True
     if args.continue_place:args.continue_held=True
     config=load_config(args.config)
-    if not (args.continue_held or args.resume_grasp) and requested_park(args.task):
+    plan=None
+    if args.automatic and args.task and not (args.continue_held or args.resume_grasp):
+        import os
+        saved=os.environ.get('NEXARM_TASK_PLAN')
+        plan=json.loads(saved) if saved else parse_task(args.task,model_parser(config['model_url']))
+        checked_plan({'kind':plan['kind'],'steps':plan['steps']})
+        emit(phase='task_plan',note='已解析任务意图与执行顺序。',plan=plan)
+        if plan['kind']=='observe':
+            return run_pick(args,config,None,auto_home=False)
+        if plan['kind']=='transfer':
+            releases=0
+            for i,group in enumerate(plan['steps']):
+                emit(phase='task_group',note=f"第 {i+1}/{len(plan['steps'])} 组 · 放入 {group['destination']}",**group)
+                releases+=run_batch(args,config,(group['targets'],group['count']),destination=group['destination'],
+                                    order=group['order'],grouped=True,
+                                    resets=(i==0 and plan['reset_before'],i==len(plan['steps'])-1 and plan['reset_after']))
+            emit(phase='model_finish',verdict={'status':'completed','visual_verified':False,
+                 'summary':f"已执行 {len(plan['steps'])} 组，共 {releases} 次松爪。未进行视觉成功判定。"},released=True)
+            return
+        if plan['kind']!='park':
+            raise MotionRefused('请补充任务目标与开口容器')
+    if not (args.continue_held or args.resume_grasp) and (plan and plan['kind']=='park' or requested_park(args.task)):
         robot=Console(config)
         try:
             return_to_initial(robot,when='requested')
@@ -1376,36 +1328,9 @@ def main():
             robot.close()
         return
     batch=None if args.continue_release else requested_batch(args.task)
-    block=requested_block(args.task)
-    continuing=args.continue_held or args.resume_grasp
-    if args.automatic and args.task and not continuing and transfer_instruction(args.task):
-        grouped=grouped_transfer(config,args.task)
-        if grouped is not None:
-            group,following=grouped
-            return run_batch(args,config,group,following=following)
-    if (args.automatic and args.task and not continuing and transfer_instruction(args.task)
-            and not (batch is not None and not batch[0])):
-        transfer=resolve_transfer(config,args.task)
-        if transfer is None:
-            message='任务未解析为明确的桌面物体和开口容器，无法执行该动作。'
-            raise MotionRefused(message)
-        targets,destination=transfer
-        named=requested_targets(args.task)
-        if len(targets)<len(named) or (batch and batch[1] is not None and len(targets)!=batch[1]):
-            message='Fast-RUA 解析的物体数量与指令不一致，未开始运动。'
-            raise MotionRefused(message)
-        if destination in GREEN_RECEPTACLE_NAMES:
-            destination='green container'
-        if batch is not None and batch[1] is not None and len(named)==batch[1]:
-            targets=named
-        if len(targets)>1:
-            if is_unlabelled_group(targets):
-                return run_batch(args,config,([],len(targets)),destination=destination)
-            return run_batch(args,config,(targets,len(targets)),destination=destination)
-        return run_pick(args,config,targets[0],destination=destination)
     if batch is not None:
         return run_batch(args,config,batch)
-    return run_pick(args,config,block)
+    return run_pick(args,config,requested_block(args.task))
 
 
 def run_pick(args,config,block,*,auto_home=True,destination='green container'):
@@ -1413,7 +1338,7 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container'):
     robot=Console(config);cameras=Cameras(robot,config);kernel=None
     reset_before,reset_after=requested_resets(args.task) if auto_home else (False,False)
     try:
-        if args.automatic and auto_home:
+        if args.automatic and (auto_home or observe_only):
             from nexarm_fastrua.model_runtime import ensure_models
             ensure_models(config['model_url'],lambda phase,note:emit(phase=phase,note=note))
         if args.automatic and not (observe_only or args.resume_grasp or args.continue_held):
@@ -1544,7 +1469,8 @@ def run_pick(args,config,block,*,auto_home=True,destination='green container'):
                     raise MotionRefused(verdict.get('summary') or '未确认完成抓放')
                 if reset_after:
                     return_to_initial(robot,when='after_pick')
-            emit(phase='model_finish',verdict=verdict,released=host.released)
+            emit(phase='model_finish' if auto_home or host.observe_only else 'item_complete',
+                 verdict=verdict,released=host.released)
             return verdict
 
         kernel=RemoteKernel(config['model_url'],host.dispatch)

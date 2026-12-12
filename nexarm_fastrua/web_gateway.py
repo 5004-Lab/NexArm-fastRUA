@@ -18,6 +18,7 @@ from .manual_motion import ManualMotion
 from .real_jobs import RealJobs,media_path,video_path
 from .cameras import depth_preview
 from .workbench_shell import render_shell
+from .task_catalog import TASKS, SIM_TASKS
 
 WEB=Path(__file__).parent/'web'
 CAL_URL='/fastrua/api/real/calibration/'
@@ -175,6 +176,8 @@ def application(base,host,port,sim_port=18881,*,history_database=None,console_so
                 return super().do_GET()
             if not self.authorized():return
             if path=='/fastrua/api/session':return self.reply(200,{'key':token})
+            if path=='/fastrua/api/catalog':
+                return self.reply(200,{'tasks':TASKS,'suites':SIM_TASKS})
             if path=='/fastrua/api/motions' and receipts:
                 try:return self.reply(200,{'receipts':receipts.recent()})
                 except sqlite3.Error:return self.reply(503,{'error':'暂时无法读取运动回执'})
@@ -211,6 +214,7 @@ def application(base,host,port,sim_port=18881,*,history_database=None,console_so
                 return self.simulation_relay(self.path[len('/fastrua'):])
             filename={'/fastrua/':'index.html','/fastrua/app.js':'app.js','/fastrua/style.css':'style.css','/fastrua/shell.css':'shell.css','/fastrua/real/':'real.html','/fastrua/real.js':'real.js','/fastrua/real.css':'real.css',
                       CAL_PAGE:'calibration.html',CAL_PAGE+'calibration.js':'calibration.js',CAL_PAGE+'calibration.css':'calibration.css',
+                      '/fastrua/plans.js':'plans.js','/fastrua/rl/lab.js':'lab.js','/fastrua/rl/lab.css':'lab.css',
                       '/fastrua/rl/':'rl.html','/fastrua/rl/app.js':'rl.js','/fastrua/rl/style.css':'rl.css'}.get(path)
             if not filename:return self.reply(404,{'error':'资源不存在'})
             file=WEB/filename
@@ -237,14 +241,27 @@ def application(base,host,port,sim_port=18881,*,history_database=None,console_so
                     if not isinstance(body,dict):raise ValueError('请求内容无效')
                     return self.reply(200,dashboard.operate(self.path[len(CAL_URL):],body))
                 except calibration.EXPECTED_ERRORS as error:return self.reply(409,{'error':str(error)})
+            if self.path=='/fastrua/api/real/plan':
+                try:
+                    size=int(self.headers.get('Content-Length','0'))
+                    if not 0<size<=4096:raise ValueError('请求大小无效')
+                    body=json.loads(self.rfile.read(size))
+                    if not isinstance(body,dict):raise ValueError('请求内容无效')
+                    return self.reply(200,real.preview(body.get('task')))
+                except (ValueError,RuntimeError,OSError) as error:return self.reply(422,{'error':str(error)})
             if self.path in ('/fastrua/api/real/start','/fastrua/api/real/stop'):
                 size=int(self.headers.get('Content-Length','0'))
                 if not 0<size<=4096:return self.reply(400,{'error':'请求大小无效'})
                 try:
                     body=json.loads(self.rfile.read(size))
                     if not isinstance(body,dict):raise ValueError('请求内容无效')
-                    return self.reply(200,real.start(body.get('task')) if self.path.endswith('/start') else real.stop())
+                    return self.reply(200,real.start(body.get('task'),body.get('preview_id')) if self.path.endswith('/start') else real.stop())
                 except (ValueError,OSError) as error:return self.reply(409,{'error':str(error)})
+            if self.path in ('/fastrua/api/rl/lab/build','/fastrua/api/rl/lab/train','/fastrua/api/rl/lab/stop'):
+                try:size=int(self.headers.get('Content-Length','0'))
+                except ValueError:size=0
+                if not 0<size<=2_000_000:return self.reply(400,{'error':'单次标注请求需小于 2 MB'})
+                return self.simulation_relay(self.path[len('/fastrua'):],self.rfile.read(size))
             if self.path not in ('/fastrua/api/sim/start','/fastrua/api/sim/stop','/fastrua/api/rl/start','/fastrua/api/rl/stop'):
                 return self.reply(404,{'error':'资源不存在'})
             size=int(self.headers.get('Content-Length','0'))

@@ -18,7 +18,7 @@ const clock=n=>`${String(Math.floor(n/60)).padStart(2,'0')}:${String(Math.floor(
 const phaseNames={model_loading:'正在加载 Fast-RUA 与 SAM3',model_ready:'GPU 模型已就绪',model_request:'Fast-RUA 正在推理',idle:'等待任务',initializing:'连接相机与机械臂',perception:'SAM3 识别与三维测量',observation_reposition:'恢复标定观测姿态',sam3:'SAM3 分割已返回',pick_candidates_filtered:'排除容器内的候选目标',model_decision:'Fast-RUA 模型决策',tool_start:'执行模型工具调用',tool_end:'工具已返回',physical_waypoint:'机械臂真实运动',control_claimed:'控制权已取得',park_started:'机械臂复位中',park_complete:'机械臂已复位',j3_replan:'按实测关节位置调整轨迹',joint_replan:'按实测关节位置调整轨迹',carry_planned:'搬运轨迹已规划',python_result:'Python 调用已返回',container_measured:'容器三维位置已测量',opening_matched:'本次容器开口匹配',model_finish:'任务结果',planning_route:'正在规划路径',path_checked:'运动路径已检查',pick_place_started:'实机任务已启动',observation:'智能体获取真实画面',failed:'执行中断',completed:'本轮执行结束',stopped:'已停止',interrupted:'进程已中断'};
 const names={task:'读取任务',state:'读取真实状态',look:'观察真实画面',measure:'SAM3 / 测量目标',goto:'移动机械臂',gripper:'夹爪开合'};
 Object.assign(phaseNames,{arrival_correction:'末端到位修正',gripper_prepared:'夹爪已张开',grasp_measured:'抓取点已测量',gripper_receipt:'夹爪回执'});
-Object.assign(phaseNames,{task_plan:'Fast-RUA 任务解析',target_localized:'当前目标已定位',placement_verified:'已确认放置',park_started:'正在回到初始位置',park_complete:'已到初始位置',batch_plan:'连续抓放计划',batch_item:'当前抓放目标'});
+Object.assign(phaseNames,{task_group:'当前任务组',group_complete:'本组动作结束',item_complete:'单件动作结束',task_plan:'Fast-RUA 任务解析',target_localized:'当前目标已定位',placement_verified:'已确认放置',park_started:'正在回到初始位置',park_complete:'已到初始位置',batch_plan:'连续抓放计划',batch_item:'当前抓放目标'});
 const media=p=>'/fastrua/api/real/media?path='+encodeURIComponent(p);
 async function api(path,body){const r=await fetch('/fastrua/api/'+path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Sim-Key':token},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error||`HTTP ${r.status}`);return d;}
 function error(s){$('#error').hidden=!s;$('#error').textContent=s||'';}
@@ -167,6 +167,27 @@ async function history(){
 $('#history').onchange=()=>{selected=$('#history').value;eventKey='';pictureKey='';renderVideo({});};
 $('#hud-show-code').onclick=()=>setHudView('code');
 $('#hud-show-output').onclick=()=>setHudView('output');
+let taskPreview=null;
+const draft=new URLSearchParams(location.search).get('task');
+if(draft) $('#task').value=draft.slice(0,800);
+$('#task').oninput=()=>{ taskPreview=null; $('#plan-view').hidden=true; };
+$('#templates').onchange=e=>{
+ if(e.target.value){ $('#task').value=e.target.value; $('#task').oninput(); e.target.value=''; }
+};
+$('#parse-task').onclick=async()=>{
+ const task=$('#task').value.trim(), box=$('#plan-view');
+ $('#parse-task').disabled=true;
+ taskPreview=null;
+ box.hidden=false;
+ box.textContent='正在解析，未下发动作…';
+ try{
+   const {id,plan}=await api('real/plan',{task});
+   if(task!==$('#task').value.trim())return;
+   taskPreview={id,task};
+   box.textContent=plan.source+' · '+describePlan(plan).map((line,i)=>(i+1)+'. '+line).join('　｜　');
+ }catch(e){ box.textContent=e.message; }
+ finally{ $('#parse-task').disabled=false; }
+};
 $('#task-form').onsubmit=async e=>{
  e.preventDefault();
  if($('#run').disabled)return;
@@ -176,7 +197,9 @@ $('#task-form').onsubmit=async e=>{
  error('');
  renderControls();
  try {
-   await api('real/start',{task});
+   await api('real/start',{task,preview_id:taskPreview?.task===task?taskPreview.id:undefined});
+   taskPreview=null;
+   $('#plan-view').hidden=true;
    controlState={job_active:true,start_blocker:'已有真机任务正在执行'};
    clearAnalysis();
    renderVideo(controlState);
@@ -202,6 +225,7 @@ $('#wall-mode').onclick=()=>{
 (async()=>{
  try {
    token=(await api('session')).key;
+   api('catalog').then(data=>data.tasks.forEach(t=>$('#templates').add(new Option(t.family+' · '+t.title,t.examples[0])))).catch(e=>error(e.message));
    $('#main-camera').src='/fastrua/api/real/camera?view=external';
    $('#pip-camera').src='/fastrua/api/real/camera?view=depth';
    history().catch(e=>error(e.message));

@@ -1,0 +1,61 @@
+.rl-page [hidden] { display:none !important; }
+.rl-page { grid-template-columns:minmax(0,1fr); gap:10px; }
+.lab-tabs, .lab-flex { display:flex; align-items:center; flex-wrap:wrap; gap:6px 10px; }
+.lab-tabs { border:1px solid var(--line); background:var(--paper); gap:0; }
+.lab-tabs a { padding:10px 18px; text-decoration:none; border-bottom:3px solid transparent; color:var(--blue-dark); font-weight:bold; }
+.lab-tabs [aria-current=page] { background:#edf5fb; border-color:var(--blue); }
+#lab-alert { background:#fff3ed; border:1px solid #f1cbbe; overflow-wrap:anywhere; }
+.lab-grid { display:grid; grid-template-columns:minmax(295px,29%) minmax(0,1fr); gap:10px; align-items:start; color:var(--blue-dark); font-size:14px; }
+.lab-grid * { box-sizing:border-box; min-width:0; }
+.lab-stack,.lab-pad,.lab-pad label { display:grid; gap:10px; grid-template-columns:minmax(0,1fr); }
+.lab-pad { padding:12px; gap:12px; }
+.lab-pad label { gap:4px; font-size:13px; }
+.lab-grid :is(button,select,input,textarea) { font:inherit; color:inherit; border:1px solid #a7bacb; border-radius:2px; background:white; padding:6px 9px; max-width:100%; }
+.lab-grid :is(textarea,input,select) { width:100%; }
+.lab-grid textarea { resize:vertical; line-height:1.6; }
+#instruction { font-size:16px; border-left:3px solid var(--blue); }
+.lab-grid button { cursor:pointer; }
+.lab-grid button:disabled { opacity:.55; cursor:default; }
+.lab-grid button.lab-primary { background:var(--blue); color:white; border-color:var(--blue); }
+.lab-grid button:not(:disabled):hover { border-color:var(--blue); box-shadow:inset 0 0 0 1px var(--blue); }
+.lab-grid button[aria-pressed=true] { background:#e5f1fa; color:#104e79; border-color:#528eb3; }
+.lab-grid small,.lab-grid dt { color:var(--muted); font-size:13px; line-height:1.55; }
+.lab-grid .rl-heading select { width:auto; padding:4px; max-width:65%; }
+.lab-grid .rl-heading h2 { margin-right:auto; }
+#cards button { display:flex; align-items:center; justify-content:space-between; width:100%; padding:11px 13px; border:0; border-radius:0; border-bottom:1px solid #e4eaf0; text-align:left; }
+#cards button[aria-pressed=true] { font-weight:bold; box-shadow:inset 3px 0 0 var(--blue); }
+.lab-options,#checks { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+#suites { padding:10px; }
+#suites button { display:grid; gap:4px; text-align:left; padding:10px; }
+.lab-notes { display:grid; grid-template-columns:max-content 1fr; gap:9px 16px; margin:0; padding:10px 0; border-block:1px solid var(--line); }
+.lab-notes dd { margin:0; }
+.lab-plan { list-style:none; margin:0; padding:0; counter-reset:step; }
+.lab-plan li { display:flex; align-items:center; gap:12px; background:#f0f6fa; padding:9px; margin:3px 0; overflow-wrap:anywhere; }
+.lab-plan li::before { counter-increment:step; content:counter(step,decimal-leading-zero); color:white; background:var(--blue); padding:2px 5px; font:13px monospace; }
+#checks { margin:10px 0; }
+#checks label { display:flex; align-items:center; }
+#checks input { width:auto; accent-color:var(--blue); }
+#review-list button { display:block; width:100%; margin-top:5px; text-align:left; overflow-wrap:anywhere; }
+.lab-grid pre, #chosen, #rejected { font:13px/1.5 Consolas,monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
+.lab-grid progress { width:100%; accent-color:#187a79; height:12px; }
+.lab-stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:1px; background:var(--line); border:1px solid var(--line); }
+.lab-stats div { display:grid; padding:9px; background:#f8fafc; }
+.lab-stats strong { font:600 clamp(16px,1.35vw,22px)/1.5 Arial,sans-serif; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.lab-grid details { padding:8px; background:#f5f8fa; overflow-wrap:anywhere; }
+.lab-grid summary { cursor:pointer; }
+.lab-chart { padding:14px; }
+.lab-chart svg { display:block; max-height:390px; width:100%; font:13px Arial,sans-serif; fill:var(--blue-dark); }
+#train-phase,#set-phase { overflow-wrap:anywhere; }
+@media (min-width:1800px) {
+  #suites { grid-template-columns:repeat(4,minmax(0,1fr)); }
+}
+@media (max-width:850px) {
+  .lab-grid { grid-template-columns:minmax(0,1fr); }
+  #cards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); max-height:210px; overflow:auto; }
+  #cards button { display:grid; padding:7px 10px; }
+  .lab-tabs a { padding:8px 10px; font-size:13px; }
+}
+@media (max-width:560px) {
+  .lab-stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  #suites { grid-template-columns:minmax(0,1fr); }
+}
