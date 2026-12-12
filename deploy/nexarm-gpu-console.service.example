@@ -1,0 +1,17 @@
+[Unit]
+Description=NexArm GPU console and authenticated device gateway
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/srv/nexarm-13005/NexArm-fastRUA
+ExecStart=/srv/nexarm-13005/.venv/bin/python -B scripts/run_gpu_console.py --host 192.0.2.10 --port 13005 --robot 192.0.2.20:8766 --verifier %h/.config/nexarm-13005/console.sha256
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

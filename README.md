@@ -1,5 +1,7 @@
 # NexArm-fastRUA
 
+本分支为 GPU 主机提供与原控制台相同的网页入口。安装、验收及两台主机的分工见 [GPU 工作台部署说明](docs/GPU_CONSOLE.md)。
+
 将 [Fast-RUA](https://github.com/roboterax/Fast-RUA) 的视觉语言模型、SAM3 感知和 Python 工具闭环接入 Hiwonder NexArm。GPU 服务器负责推理及生成代码的系统隔离执行，NexArm 主机使用现有 `nexarm-console` 采集 RGB-D 和执行已检查的运动。上游固定为 `652562b661f726fa02150ff681ce79fe9fd035ce`，保留原许可证和署名。
 
 **已部署 Fast-RUA-4B-SFT BF16 + SAM3、LIBERO 仿真及真机工作台。真机已实际执行绿色积木抓取、抬升、转运和松爪，首次联调包含中断恢复，最终结果尚未由模型确认。** 单格实测 24 mm 的标定在新姿态点位最大误差约 7.5 mm，原始深度点位 RMS 约 6.7 mm；通用精密运动标定仍待核验。较早记录见 [部署验收记录](docs/DEPLOYMENT_STATUS.md)。

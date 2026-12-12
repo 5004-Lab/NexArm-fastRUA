@@ -11,7 +11,8 @@ dependencies = ["numpy>=1.26,<3", "httpx>=0.28,<0.29", "Pillow>=12,<14", "opencv
 
 [project.optional-dependencies]
 gpu = ["torch>=2.11,<2.12", "torchvision>=0.26,<0.27", "transformers==5.12.1", "fastapi==0.138.1", "uvicorn==0.49.0", "accelerate>=1.12,<2"]
-test = ["pytest>=8,<10"]
+console = ["aiohttp>=3.12,<4"]
+test = ["pytest>=8,<10", "aiohttp>=3.12,<4"]
 
 [project.scripts]
 nexarm-fastrua = "nexarm_fastrua.cli:main"
