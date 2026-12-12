@@ -6,6 +6,7 @@ import re
 import unicodedata
 
 from .tabletop_tools import screwdriver_group
+from .target_order import tabletop_groups
 
 PROMPT = """Parse a tabletop instruction. Output only JSON. Do not write code.
 Use {"kind":"observe","steps":[]} for questions and inspections. For transfers use
@@ -60,7 +61,7 @@ def checked_plan(value):
         if not isinstance(names,list) or any(not isinstance(x,str) or not re.fullmatch(LABEL,x)
                                              for x in [*names,dest]):
             raise ValueError('物体和容器需要简短的英文视觉描述')
-        if not re.search(DEST,dest) or dest in names or len(set(names))!=len(names):
+        if not re.search(DEST,dest) or dest in names:
             raise ValueError('请区分每个物体，并指定开口容器')
         if order=='one_by_one':
             if (len(value['steps'])!=1 or names not in (['screwdriver'],['yellow screwdriver']) or
@@ -72,6 +73,9 @@ def checked_plan(value):
             raise ValueError('未指定物体时，请说明按哪个方向依次抓取积木')
         if n is not None and (type(n) is not int or n<1):
             raise ValueError('数量必须为正整数')
+        if names and n is None and order in ('left_to_right','right_to_left'):
+            steps.append(dict(item))
+            continue
         if names and len(names)!=n:
             raise ValueError('计划数量与物体清单不一致')
         steps.append(step(names,dest,order,n))
@@ -153,6 +157,9 @@ def normalized(text):
 
 def parse_task(task,model=None):
     text=normalized(task)
+    groups=tabletop_groups(task)
+    if groups:
+        return dict(kind='transfer',steps=groups,source='规则',reset_before=False,reset_after=False)
     group=screwdriver_group(task)
     if group:
         return dict(kind='transfer',steps=[group],source='规则',reset_before=False,reset_after=False)
@@ -186,7 +193,7 @@ def parse_task(task,model=None):
             if reply['kind']!='transfer':
                 raise ValueError('模型无法确定物体与容器，请补充颜色、形状或位置')
             items=reply['steps']
-            if any(x['order']=='one_by_one' for x in items):
+            if any(x['order']=='one_by_one' or (x['targets'] and x['count'] is None) for x in items):
                 raise ValueError('请明确说明要逐个搬运的物体和目标容器')
             # A fallback translation must preserve explicit order, counts and named items.
             if re.search(ORDER,part):

@@ -7,7 +7,8 @@ function describePlan(plan) {
       const count = s.count ? s.count+' 把' : '全部';
       return '逐把测量并抓放　'+count+(s.targets[0]==='yellow screwdriver'?'黄色':'')+'螺丝刀　放入绿色容器';
     }
-    const items = s.targets.join(' → ') || (s.count ? s.count+' 个积木' : '全部桌面积木');
+    const items = s.targets.length && s.count===null ? '清点全部 '+s.targets.join('、') :
+      s.targets.join(' → ') || (s.count ? s.count+' 个积木' : '全部桌面积木');
     return orders[s.order]+'　'+items+'　放入 '+s.destination;
   });
   if (plan.reset_before) lines.unshift('开始前复位');

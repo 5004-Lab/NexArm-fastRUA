@@ -23,6 +23,7 @@ from nexarm_fastrua.console import (Console, MotionRefused, SettledShortfall, Tr
 from nexarm_fastrua.cameras import Cameras
 from nexarm_fastrua.grasp_geometry import block_grasp, container_opening
 from nexarm_fastrua.tabletop_tools import measure_handle
+from nexarm_fastrua.target_order import choose_target
 from nexarm_fastrua.native_kinematics import inverse,forward
 from nexarm_fastrua.remote_kernel import RemoteKernel
 from nexarm_fastrua.real_trace import emit,picture as trace_picture
@@ -106,7 +107,7 @@ def match_target_colour(rgb,masks,external_rgb,external_mask):
 
 
 def locate(console,cameras,config,*,block='green block',destination='green container',grasp_refinement=False,
-           require_grasp=False,frame=None):
+           require_grasp=False,frame=None,right_to_left=False):
     if frame is None:
         frame=cameras.capture('head',refresh=True)
     _,transform=cameras.calibration(frame=frame)
@@ -151,12 +152,11 @@ def locate(console,cameras,config,*,block='green block',destination='green conta
     outside_masks=outside_container(masks,footprint)
     tool=block in ('screwdriver','yellow screwdriver')
     inside=len(masks)-len(outside_masks)
-    if tool:
-        distinct=[]
-        for item in sorted(outside_masks,key=lambda m:m.score,reverse=True):
-            if not any(matching_masks(item.mask,other.mask) for other in distinct):
-                distinct.append(item)
-        outside_masks=distinct
+    distinct=[]
+    for item in sorted(outside_masks,key=lambda m:m.score,reverse=True):
+        if not any(matching_masks(item.mask,other.mask) for other in distinct):
+            distinct.append(item)
+    outside_masks=distinct
     if len(outside_masks)>1 and not grasp_refinement and not tool:
         external=cameras.capture('external')
         with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
@@ -226,18 +226,20 @@ def locate(console,cameras,config,*,block='green block',destination='green conta
     selected=max(objects,key=lambda o:o['top_z'])
     if require_grasp:
         feasible=[item for item in objects if item['grasp'] is not None]
-        if tool and feasible:
-            # For a single pick choose one current handle. An explicit group
-            # repeats this selection on a fresh frame after each release.
-            # Prefer the handle with the widest measured contact window.
-            selected=max(feasible,key=lambda o:(o['grasp']['grasp_z_window_m'][1]-
-                                                 o['grasp']['grasp_z_window_m'][0],o['depth_points']))
+        selected_grasp=choose_target(feasible,right_to_left)
+        if selected_grasp is not None:
+            selected=selected_grasp
             objects=[selected]
-            emit(phase='perception',note=f"已选定一个手柄，实测高出局部桌面 {selected['height_mm']:.1f} mm，"
-                 f"有效深度 {selected['depth_points']} 点。",candidates=len(feasible))
-        elif len(feasible)>1:
-            raise ScenePoseError('当前视角仍有多个可抓候选，需换视角区分目标')
-        if not feasible:
+            if len(feasible)>1:
+                direction='从右到左' if right_to_left else '从左到右'
+                emit(phase='pick_candidates_filtered',block=block,
+                     note=f'发现 {len(feasible)} 个可抓目标，按腕部画面{direction}选取当前一件，悬停时锁定原抓取点。',
+                     candidates=len(feasible),pixel_box=selected['pixel_box'],
+                     grasp_xyz=selected['grasp']['grasp_xyz'],score=selected['score'])
+            if tool:
+                emit(phase='perception',note=f"已选定一个手柄，实测高出局部桌面 {selected['height_mm']:.1f} mm，"
+                     f"有效深度 {selected['depth_points']} 点。",candidates=len(feasible))
+        else:
             if tool:
                 height=max(item['height_mm'] for item in objects)
                 raise ScenePoseError(f'已取得手柄三维位置，局部高度 {height:.1f} mm，保留桌面净空后夹持空间不足')
