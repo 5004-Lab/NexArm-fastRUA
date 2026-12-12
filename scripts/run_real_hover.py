@@ -21,9 +21,11 @@ from nexarm_fastrua.cli import load_config
 from nexarm_fastrua.console import (Console, MotionRefused, SettledShortfall, TrajectoryIncomplete,
                                    joint_motion_timeout, motion_failure_matches)
 from nexarm_fastrua.cameras import Cameras
-from nexarm_fastrua.grasp_geometry import block_grasp, container_opening
+from nexarm_fastrua.grasp_geometry import block_grasp
+from nexarm_fastrua.run_evidence import measure_region, full_mask
+from nexarm_fastrua.oriented_grasp import oriented_contact
 from nexarm_fastrua.tabletop_tools import measure_handle
-from nexarm_fastrua.target_order import choose_target
+from nexarm_fastrua.target_order import choose_target, refined_target
 from nexarm_fastrua.visual_transfer import segment_target, parts as visual_parts
 from nexarm_fastrua.native_kinematics import inverse,forward
 from nexarm_fastrua.remote_kernel import RemoteKernel
@@ -95,14 +97,17 @@ def match_target_colour(rgb,masks,external_rgb,external_mask):
 
 
 def locate(console,cameras,config,*,block='green block',destination='green container',grasp_refinement=False,
-           require_grasp=False,frame=None,right_to_left=False):
+           require_grasp=False,frame=None,right_to_left=False,regions=None,reference=None):
     if frame is None:
         frame=cameras.capture('head',refresh=True)
     _,transform=cameras.calibration(frame=frame)
     k=frame.metadata['intrinsics']
-    with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
-        masks=segment_target(sam,frame.rgb,block,wrist=True,refinement=grasp_refinement)
-        containers=[] if grasp_refinement else segment_target(sam,frame.rgb,destination,wrist=True)
+    if regions is not None:
+        masks,containers=[regions[0]],[regions[1]]
+    else:
+        with Sam3Client(config['sam3_url'],timeout_s=30) as sam:
+            masks=segment_target(sam,frame.rgb,block,wrist=True,refinement=grasp_refinement)
+            containers=[] if grasp_refinement else segment_target(sam,frame.rgb,destination,wrist=True)
     trace_picture(frame.rgb,f'SAM3 · {block} · D405',masks=masks)
     if not grasp_refinement:
         trace_picture(frame.rgb,f'SAM3 · {destination}',masks=containers)
@@ -128,14 +133,11 @@ def locate(console,cameras,config,*,block='green block',destination='green conta
         masks=[part for part in masks if not any(matching_masks(item.mask,part.mask) for item in conflicting)]
         containers=[item for item in containers if not any(item is conflict for conflict in conflicting)]
         emit(phase='perception',note='积木与容器提示返回重合分割，需用不同视角重新确认。')
-    container_mask=max(containers,key=lambda m:m.score).mask if containers else None
-    if container_mask is not None:
-        y,x=np.where(container_mask&np.isfinite(frame.depth)&(frame.depth>.08)&(frame.depth<1))
-        if len(x)>=100:
-            z=frame.depth[y,x];p=np.c_[(x-k['ppx'])*z/k['fx'],(y-k['ppy'])*z/k['fy'],z];p=p@transform[:3,:3].T+transform[:3,3]
-            opening=container_opening(p,observed_outline=destination!='green container')
-            if opening:
-                frame.metadata['scene_container']=opening
+    frame.metadata.pop('scene_container',None)
+    measurement=measure_region(frame,transform,containers,destination!='green container')
+    if measurement:
+        frame.metadata['scene_container']=measurement[0]
+        containers=[measurement[3]]
     footprint=container_footprint(containers)
     outside_masks=outside_container(masks,footprint)
     tool=visual_parts(block)[1] in ('screwdriver','yellow screwdriver')
@@ -161,6 +163,20 @@ def locate(console,cameras,config,*,block='green block',destination='green conta
     objects=[]
     rejected=[]
     for mask in outside_masks:
+        if reference is not None and not full_mask(mask.mask):
+            continue
+        interior=cv2.erode(mask.mask.astype(np.uint8),np.ones((5,5),np.uint8)).astype(bool)
+        valid=np.isfinite(frame.depth)&(frame.depth>.08)&(frame.depth<1)
+        if (interior & valid).sum()<30:
+            interior=cv2.erode(mask.mask.astype(np.uint8),np.ones((3,3),np.uint8)).astype(bool)
+        y,x=np.where(interior & valid)
+        z=frame.depth[y,x]
+        points=np.c_[(x-k['ppx'])*z/k['fx'],(y-k['ppy'])*z/k['fy'],z]
+        points=points@transform[:3,:3].T+transform[:3,3]
+        def oriented(contact):
+            if len(points)<30:
+                return contact
+            return oriented_contact(points,contact,config['table_z_m'],config.get('minimum_tcp_clearance_m',.01))
         if tool:
             try:
                 obj=measure_handle(mask.mask,frame.depth,k,transform,config['table_z_m'],
@@ -168,19 +184,16 @@ def locate(console,cameras,config,*,block='green block',destination='green conta
             except ValueError as error:
                 rejected.append(str(error))
                 continue
+            if obj['grasp'] is not None:
+                obj['grasp']=oriented(obj['grasp'])
             obj.update(score=float(mask.score),pixel_box=list(map(int,mask.box)))
             objects.append(obj)
             continue
-        interior=cv2.erode(mask.mask.astype(np.uint8),np.ones((5,5),np.uint8)).astype(bool)
-        y,x=np.where(interior&np.isfinite(frame.depth)&(frame.depth>.08)&(frame.depth<1))
         if len(x)<30:continue
-        z=frame.depth[y,x]
-        points=np.c_[(x-k['ppx'])*z/k['fx'],(y-k['ppy'])*z/k['fy'],z]
-        points=points@transform[:3,:3].T+transform[:3,3]
         top=float(np.percentile(points[:,2],90))
         upper=points[points[:,2]>=top-.004]
         center=np.median(upper,axis=0)
-        grasp=block_grasp(points,config['table_z_m'],config.get('minimum_tcp_clearance_m',.01))
+        grasp=oriented(block_grasp(points,config['table_z_m'],config.get('minimum_tcp_clearance_m',.01)))
         objects.append({'center':center.tolist(),'top_z':top,'grasp':grasp,
                         'score':float(mask.score),'pixel_box':list(map(int,mask.box))})
     if rejected:
@@ -189,7 +202,7 @@ def locate(console,cameras,config,*,block='green block',destination='green conta
         if rejected:
             raise ScenePoseError('；'.join(rejected))
         if grasp_refinement:
-            raise ScenePoseError('悬停视角没有获得木块的有效原生深度。')
+            raise ScenePoseError('悬停视角没有获得目标的有效原生深度。')
         target=PICK_LABELS.get(block,block)
         if outside_masks:
             raise ScenePoseError(f'D405 识别到{target}，但目标没有足够的有效深度')
@@ -214,6 +227,11 @@ def locate(console,cameras,config,*,block='green block',destination='green conta
     selected=max(objects,key=lambda o:o['top_z'])
     if require_grasp:
         feasible=[item for item in objects if item['grasp'] is not None]
+        if reference is not None:
+            same=refined_target(feasible,reference)
+            if same is None:
+                raise ScenePoseError('重新取景后未在原位置确认同一件物体')
+            feasible=[o for o in feasible if o['grasp'] is same]
         selected_grasp=choose_target(feasible,right_to_left)
         if selected_grasp is not None:
             selected=selected_grasp
