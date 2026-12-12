@@ -121,3 +121,27 @@
 .task-heading h1 { margin-right:auto; }
 .task-heading :is(select, button, a) { font-size:13px; }
 #plan-view { color:var(--blue-dark); background:#edf6fa; border-top:1px solid var(--line); padding:6px 10px; overflow-wrap:anywhere; }
+
+#records[open] { display: flex; flex-direction: column; max-height: 92dvh; }
+#records .dialog-heading, #records .search-row, #records .batch-row { flex-shrink: 0; }
+.batch-row, .check-all { display: flex; align-items: center; gap: 7px; }
+.batch-row { flex-wrap: wrap; background: var(--panel-head); border-bottom: 1px solid var(--line); padding: 9px 16px; font-size: 13px; }
+.batch-row :is(button,select) { min-height: 31px; padding: 4px 8px; }
+.check-all { cursor: pointer; font-weight: 600; }
+#records input[type=checkbox] { accent-color: var(--blue); width: 16px; height: 16px; flex: 0 0 auto; margin: 0; cursor: pointer; }
+#records input[type=checkbox]:disabled { cursor: default; }
+#selected-count { color: var(--muted); min-width: 65px; }
+#clear-selection { border: none; background: transparent; color: var(--blue); }
+#batch-format, #empty-trash { margin-left: auto; }
+#batch-message { font-size: 13px; color: var(--blue-dark); padding: 7px 16px; background: #eff7fd; }
+#batch-message.bad { color: #a12f27; background: #fff2ee; }
+.record-row:has(input:checked) { background: #edf6ff; box-shadow: 16px 0 #edf6ff, -16px 0 #edf6ff; }
+@media (max-width: 760px) {
+  .record-row { display: grid; grid-template-columns: 16px minmax(0,1fr); }
+  .record-row input { align-self: center; }
+  .record-actions { grid-column: 2; }
+  #batch-format { margin-left: 0; }
+  .batch-row { gap: 5px; padding: 8px 12px; }
+  #empty-trash { margin-left: 0; }
+  #records .search-row { gap: 6px; padding: 8px 12px; }
+}

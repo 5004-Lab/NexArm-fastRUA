@@ -225,12 +225,14 @@ def application(base,host,port,sim_port=18881,*,history_database=None,console_so
                 query=parse_qs(urlsplit(self.path).query)
                 try:
                     if path.endswith('/status'):return self.reply(200,real.status(query.get('id',[None])[0]))
-                    if path.endswith('/runs'):return self.reply(200,{'runs':real.list()})
+                    if path.endswith('/runs'):return self.reply(200,{'runs':real.list(),'trash':real.trash_info()[0]})
                     if path.endswith('/camera'):return self.real_camera(query.get('view',['external'])[0])
                     if path.endswith('/archive'):
                         identifier=query.get('id',[''])[0]
+                        batch=query.get('batch',[None])[0]
                         with TemporaryFile() as stream:
-                            real.archive(identifier,stream)
+                            real.archive(identifier,stream,batch)
+                            if batch is not None:identifier='records-'+batch[:8]
                             return self.replay_file(stream,stream.seek(0,2),'application/zip',
                                                     f'Fast-RUA-{identifier}.zip')
                     if path.endswith('/video'):
@@ -296,7 +298,7 @@ def application(base,host,port,sim_port=18881,*,history_database=None,console_so
             if self.path=='/fastrua/api/real/records':
                 try:
                     size=int(self.headers.get('Content-Length','0'))
-                    if not 0<size<=16384:raise ValueError('请求大小无效')
+                    if not 0<size<=65536:raise ValueError('请求大小无效')
                     body=json.loads(self.rfile.read(size))
                     if not isinstance(body,dict):raise ValueError('请求内容无效')
                     return self.reply(200,real.change_record(body))

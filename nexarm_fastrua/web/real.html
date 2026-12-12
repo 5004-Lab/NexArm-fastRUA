@@ -104,6 +104,20 @@
       </select>
       <button type="button" id="new-record" class="primary">＋ 新增记录</button>
     </div>
+    <div class="batch-row" role="group" aria-label="批量操作">
+      <label class="check-all" title="选择当前筛选出的所有可操作记录"><input id="check-all" type="checkbox">全选</label>
+      <span id="selected-count" role="status">已选 0 条</span>
+      <button type="button" id="clear-selection" disabled>取消选择</button>
+      <select id="batch-format" aria-label="批量导出内容">
+        <option value="none">仅记录 ZIP</option>
+        <option value="all">记录＋四视角录像</option>
+        <option value="report">记录＋执行过程视频</option>
+      </select>
+      <button type="button" id="batch-export" class="primary" disabled>批量导出</button>
+      <button type="button" id="batch-delete" class="stop" disabled>批量删除</button>
+      <button type="button" id="empty-trash" class="stop" disabled>清空回收目录</button>
+    </div>
+    <p id="batch-message" role="status" hidden></p>
     <div id="record-list"></div>
   </dialog>
   <dialog id="editor" aria-labelledby="edit-title">
