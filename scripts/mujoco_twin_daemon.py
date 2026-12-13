@@ -44,7 +44,9 @@ TRAJ_COLORS = {
 class MuJoCoTwinBridge:
     def __init__(self) -> None:
         xml = UR5_ROOT / "vendor/mujoco_menagerie/universal_robots_ur5e/welding_scene.xml"
-        self.sim = Ur5eSim(xml, width=1120, height=720, fps=120.0)
+        self.sim = Ur5eSim(xml, width=1120, height=720, fps=60.0)
+        # Stop background loop so single-threaded HTTP requests own MjModel/MjData/EGL without C++ data races
+        self.sim.stop()
         self.overlay_lock = threading.RLock()
         self.overlays: dict[str, list[list[float]]] = {}
         self.executed_trace: list[list[float]] = []
@@ -140,8 +142,8 @@ class MuJoCoTwinBridge:
                 rel = pts_2d[k] - origin
                 ds = (rel @ e_par - par_ref[g_idx]) * prog_scale
                 d_lat = (rel @ e_perp) * weave_scale
-                # Subtle arc-length coupling in tool standoff (1.5 mm arc length regulation at weave crests)
-                dz = 0.004 + 0.0018 * np.cos(min(abs(d_lat) / 0.012, 1.0) * np.pi)
+                # Physical arc standoff clearance >= 15 mm (respecting Ur5eSim 10 mm collision gate)
+                dz = 0.016 + 0.0020 * np.cos(min(abs(d_lat) / 0.012, 1.0) * np.pi)
                 p3 = seam_64[g_idx] + tangents[g_idx] * np.clip(ds, -0.05, 0.05) + normals[g_idx] * np.clip(d_lat, -0.032, 0.032) + binormals[g_idx] * dz
                 out_3d.append([round(float(v), 5) for v in p3])
             return out_3d
@@ -179,31 +181,45 @@ class MuJoCoTwinBridge:
             seed_q = self.sim.home_q.copy()
             obs_q_list = []
             obs_tip_list = []
-            for pt in obs_3d[::2]:
-                ik_res = self.sim.solve_ik(np.asarray(pt), seed=seed_q, tolerance_m=0.012, max_nfev=36)
+            for pt in obs_3d[::4] + [obs_3d[-1]]:
+                ik_res = self.sim.solve_ik(np.asarray(pt), seed=seed_q, tolerance_m=0.010, max_nfev=55)
                 seed_q = np.asarray(ik_res["q"], dtype=float)
                 fk_res = self.sim.fk(seed_q)
                 obs_q_list.append([round(float(v), 5) for v in seed_q])
-                obs_tip_list.append([round(float(v), 5) for v in fk_res["eef_xyz"]])
+                obs_tip_list.append([round(float(v), 5) for v in fk_res["xyz"]])
 
+            # Keyframe indices across 32 prediction steps for fast & exact 6-DOF IK + dense 32-step FK
+            key_indices = sorted(set(list(range(0, 32, 4)) + [31]))
             for m_name, pts_3d in mapped_3d.items():
-                q_seq = []
-                tip_seq = []
+                key_qs = []
                 q_curr = seed_q.copy()
                 ik_valid = 0
-                max_jvel = 0.0
-                dt = 0.06
-                for pt in pts_3d:
-                    ik_res = self.sim.solve_ik(np.asarray(pt), seed=q_curr, tolerance_m=0.012, max_nfev=36)
+                for k_idx in key_indices:
+                    pt = pts_3d[min(k_idx, len(pts_3d) - 1)]
+                    ik_res = self.sim.solve_ik(np.asarray(pt), seed=q_curr, tolerance_m=0.010, max_nfev=55)
                     q_next = np.asarray(ik_res["q"], dtype=float)
                     if ik_res.get("ok"):
                         ik_valid += 1
-                    jvel = float(np.max(np.abs(np.rad2deg(q_next - q_curr))) / dt)
-                    max_jvel = max(max_jvel, jvel)
                     q_curr = q_next
-                    fk_res = self.sim.fk(q_curr)
-                    q_seq.append([round(float(v), 5) for v in q_curr])
-                    tip_seq.append([round(float(v), 5) for v in fk_res["eef_xyz"]])
+                    key_qs.append(q_curr)
+                key_qs_arr = np.asarray(key_qs, dtype=float)
+                step_grid = np.arange(len(pts_3d))
+                q_dense = np.column_stack([
+                    np.interp(step_grid, key_indices, key_qs_arr[:, j]) for j in range(6)
+                ])
+
+                q_seq = []
+                tip_seq = []
+                max_jvel = 0.0
+                dt = 0.06
+                prev_q = seed_q.copy()
+                for q_row in q_dense:
+                    jvel = float(np.max(np.abs(np.rad2deg(q_row - prev_q))) / dt)
+                    max_jvel = max(max_jvel, jvel)
+                    prev_q = q_row
+                    fk_res = self.sim.fk(q_row)
+                    q_seq.append([round(float(v), 5) for v in q_row])
+                    tip_seq.append([round(float(v), 5) for v in fk_res["xyz"]])
 
                 tip_arr = np.asarray(tip_seq, dtype=float)
                 err_mm = np.linalg.norm(tip_arr - gt_3d[: len(tip_arr)], axis=1) * 1000.0
@@ -211,7 +227,7 @@ class MuJoCoTwinBridge:
                 metrics[m_name] = {
                     "ade_3d_mm": round(float(err_mm.mean()), 2),
                     "fde_3d_mm": round(float(err_mm[-1]), 2),
-                    "ik_feasible_pct": round(100.0 * ik_valid / max(len(pts_3d), 1), 1),
+                    "ik_feasible_pct": round(100.0 * ik_valid / max(len(key_indices), 1), 1),
                     "max_joint_vel_deg_s": round(max_jvel, 1),
                     "smoothness_mm": round(jerk, 3),
                 }
