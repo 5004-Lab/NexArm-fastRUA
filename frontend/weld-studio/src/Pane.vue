@@ -69,6 +69,8 @@ async function save(ext) {
     </div>
     <p v-if="message" role="alert" class="error">{{ message }}</p>
     <div class="visual"><slot /></div>
-    <figcaption v-if="$slots.caption"><slot name="caption" /></figcaption>
+    <figcaption>
+      <slot name="caption">{{ title }}</slot>
+    </figcaption>
   </figure>
 </template>

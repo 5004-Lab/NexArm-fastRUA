@@ -4,6 +4,7 @@ import { studio, useRecord, url, videoNo, fmt, downloadJson } from './research.j
 import { compareVideo } from './videoNumbers.js'
 import { series } from './paper.js'
 import Plate from './Plate.vue'
+import Pipeline from './Pipeline.vue'
 import Transcript from './Transcript.vue'
 const { data, error, reload } = useRecord('dataset', () => ({}))
 const detail = ref(false),
@@ -104,6 +105,9 @@ watch(data, () => {
   const n = query.get('sample')
   const linked = rows.value.find((r) => r.number + '-' + String(r.index + 1).padStart(2, '0') === n)
   if (linked) {
+    requestAnimationFrame(() =>
+      document.querySelector('.result-head')?.scrollIntoView({ block: 'start' }),
+    )
     show(linked.video)
     current.value = linked.id
   }
@@ -349,6 +353,13 @@ watch(data, () => {
       </section>
     </template>
   </div>
+  <Pipeline
+    v-if="data && rows.length"
+    :data="data"
+    :selected="selected"
+    :source="source"
+    :detail="detail"
+  />
 </template>
 <style scoped>
 .tools,

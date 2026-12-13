@@ -61,6 +61,7 @@ export function layout(panel, w, h, compact) {
     [a, b],
     [a, c],
   ])
+  for (const s of list) for (const [x, a, b] of s.band || []) lower.push([x, a], [x, b])
   let y = graduations([...list, { data: lower }], 1, panel.limits, 4.5)
   const longest = Math.max(3, ...y.ticks.map((t) => t.label.length))
   const left = Math.max(compact ? 75 : 82, 43 + longest * 8.7)
@@ -93,7 +94,20 @@ export function layout(panel, w, h, compact) {
       path += (prev ? 'L' : 'M') + a + ' ' + b
       prev = true
     }
-    return { ...s, pts, path }
+    const band = s.band?.length
+      ? 'M' +
+        [
+          ...s.band.map(([x, l]) => [X(x), Y(l)]),
+          ...s.band
+            .slice()
+            .reverse()
+            .map(([x, , h]) => [X(x), Y(h)]),
+        ]
+          .map((p) => p.join(','))
+          .join('L') +
+        'Z'
+      : ''
+    return { ...s, pts, path, band }
   })
   return { ...panel, x, y, X, Y, paths, left, right, top, bottom }
 }

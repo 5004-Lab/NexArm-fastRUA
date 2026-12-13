@@ -162,6 +162,7 @@ function seek(e, p) {
             stroke-dasharray="5 5"
           />
           <g v-for="(s, i) in p.paths" :key="i" :stroke="s.color" fill="none" stroke-linejoin="round">
+            <path v-if="s.band" :d="s.band" stroke="none" :fill="s.color" fill-opacity="0.17" />
             <path
               v-if="!s.onlyDots"
               :d="s.path"
