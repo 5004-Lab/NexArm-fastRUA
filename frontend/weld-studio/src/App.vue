@@ -15,6 +15,7 @@ import Video from './Video.vue'
 import Patterns from './Patterns.vue'
 const Learning = defineAsyncComponent(() => import('./Learning.vue'))
 const Training = defineAsyncComponent(() => import('./Training.vue'))
+const Dataset = defineAsyncComponent(() => import('./Dataset.vue'))
 const Motion = defineAsyncComponent(() => import('./Motion.vue'))
 const Legacy = defineAsyncComponent(() => import('./Legacy.vue'))
 
@@ -77,19 +78,22 @@ const stepIndex = computed(() =>
   ),
 )
 const library = computed(() => ['experience', 'teaching'].includes(route.value))
+const datasetPage = computed(() => route.value === 'dataset')
 const page = computed(() =>
-  isExperiment.value
-    ? experiments.value.find((p) => p[0] === route.value)
-    : library.value
-      ? [route.value, '视频资料']
-      : chapter.value.steps[stepIndex.value],
+  datasetPage.value
+    ? ['dataset', '数据集', Dataset]
+    : isExperiment.value
+      ? experiments.value.find((p) => p[0] === route.value)
+      : library.value
+        ? [route.value, '视频资料']
+        : chapter.value.steps[stepIndex.value],
 )
 const resultTitles = {
-  recognition: '操作片段统计',
+  recognition: '操作片段',
   trajectory: '运枪轨迹',
-  techniques: '运枪手法统计',
-  teaching: '教学视频统计',
-  experience: '研究片段统计',
+  techniques: '运枪手法',
+  teaching: '教学视频',
+  experience: '研究片段',
   detect: '操作特征',
   patterns: '情境关联统计',
   net: '操作经验知识图谱',
@@ -101,6 +105,7 @@ const resultTitles = {
 const heading = computed(() => resultTitles[page.value[0]] || page.value[1])
 function position() {
   window.scrollTo({ top: 0, behavior: 'instant' })
+  document.querySelector('main')?.scrollTo(0, 0)
 }
 function go() {
   err.value = ''
@@ -116,7 +121,6 @@ const err = ref(''),
   drawer = ref(false)
 const report = computed(() => studio.report)
 const locked = computed(() => !!studio.busy || !!uploading.value || submitted.value)
-const counts = computed(() => report.value?.counts)
 const teaching = computed(() => studio.overview?.clips.filter((c) => c.dataset === 'teaching') || [])
 const isTeaching = computed(() => teaching.value.some((r) => r.id === studio.clip))
 const initialLink = new URLSearchParams(location.search)
@@ -133,6 +137,7 @@ watch([hash, () => studio.overview], ([route, data], [, prior]) => {
     const uid = initialLink.get('clip')
     const number = initialLink.get('video')
     const item = data.clips.find((c) => c.id === uid || (number && videoNo(c.id) === number))
+    if (item && datasetPage.value) studio.clip = item.id
     if (item && !library.value && chapterIndex.value === 0) {
       studio.motionId = item.id
       studio.motionIndex = -1
@@ -253,9 +258,10 @@ onErrorCaptured((e) => {
           v-for="ch in chapters"
           :key="ch.short"
           :href="'#' + ch.steps[0][0]"
-          :aria-current="!isExperiment && chapter === ch ? 'page' : null"
+          :aria-current="!isExperiment && !datasetPage && chapter === ch ? 'page' : null"
           >{{ ch.short }}</a
         >
+        <a href="#dataset" :aria-current="datasetPage ? 'page' : null">数据集</a>
         <a
           v-if="experiments.length"
           :href="'#' + experiments[0][0]"
@@ -305,6 +311,13 @@ onErrorCaptured((e) => {
           </div>
           <a
             class="experiment-entry"
+            href="#dataset"
+            :aria-current="datasetPage ? 'page' : null"
+            @click="drawer = false"
+            >数据集</a
+          >
+          <a
+            class="experiment-entry"
             v-if="experiments.length"
             :href="'#' + experiments[0][0]"
             :aria-current="isExperiment ? 'page' : null"
@@ -322,8 +335,22 @@ onErrorCaptured((e) => {
       <template v-if="studio.overview">
         <div class="step-head">
           <h1>{{ heading }}</h1>
+          <template v-if="library && !isTeaching">
+            <button class="textbtn" :disabled="locked" @click="$refs.videos.click()">
+              批量导入并分析
+            </button>
+            <input
+              type="file"
+              ref="videos"
+              multiple
+              hidden
+              accept="video/*,.mkv,.mov,.avi"
+              @change="upload"
+            />
+          </template>
+          <div v-if="datasetPage" id="dataset-tools"></div>
           <nav
-            v-if="!isExperiment && chapter === modules[0] && stepIndex === 0"
+            v-if="!isExperiment && !datasetPage && chapter === modules[0] && stepIndex === 0"
             class="views"
             aria-label="数据来源"
           >
@@ -343,43 +370,8 @@ onErrorCaptured((e) => {
           </nav>
         </div>
         <template v-if="!page[2]">
-          <div v-if="counts && stepId === 'patterns'" class="stats">
-            <div
-              v-for="[k, label] in [
-                ['candidates', '分析片段'],
-                ['decoded', '时段解读'],
-                ['accepted', '有效轨迹'],
-                ['segments', '动作基元'],
-                ['patterns', '候选模式'],
-              ]"
-              :key="k"
-            >
-              <span>{{ label }}</span
-              ><b>{{ counts[k] }}</b>
-            </div>
-          </div>
-
           <template v-if="studio.overview">
-            <div
-              v-if="['net', 'patterns'].includes(stepId) || (library && !isTeaching)"
-              class="controls jobs"
-            >
-              <button
-                v-if="stepIndex === 0"
-                class="primary"
-                :disabled="locked"
-                @click="$refs.videos.click()"
-              >
-                批量导入并分析
-              </button>
-              <input
-                type="file"
-                ref="videos"
-                multiple
-                hidden
-                accept="video/*,.mkv,.mov,.avi"
-                @change="upload"
-              />
+            <div v-if="['net', 'patterns'].includes(stepId)" class="controls jobs">
               <button :disabled="locked || !studio.overview.clips.length" @click="run">
                 更新经验库
               </button>
@@ -407,8 +399,8 @@ onErrorCaptured((e) => {
                 }}
               </div>
             </details>
-            <p v-if="report?.warning" class="notice">{{ report.warning }}</p>
-            <span v-if="report?.stale && !locked" class="source"
+            <p v-if="!library && report?.warning" class="notice">{{ report.warning }}</p>
+            <span v-if="!library && report?.stale && !locked" class="source"
               >输入有更新，当前显示上次分析结果。</span
             >
 
@@ -430,7 +422,7 @@ onErrorCaptured((e) => {
           </template>
         </template>
         <component
-          v-else-if="studio.history || page[2] === Motion"
+          v-else-if="datasetPage || studio.history || page[2] === Motion"
           :is="page[2]"
           :key="page[2] === Motion ? 'motion' : page[0]"
           :page="page[0]"

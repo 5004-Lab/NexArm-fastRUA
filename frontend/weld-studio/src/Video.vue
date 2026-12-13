@@ -30,26 +30,6 @@ const done = computed(() =>
   Object.fromEntries(modes.map(([key]) => [key, new Set(studio.jobs.scenes?.[key]?.done || [])])),
 )
 const has = (r, key) => done.value[key].has(r.id)
-const totals = computed(() => {
-  const all = catalog.value
-  return [
-    [teaching.value ? '教学视频' : '研究片段', all.length, teaching.value ? '部' : '段'],
-    ['总时长', fmt(all.reduce((sum, c) => sum + c.end - c.start, 0) / 3600, 2), 'h'],
-    ...modes.map(([k], i) => [
-      ['画面解析', '语音转写', '字幕识别'][i],
-      all.filter((c) => has(c, k)).length,
-      teaching.value ? '部' : '段',
-    ]),
-  ]
-})
-const metrics = computed(() =>
-  totals.value.map(([name, value, unit], i) => ({
-    name,
-    value,
-    unit,
-    percent: i > 1 && catalog.value.length ? (value / catalog.value.length) * 100 : null,
-  })),
-)
 const screen = ref(''),
   source = ref(''),
   query = ref(''),
@@ -233,6 +213,15 @@ watch([screen, source, query], () => {
     studio.clip = clips.value[0].id
 })
 const where = computed(() => clips.value.findIndex((c) => c.id === studio.clip))
+const directory = ref()
+function reveal() {
+  const el = directory.value,
+    row = el?.querySelector('tr.current')
+  if (!row) return
+  const dy = row.getBoundingClientRect().top - el.getBoundingClientRect().top
+  if (dy < 36 || dy + row.offsetHeight > el.clientHeight)
+    el.scrollTop += dy - (el.clientHeight - row.offsetHeight) / 2
+}
 const page = ref(0)
 const pageSize = 10
 const pages = computed(() => Math.ceil(clips.value.length / pageSize))
@@ -323,6 +312,10 @@ const aspect = computed(
     (width.value / height.value) *
     (matte.value ? (1 - 2 * matte.value.x) / (1 - 2 * matte.value.y) : 1),
 )
+watch([selected, aspect, directory], reveal, { flush: 'post' })
+watch(page, () => {
+  if (directory.value) directory.value.scrollTop = 0
+})
 const inset = computed(() =>
   matte.value ? 'inset(' + matte.value.y * 100 + '% ' + matte.value.x * 100 + '%)' : 'none',
 )
@@ -380,22 +373,11 @@ async function extract(auto = false) {
 </script>
 <template>
   <div id="input-video" class="video-workspace">
-    <div v-if="!tracking" class="result-strip" aria-label="视频库统计">
-      <div v-for="stat in metrics" :key="stat.name">
-        <div class="stat-name">
-          {{ stat.name }}<span v-if="stat.percent != null">{{ fmt(stat.percent, 1) }}%</span>
-        </div>
-        <strong>{{ stat.value }}</strong> <span class="unit">{{ stat.unit }}</span>
-        <div v-if="stat.percent != null" class="meter">
-          <i :style="{ width: stat.percent + '%' }"></i>
-        </div>
-      </div>
-    </div>
     <p v-if="fetchError || error" class="error" role="alert">{{ fetchError || error }}</p>
     <p v-if="msg" class="notice" role="status">{{ msg }}</p>
     <div
       class="library-grid"
-      :class="{ portrait: aspect < 1, short: visible.length <= 4, tracking }"
+      :class="{ portrait: aspect < 1, tracking }"
       :style="{ '--aspect': aspect }"
     >
       <section class="viewer dock">
@@ -558,7 +540,7 @@ async function extract(auto = false) {
             <option v-for="[key, label] in modes" :key="key" :value="key">{{ label }}已完成</option>
           </select>
         </div>
-        <div class="index-body">
+        <div class="index-body" ref="directory">
           <table class="catalog-table">
             <thead>
               <tr>
@@ -726,25 +708,35 @@ async function extract(auto = false) {
   container-type: inline-size;
 }
 .library-grid {
-  --film-h: clamp(440px, calc(100dvh - 320px), 625px);
+  height: var(--page-h);
   display: grid;
-  grid-template-columns: minmax(0, 0.98fr) minmax(440px, 1.02fr);
-  gap: 16px;
-  align-items: start;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr) minmax(408px, 1fr);
+  grid-template-rows: var(--sample-rows);
 }
 .library-grid.portrait {
-  grid-template-columns: clamp(278px, calc(var(--film-h) * var(--aspect) + 28px), 45%) minmax(0, 1fr);
+  grid-template-columns: clamp(295px, calc((var(--page-h) - 64px) * var(--aspect) + 16px), 46%) minmax(
+      0,
+      1fr
+    );
+}
+.viewer {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
 }
 .viewer .film {
-  padding: 12px;
+  flex: 1;
+  min-height: 0;
+  padding: 8px;
+  container-type: size;
   display: grid;
   place-items: center;
-  background: white;
 }
 .screen {
   position: relative;
-  width: min(100%, calc(var(--film-h) * var(--aspect)));
-  max-height: var(--film-h);
+  width: min(100cqw, calc(100cqh * var(--aspect)));
 }
 .screen video {
   object-fit: contain;
@@ -822,8 +814,11 @@ async function extract(auto = false) {
 .catalog-table :is(th, td) {
   padding: 0 8px;
   text-align: center;
-  height: clamp(34px, calc((var(--film-h) - 118px) / 10), 51px);
+  height: clamp(36px, calc((var(--page-h) - 208px) / 10), 58px);
   width: 16%;
+}
+.portrait:not(.tracking) .catalog-table td {
+  height: 34px;
 }
 .catalog-table th {
   height: 36px;
@@ -870,43 +865,50 @@ async function extract(auto = false) {
   overflow: auto;
   flex: 1;
 }
+.directory {
+  grid-column: 2;
+  grid-row: 1/3;
+  min-height: 0;
+}
+.index-body {
+  min-height: 0;
+}
 .scene {
-  grid-column: 1/-1;
+  grid-column: 1;
+  grid-row: 2;
 }
-@container (min-width:841px) {
-  .library-grid:not(.portrait):not(.short) .directory {
-    grid-column: 2;
-    grid-row: 1/3;
-  }
-  .library-grid:not(.portrait):not(.short) .scene {
-    grid-column: 1;
-    grid-row: 2;
-    --row-limit: clamp(145px, calc(var(--film-h) - 46cqw / var(--aspect) - 80px), 320px);
-  }
+.portrait .viewer,
+.tracking .viewer {
+  grid-row: 1/3;
 }
-@container (min-width:711px) {
-  .library-grid.short .viewer {
-    grid-row: 1/3;
-  }
-  .library-grid.short .scene {
-    grid-column: 2;
-    grid-row: 2;
-    --row-limit: clamp(150px, calc(var(--film-h) - 260px), 340px);
-  }
-  .library-grid.short,
-  .library-grid:not(.portrait) {
-    grid-template-rows: auto 1fr;
-  }
+.portrait:not(.tracking) .directory {
+  grid-row: 1;
 }
-@container (max-width:840px) {
-  .library-grid:not(.portrait) {
-    grid-template-columns: minmax(0, 1fr);
+.portrait .scene {
+  grid-column: 2;
+}
+@container (max-width:880px) {
+  .library-grid,
+  .library-grid.portrait {
+    grid-template-columns: 100%;
     grid-template-rows: auto;
+    height: auto;
   }
-  .library-grid:not(.portrait).short .viewer,
-  .library-grid:not(.portrait).short .scene {
-    grid-column: 1;
-    grid-row: auto;
+  .library-grid > .dock {
+    grid-column: 1 !important;
+    grid-row: auto !important;
+    height: 360px;
+  }
+  .library-grid.portrait .viewer {
+    height: 500px;
+  }
+  .library-grid .scene {
+    order: 2;
+    height: 420px;
+  }
+  .library-grid .directory {
+    order: 3;
+    height: 420px;
   }
   .catalog-controls {
     flex-wrap: wrap;
@@ -916,19 +918,8 @@ async function extract(auto = false) {
   .catalog-controls select {
     max-width: 31%;
   }
-}
-@container (max-width:710px) {
-  .library-grid.portrait {
-    grid-template-columns: 1fr;
-  }
-  .viewer .film {
-    padding: 8px;
-  }
   .catalog-table :is(th, td) {
-    padding-inline: 4px;
-  }
-  .catalog-table :is(th, td):first-child {
-    padding-left: 10px;
+    padding-inline: 5px;
   }
 }
 @container (max-width:480px) {
@@ -937,6 +928,17 @@ async function extract(auto = false) {
   }
   .catalog-controls select {
     max-width: 100%;
+  }
+  .catalog-table :is(th, td) {
+    font-size: 13px;
+    padding-inline: 3px;
+  }
+  .catalog-table button {
+    font-size: 13px;
+  }
+  .catalog-controls select {
+    flex: 1;
+    min-width: 0;
   }
 }
 </style>

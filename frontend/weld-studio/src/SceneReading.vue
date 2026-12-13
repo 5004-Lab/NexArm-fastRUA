@@ -1,11 +1,12 @@
 <script setup>
 import { computed, ref, watch, shallowRef } from 'vue'
 import { studio, request, fmt, downloadJson, videoNo } from './research.js'
+import Transcript from './Transcript.vue'
 const props = defineProps({ clip: Object, time: Number, evidence: Object })
 const emit = defineEmits(['replay'])
 const queue = computed(() => studio.jobs.scenes || {})
 const results = shallowRef(null)
-const mode = ref('visual')
+const mode = ref('document')
 const rows = ref()
 const issue = ref('')
 const selected = computed(() => props.clip.id)
@@ -56,7 +57,6 @@ watch(
 watch(
   selected,
   (id, _, clean) => {
-    mode.value = 'visual'
     const timer = setTimeout(() => {
       if (!source.value?.complete || !source.value?.transcribed || !source.value?.ocr_complete)
         request('focus', {}, { id }).catch((e) => {
@@ -84,12 +84,13 @@ watch(
 )
 </script>
 <template>
-  <section aria-label="时段结果" class="scene dock">
+  <section aria-label="视频文本" class="scene dock">
     <div class="dock-title">
-      <b>时段结果</b>
+      <b>视频文本</b>
       <nav aria-label="结果类型" class="views">
         <button
           v-for="[k, label] in [
+            ['document', '文稿'],
             ['visual', '画面'],
             ['audio', '语音'],
             ['subtitles', '字幕'],
@@ -106,7 +107,8 @@ watch(
       </button>
     </div>
     <p role="alert" v-if="issue" class="error">{{ issue }}</p>
-    <div v-if="entries.length" class="rows" ref="rows">
+    <Transcript v-if="mode === 'document'" :source="source" :number="videoNo(selected)" />
+    <div v-else-if="entries.length" class="rows" ref="rows">
       <table>
         <thead>
           <tr>
@@ -139,6 +141,15 @@ watch(
   </section>
 </template>
 <style scoped>
+.scene {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.scene .dock-title {
+  flex-shrink: 0;
+}
 .scene .dock-title {
   justify-content: flex-start;
   gap: 10px;
@@ -151,7 +162,8 @@ watch(
   padding: 4px 10px;
 }
 .rows {
-  max-height: var(--row-limit, 350px);
+  flex: 1;
+  min-height: 0;
   overflow: auto;
 }
 td,

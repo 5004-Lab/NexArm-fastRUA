@@ -394,25 +394,14 @@ function downloadTrace() {
   </p>
   <p v-if="!index && !listError" role="status">正在读取运枪分析记录…</p>
   <section class="motion" v-if="index">
-    <div class="result-strip" aria-label="手法统计" :style="{ '--groups': groups.length + 1 }">
-      <button :aria-pressed="!filter" @click="selectGroup('')">
-        <div class="stat-name">全部片段</div>
-        <strong>{{ rows.length }}</strong> <span class="unit">段</span>
-      </button>
-      <button
-        v-for="k in groups"
-        :key="k"
-        :disabled="!counts[k]"
-        :aria-pressed="filter === k"
-        @click="selectGroup(k)"
-      >
-        <div class="stat-name">{{ labels[k] }}</div>
-        <strong :style="{ color: color[k] }">{{ counts[k] }}</strong> <span class="unit">段</span>
-      </button>
-    </div>
     <div class="motion-bank dock">
       <div class="dock-title">
-        <b>视频 {{ catalog.length }} 部</b>
+        <select :value="filter" @change="selectGroup($event.target.value)" aria-label="按识别结果筛选">
+          <option value="">全部手法</option>
+          <option v-for="k in groups" :key="k" :value="k" :disabled="!counts[k]">
+            {{ labels[k] }} · {{ counts[k] }}
+          </option>
+        </select>
         <span
           >四类候选 {{ covered }} / {{ rows.length }} 段<span v-if="rows.length"
             >　覆盖率 {{ fmt((100 * covered) / rows.length, 1) }}%</span
@@ -579,14 +568,20 @@ function downloadTrace() {
           </div>
         </div>
       </div>
-      <dl class="numbers dock" v-if="trace">
-        <div v-for="[key, label, unit] in summary" :key="key">
-          <dt>{{ label }}</dt>
-          <dd>
-            {{ fmt(part.features[key]) }} <span v-if="part.features[key] != null">{{ unit }}</span>
-          </dd>
-        </div>
-      </dl>
+      <div v-if="trace" class="measurements">
+        <table>
+          <thead>
+            <tr>
+              <th v-for="[key, label, unit] in summary" :key="key">{{ label }} / {{ unit }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td v-for="[key] in summary" :key="key">{{ fmt(part.features[key]) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       <div class="split meta">
         <span
           >视频 {{ videoNo(id) }}　{{ video.size.join(' × ') }} px　{{ evidence.observations }} 帧</span
@@ -627,16 +622,6 @@ function downloadTrace() {
       <section v-if="page === 'techniques'" class="ledger dock">
         <div class="dock-title">
           <b>片段结果 · {{ filtered.length }} 段</b>
-          <select
-            :value="filter"
-            @change="selectGroup($event.target.value)"
-            aria-label="按识别结果筛选"
-          >
-            <option value="">全部手法</option>
-            <option v-for="k in groups" :key="k" :value="k" :disabled="!counts[k]">
-              {{ labels[k] }}
-            </option>
-          </select>
         </div>
         <div class="tablebox">
           <table>
@@ -675,9 +660,6 @@ function downloadTrace() {
 <style scoped>
 .motion {
   container-type: inline-size;
-}
-.motion .result-strip {
-  grid-template-columns: repeat(var(--groups), minmax(0, 1fr));
 }
 .motion-bank {
   margin-bottom: 16px;
@@ -786,28 +768,13 @@ function downloadTrace() {
 .caution {
   color: #934500;
 }
-.numbers {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 12px 10px;
+.measurements {
+  overflow-x: auto;
+  margin: 14px 0 4px;
   background: white;
-  margin: 18px 0 4px;
-  padding: 14px 20px;
 }
-.numbers dt,
-.meta {
-  font-size: 16px;
-  color: #455a70;
-}
-.numbers dd {
-  font: 600 25px/1.4 Arial;
-  color: var(--navy);
-  margin: 3px 0 0;
-  font-variant-numeric: tabular-nums;
-}
-.numbers span {
-  font: 16px Arial;
-  color: #435569;
+.measurements :is(td, th) {
+  text-align: center;
 }
 .meta {
   gap: 6px;
@@ -871,18 +838,6 @@ function downloadTrace() {
   .focus,
   .focus.portrait {
     grid-template-columns: 1fr;
-  }
-  .motion .result-strip {
-    display: flex;
-    flex-wrap: wrap;
-  }
-  .motion .result-strip button {
-    flex: 1 0 30%;
-    padding: 8px 12px;
-  }
-  .numbers {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    padding: 12px;
   }
   .sub {
     padding: 8px;

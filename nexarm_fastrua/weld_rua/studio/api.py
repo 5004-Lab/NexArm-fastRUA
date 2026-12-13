@@ -147,7 +147,18 @@ class Studio:
                 }
             )
         if page == "scene":
-            return h.reply(scenes.report(rec, uid))
+            from .dataset import document
+
+            result = scenes.report(rec, uid)
+            return h.reply(dict(result, document=document(result)))
+        if page == "dataset":
+            from .dataset import build
+
+            return h.reply(build(rec))
+        if page == "dataset-file":
+            from .dataset import archive
+
+            return h.media(archive(rec, uid), True)
         if page == "motion":
             from .technique import report as motion_report
 
