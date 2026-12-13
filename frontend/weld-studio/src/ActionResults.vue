@@ -4,6 +4,9 @@ import { csv, fmt, downloadJson } from './research.js'
 import { curves, predictionPanels, methods } from './agentStudy.js'
 import Pane from './Pane.vue'
 import Plate from './Plate.vue'
+import OnlinePanel from './OnlinePanel.vue'
+import MatrixPlot from './MatrixPlot.vue'
+import { contrasts } from './topology.js'
 import Evaluation from './Evaluation.vue'
 const props = defineProps({ topic: String, s: Object, g: Object, p: Object })
 const epoch = defineModel('epoch', { type: Number })
@@ -58,11 +61,18 @@ function sample() {
 </script>
 <template>
   <nav v-if="topic === 'results'" class="agent-row">
-    <a href="#results/analysis">定量实验</a><a href="#results/hardware">实机日志复核</a
+    <a href="#results/analysis">定量实验</a><a href="#results/hardware">实机运动记录</a
     ><a href="#techniques/analysis">手法判别</a>
   </nav>
   <Evaluation v-if="hardware" />
   <template v-else>
+    <OnlinePanel
+      v-if="topic === 'learning' && s.status === 'complete' && s.prior && p && p.id === s.id"
+      :s="s"
+      :p="p"
+      :key="s.id"
+    />
+    <h3 v-if="topic === 'learning' && s.prior">离线验证 · 归档预测</h3>
     <template v-if="showTraining">
       <div class="study-scroll">
         <table class="research-table">
@@ -143,7 +153,10 @@ function sample() {
         <p v-if="s.gradients" class="notation">
           首步梯度范数　LoRA {{ fmt(s.gradients.LoRA, 4) }}　历史投影
           {{ fmt(s.gradients.history, 4) }}　时间查询 {{ fmt(s.gradients.time, 4) }}　位置头
-          {{ fmt(s.gradients.readout, 4) }}
+          {{ fmt(s.gradients.readout, 4)
+          }}<template v-if="s.gradients.topology != null"
+            >　拓扑投影 {{ fmt(s.gradients.topology, 5) }}</template
+          >
         </p>
       </details>
     </template>
@@ -173,10 +186,25 @@ function sample() {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(name, k) in methods" :key="k" :class="{ selected: k === 'model' }">
+            <tr
+              v-for="(name, k) in methods"
+              v-show="k !== 'semantic' || scores.semantic"
+              :key="k"
+              :class="{ selected: k === 'model' }"
+            >
               <th>{{ name }}</th>
               <td>{{ k === 'still' ? '—' : k === 'control' ? '无' : '有' }}</td>
-              <td>{{ k === 'model' ? '有' : '无' }}</td>
+              <td>
+                {{
+                  k === 'model'
+                    ? g.kinetic
+                      ? '语义 + 运动'
+                      : '语义'
+                    : k === 'semantic'
+                      ? '仅语义'
+                      : '无'
+                }}
+              </td>
               <td>{{ fmt(scores[k]?.ade, 5) }}</td>
               <td>{{ fmt(scores[k]?.fde, 5) }}</td>
             </tr>
@@ -188,9 +216,9 @@ function sample() {
           scores.model.ade >= scores.still.ade
             ? '图条件模型尚未超过末点持有基线。'
             : '图条件模型在本轮的平均位置误差低于末点持有。'
-        }}{{
-          scores.control ? '独立无图模型从相同基座重新训练。' : ''
-        }}推理去图复用图条件权重，路径文字及其占用的上下文长度同时改变。
+        }}{{ scores.control ? '独立无图模型从相同基座重新训练。' : ''
+        }}<template v-if="g.kinetic">仅语义保留同一权重与路径文字，关闭运动投影。</template
+        >推理去图同时改变上下文长度。
       </p>
       <p class="notation" v-if="!short">
         逐窗比较中，图条件 ADE 低于末点持有的有 {{ wins('still') }} / {{ p.rows.length }} 窗<template
@@ -221,6 +249,27 @@ function sample() {
             点。平面图按图像方向显示，时序图保留原片时间。</template
           >
         </Pane>
+        <template v-if="topic === 'results'">
+          <div v-for="group in [false, true]" class="pair">
+            <Pane
+              v-for="metric in ['ade', 'fde']"
+              :title="(group ? '逐手法' : '逐窗') + ' · ' + metric.toUpperCase()"
+              :name="s.id + '-' + n + '-' + metric + '-' + group"
+              graphic
+            >
+              <MatrixPlot
+                :chart="contrasts(g, p, metric, group)"
+                :label="metric.toUpperCase() + ' / 归一化距离'"
+                bars
+              />
+              <template #caption>{{
+                group
+                  ? '按模型类别分组，行末为窗口数。仅展示验证集中出现的类别。'
+                  : '验证窗口按原片与片段编号排列。'
+              }}</template>
+            </Pane>
+          </div>
+        </template>
         <details :open="topic === 'results'">
           <summary>逐窗误差</summary>
           <div class="study-scroll">

@@ -1,6 +1,17 @@
-# Weld-RUA 的多模态取证、经验图谱和连续动作实验
+# Weld-RUA · 离线技能凝练与在线图条件策略
 
-本研究检验教学视频中一段图像运动能否帮助预测同一时窗后续的二维位置。入口为研究台的 `#overview`、`#literature`、`#dataset`、`#techniques/analysis`、`#net/analysis`、`#training/analysis` 和 `#results/analysis`。三章正文均设方法、原理、结果三个子页。
+研究台的 `#perception`、`#discovery`、`#generation` 分别集中展示三个模块的方法和数学原理，九个子章节仅展示结果。在线生成入口为 `#learning`，离线参数学习记录为 `#training`，验证指标为 `#results`。
+
+## 两阶段接口
+
+模块一和模块二从示范中提炼技能。基座的参数学习和消融实验也在离线完成。模块三在线读取已冻结的训练图、动作投影和适配器。在线请求不启动视频智能体、不回写模型参数。机器人不与该服务连接。
+
+- `experience/kinematics.py` 将位移映射到以画幅对角线为单位的图像平面。对 63 个帧间区间计算速率、单位切向量和转向幅度。在训练分区拟合四状态对角高斯隐马尔可夫模型，种子 42，32 次 EM。状态与语义手法相互独立编号。
+- `experience/semantic_graph.py` 将状态驻留时间和行程连同语义候选及引文输入多模态基座的语言解码器。每段包括七条语义关系、四条运动组成记录及十六项状态转移后验。工艺边界来自语言推断。数值关系是图像域的运动学关系，不能换算为电流、焊速或应力。
+- `learning/graph_vla.py` 将手法、情境、动作、工艺边界、意图组成路径。每个基元的时间占比、行程及四项全窗归一化转移质量共六维。四个基元按序展开为 24 维，经 MLP 注入第 27 层的对应路径锚点。训练时移除自身的路径，但共享训练分区的基元模型及词表。
+- `studio/online.py` 按训练编号在显存常驻一版策略。独立读取 prior.json 和权重并校验摘要。验证回放仅读取 prefix.json 和图像。新观测使用同一策略，外部请求的原始帧和坐标不写入日志。启动新训练时释放在线模型。
+
+向 `/fastrua/rl/research/live/online` 发送同源授权 JSON。请求给出 id（策略编号），再选择 code（回放窗编号）或者 jpeg（前段第 16 帧 JPEG 的 Base64 内容）和 xy（32×2 数组）。坐标以左上角为原点并按各自画幅尺寸归一化。无未来目标字段。接口返回 pred、prior、paths、policy_ms、total_ms、cold 等。热请求耗时包含 JPEG 解码、图向量处理和同步前向计算，服务总耗时包括冷加载，不含网络与视频前处理。没有硬实时调度或实际控制器测量。
 
 ## 数据边界
 
@@ -19,7 +30,7 @@ Qwen3-VL 选择窗内的时段及全幅或局部复看工具。独立的首帧�
 
 在项目根目录使用具备 CUDA 的研究台 Python。本次环境为 RTX 5090 D v2、torch 2.11.0+cu128、torchvision 0.26.0+cu128、transformers 5.14.1、peft 0.20.0 和 av 18.0.0。设置 `WELD_RUA_BASE` 指向本地 Fast-RUA-4B-SFT。将 Qwen3-VL-4B-Instruct 目录和 torchvision 的 `raft_small_C_T_V2-01064c6d.pth` 放在 `research/WELD-001/00_protocol/models/`。需要本机已有媒体索引、原片和候选窗清单。原片、文稿、模型权重均留在数据服务器。
 
-在“原生注意力下的策略学习”的结果页勾选“重新取证建图”，或使用以下命令。切换旧实验可复查当时的图。仅重训时使用对应的已有 AGENT 编号，略过第一条 Python 命令。
+在“图条件策略的参数学习”页勾选“重新提炼示范”，或使用以下命令。切换旧实验可复查当时的图。仅重训时使用对应的已有 AGENT 编号，略过第一条 Python 命令。
 
 ```sh
 export HF_HUB_OFFLINE=1 OMP_NUM_THREADS=3
@@ -27,26 +38,31 @@ SOURCE=WLD-AGENT-1797158448
 STAMP=$(date +%s%N)
 AGENT=WLD-AGENT-$STAMP
 RUN=WLD-VLA-$STAMP
-python -m nexarm_fastrua.weld_rua.experience.agent "$SOURCE" "$AGENT" &&
+python -m nexarm_fastrua.weld_rua.experience.consolidate "$SOURCE" "$AGENT" &&
 python -m nexarm_fastrua.weld_rua.learning.graph_vla "$AGENT" "$RUN" --epochs 8 &&
 python -m nexarm_fastrua.weld_rua.learning.graph_vla "$AGENT" "$RUN" --epochs 8 --control
 ```
 
-所有实验文件位于 `research/WELD-001/09_weld_rua/live/`。首次导入也可以使用 `video-runs` 下含 dataset.json 的 WLD-VIDEO 编号。后续从 `agent-runs/<AGENT>/dataset.json` 读取相同清单。完整语义图、训练图分别为 graph.json 和 prior.json。策略记录位于 `policy-runs/<RUN>`，独立无图模型位于其 control 子目录。各自保留 state.json、predictions-N.json、adapter 和 queries.pt。页面读取 `research/live/agent-study`，参数 id 固定运行编号，part 可取 state、graph 或 predictions，epoch 选择已提交的轮次。
+上述命令沿用已冻结的 35 份观察材料，重新估计运动基元、语言语义与技能拓扑。若需从原片重新进行图像感知，将命令中的 experience.consolidate 改为 experience.agent。所有实验文件位于 `research/WELD-001/09_weld_rua/live/`。首次导入也可以使用 `video-runs` 下含 dataset.json 的 WLD-VIDEO 编号。后续从 `agent-runs/<AGENT>/dataset.json` 读取相同清单。完整语义图、训练图分别为 graph.json 和 prior.json。策略记录位于 `policy-runs/<RUN>`，独立无图模型位于其 control 子目录。各自保留 state.json、predictions-N.json、adapter 和 queries.pt。页面读取 `research/live/agent-study`，参数 id 固定运行编号，part 可取 state、graph 或 predictions，epoch 选择已提交的轮次。
 
 ## 评价协议
 
 训练时去掉当前窗的语义路径，同一训练分区共享实体词表。验证时只读训练路径。使用实际有向关系恢复手法、情境、动作、意图四元组，经原生分词器和第 16 帧图像共同编码。在基座第 27 层输入处接入 32 个历史位置和 32 个时间查询。对第 27、31 层的 Q/V 训练秩 8 的 LoRA。AdamW 学习率分别为 0.00008（LoRA）、0.00025（动作头），批量 1，种子 42。监督为后段 32 个归一化位置的坐标均方误差。
 
-图条件实验和独立无图实验各训练 8 轮，各 160 步。推理去图使用图条件模型权重，路径文本及其占用的上下文长度同时改变。末点持有在每个时刻直接输出第 32 个观测位置。ADE 为所有后段时刻的平均位置欧氏距离，FDE 只取终点。可用 graph.json 中的 xy[32:] 和每轮的 pred、off、independent 复算。独立预测字段由服务按轮次和样本编号合并。
+图条件实验和独立无图实验各训练 8 轮，各 160 步。推理去图使用图条件模型权重，路径文本及其占用的上下文长度同时改变。末点持有在每个时刻直接输出第 32 个观测位置。ADE 为所有后段时刻的平均位置欧氏距离，FDE 只取终点。可用 graph.json 中的 xy[32:] 和每轮的 pred、off、independent 复算。仅语义输出为 words，独立预测字段由服务按轮次和样本编号合并。
 
-精定位版 WLD-AGENT-1797158448 复用前一版对八帧概览的工具选择，重新执行首帧定位、光流、复核及建图。最终有 92 个分区节点、175 条带出处的关系。WLD-VLA-1797158448 第 8 轮在同一批验证窗上的结果如下。
+## 5090 上的拓扑实验
+
+WLD-AGENT-1797161286 使用 WLD-AGENT-1797158448 的图像轨迹和语言材料。35 个片段共 111 个分区节点、945 条带出处关系。WLD-VLA-1797161286 第 8 轮以相同的 8 个验证窗评估。
 
 | 设置 | ADE | FDE |
 | --- | ---: | ---: |
-| 图条件 | 0.07923 | 0.09347 |
-| 独立无图 | 0.08759 | 0.07436 |
-| 推理去图 | 0.09878 | 0.08092 |
+| 图条件 | 0.08768 | 0.06642 |
+| 独立无图 | 0.09495 | 0.07581 |
+| 仅语义 | 0.17450 | 0.17246 |
+| 推理去图 | 0.23830 | 0.19436 |
 | 末点持有 | 0.08543 | 0.06689 |
 
-图条件 ADE 仅在 1 个窗优于末点持有，在 2 个窗优于独立无图。窗口 07-0246-005 对总体均值影响很大。验证窗仅来自 3 部原片，无独立测试集。各版跟踪点不同，不跨版本比较误差。未获得独立人工轨迹、手法真值或机器人标定，结果只支持图像域的小样本可行性分析。训练与复算均不向设备发送指令。
+仅语义保留相同的文字与模型参数，在推理时关闭运动投影。两个推理消融都会改变输入分布，不可当作独立训练结果。图条件 ADE 在 6 个窗优于独立无图，在 3 个窗优于末点持有。验证材料仅来自 3 部原片，手法弱标签中仅有直线形、锯齿形和其他。没有独立测试集。不能从本实验推断全部手法的泛化能力。
+
+盲回放按原顺序请求 8 个验证窗。每窗读取 20 条训练路径，线上预测和末轮结果逐点相同。首次服务请求约 20.47 秒，其余 7 次策略计时中位数 332.61 毫秒。单独提交同一帧和前段坐标也得到相同输出。改变输入末点后输出随之改变。

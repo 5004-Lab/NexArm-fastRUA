@@ -20,14 +20,14 @@ const colors = {
   video: ['视频', '#4c8eda'],
   object: ['工件', '#4c8eda'],
   context: ['情境', '#f2aa51'],
-  condition: ['工况', '#f2aa51'],
-  experience: ['经验', '#266197'],
+  condition: ['工艺边界', '#e78a64'],
+  experience: ['手法', '#266197'],
   phase: ['区间', '#5fc3b5'],
   feature: ['特征', '#d8ccf4'],
   primitive: ['动作', '#81ccc5'],
-  text: ['描述', '#ef91a1'],
+  text: ['意图', '#ef91a1'],
   interpretation: ['模型解读', '#b0db83'],
-  track: ['轨迹', '#a1cb77'],
+  track: ['运动基元', '#a1cb77'],
   note: ['专家标注', '#e7889d'],
 }
 const kinds = computed(() => Object.keys(colors).filter((k) => nodes.value.some((n) => n.kind === k)))
@@ -194,7 +194,7 @@ onBeforeUnmount(() => {
         <g
           v-for="(k, i) in kinds"
           :key="k"
-          :transform="'translate(' + (490 - kinds.length * 46 + i * 92) + ' -17)'"
+          :transform="'translate(' + (490 - kinds.length * 55 + i * 110) + ' -17)'"
         >
           <circle r="7" :fill="colors[k][1]" stroke="#6a7d89" stroke-width=".75" />
           <text x="14" y="6">{{ colors[k][0] }}</text>

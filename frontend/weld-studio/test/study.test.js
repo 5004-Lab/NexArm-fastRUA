@@ -4,9 +4,12 @@ import katex from 'katex'
 import { sections } from '../src/methodBank.js'
 import { batchRow, standardizer, measured, evaluate } from '../src/studyMetrics.js'
 
-test('all chapters have four signal nodes and renderable mathematics', () => {
+test('methodology lives in module introductions and nine steps are result-only', () => {
   assert.equal(Object.keys(sections).length, 15)
-  for (const s of Object.values(sections)) {
+  assert.equal(Object.values(sections).filter((v) => v.length === 1).length, 9)
+  for (const [id, s] of Object.entries(sections)) {
+    assert.doesNotMatch(s[0], /复核|定位|溯源|建图|对齐/)
+    if (!['overview', 'dataset', 'perception', 'discovery', 'generation'].includes(id)) continue
     assert.equal(s[4].length, 4)
     assert.ok(katex.renderToString(s[5]).includes('katex'))
   }

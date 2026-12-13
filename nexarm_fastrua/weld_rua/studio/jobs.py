@@ -172,7 +172,13 @@ class Jobs:
             uid = "WLD-VLA-" + stamp
             self.update(stage="agent_train", output=uid)
             with (directory / "process.log").open("a", encoding="utf8") as stream:
-                if body.get("rebuild"):
+                source_dir = self.rec.work / "agent-runs" / corpus
+                current = (
+                    read(source_dir / "graph.json").get("schema")
+                    if (source_dir / "graph.json").is_file()
+                    else None
+                )
+                if body.get("rebuild") or current != "skill-topology-v2":
                     source = corpus
                     corpus = "WLD-AGENT-" + stamp
                     self.update(stage="agent_extract", corpus=corpus)
@@ -181,7 +187,9 @@ class Jobs:
                             sys.executable,
                             "-u",
                             "-m",
-                            "nexarm_fastrua.weld_rua.experience.agent",
+                            "nexarm_fastrua.weld_rua.experience.agent"
+                            if body.get("rebuild")
+                            else "nexarm_fastrua.weld_rua.experience.consolidate",
                             source,
                             corpus,
                         ],

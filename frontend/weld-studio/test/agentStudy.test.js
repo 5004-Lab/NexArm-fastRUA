@@ -56,3 +56,29 @@ test('vocabulary evolves in order within one partition', () => {
     ],
   )
 })
+
+import { transition, spatial, contrasts } from '../src/topology.js'
+test('occupancy conserves time and transition rows normalize jointly across windows', () => {
+  const row = {
+    xy: [
+      [0, 1],
+      [0.3, 0.1],
+      [0.5, 0],
+    ],
+    motion: { dt: [0.2, 0.7], transitions: Array.from({ length: 4 }, () => [1, 0, 3, 0]) },
+  }
+  assert.ok(
+    Math.abs(
+      spatial(row)
+        .values.flat()
+        .reduce((a, b) => a + b, 0) - 0.9,
+    ) < 1e-9,
+  )
+  for (const x of transition([row, row]).values) assert.deepEqual(x, [0.25, 0, 0.75, 0])
+})
+test('technique comparisons use only represented validation windows', () => {
+  const rows = ['x', 'y', 'z'].map((label, i) => ({ code: i, decision: { label } }))
+  const a = contrasts({ rows }, { rows: [{ code: 2, model: { ade: 0.7 } }] }, 'ade', true)
+  assert.deepEqual(a.values, [[0.7]])
+  assert.deepEqual(a.y, ['z · 1'])
+})

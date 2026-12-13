@@ -379,6 +379,16 @@ class Generate(Operation):
     right: float = Field(gt=0.05, lt=0.95)
 
 
+class OnlineInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(pattern="^WLD-VLA-[0-9]+$")
+    code: str | None = None
+    xy: list[tuple[float, float]] | None = Field(
+        default=None, min_length=32, max_length=32
+    )
+    jpeg: str | None = None
+
+
 class AgentTrain(BaseModel):
     rebuild: bool = False
     model_config = ConfigDict(extra="forbid")
@@ -562,6 +572,23 @@ def create_app(
     if studio:
         prefix = BASE + "/research/live/"
 
+        from .online import Engine
+
+        online = Engine()
+
+        @app.post(prefix + "online")
+        def predict(body: OnlineInput):
+            if body.code is not None:
+                if body.xy is not None or body.jpeg is not None:
+                    raise ValueError("请选择一种前段输入")
+                key(body.code)
+            elif body.xy is None or not body.jpeg:
+                raise ValueError("需要前段图像和位置序列")
+            with online.lock:
+                if studio.jobs.state()["active"]:
+                    raise ValueError("离线任务运行中")
+                return online.predict(studio.rec, body.id, body.code, body.model_dump())
+
         @app.post(prefix + "upload")
         async def upload(request: Request, name: str):
             from .media import ingest
@@ -601,7 +628,9 @@ def create_app(
                 "recognize",
             ):
                 raise ValueError("该目录未安装训练数据和模型")
-            return studio.jobs.start(body.model_dump(mode="json"))
+            with online.lock:
+                online.release()
+                return studio.jobs.start(body.model_dump(mode="json"))
 
         @app.post(prefix + "note")
         def annotate(body: Note):

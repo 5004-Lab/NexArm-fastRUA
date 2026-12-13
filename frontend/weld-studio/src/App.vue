@@ -21,9 +21,9 @@ const introductions = ['perception', 'discovery', 'generation']
 const chapterNumbers = ['IV', 'V', 'VI']
 
 const modules = [
-  ['行为识别', 'recognition', 'trajectory', 'techniques'],
-  ['经验表征', 'detect', 'patterns', 'net'],
-  ['动作生成', 'encoding', 'training', 'learning'],
+  ['离线感知', 'recognition', 'trajectory', 'techniques'],
+  ['技能拓扑', 'detect', 'patterns', 'net'],
+  ['在线策略', 'encoding', 'training', 'learning'],
 ].map(([short, ...ids], i) => ({
   short,
   title: sections[introductions[i]][0],
@@ -92,17 +92,10 @@ const heading = computed(
 )
 const chapterActive = (i) => introIndex.value === i || chapterIndex.value === i
 function readTab() {
-  const sub = location.hash.split('/')[1]
-  if (sub === 'method' || sub === 'principle') return sub
-  if (
-    sub ||
-    isExperiment.value ||
-    topic.value === 'training' ||
-    library.value ||
-    (datasetPage.value && location.search.includes('sample='))
-  )
-    return 'analysis'
-  return 'method'
+  if (introIndex.value >= 0) return 'method'
+  if (['overview', 'dataset'].includes(route.value))
+    return location.hash.endsWith('/analysis') ? 'analysis' : 'method'
+  return 'analysis'
 }
 const anchor = ref(readTab())
 function syncAnchor() {
@@ -274,9 +267,10 @@ onErrorCaptured((e) => {
             ><b>II</b>文献综述</a
           >
           <a class="experiment-entry" href="#dataset" :aria-current="datasetPage ? 'page' : null"
-            ><b>III</b>数据集构建</a
+            ><b>III</b>多模态数据集</a
           >
           <div v-for="(ch, i) in chapters" :key="ch.title" class="tocgroup">
+            <div class="area-name" v-if="i !== 1">{{ i === 0 ? '离线知识提炼' : '在线连续生成' }}</div>
             <a
               class="method-title"
               :href="'#' + introductions[i]"
@@ -313,19 +307,25 @@ onErrorCaptured((e) => {
             <span v-if="!library">{{ number }}</span
             >{{ heading }}
           </h1>
-          <nav v-if="method" class="local-links" aria-label="章节视图">
+          <nav v-if="['overview', 'dataset'].includes(topic)" class="local-links" aria-label="章节视图">
+            <a :href="'#' + topic" :aria-current="anchor === 'method' ? 'location' : null">研究设计</a>
             <a
-              v-for="[id, text] of [
-                ['method', '方法'],
-                ['principle', '原理'],
-                ['analysis', '结果'],
-              ]"
-              :key="id"
-              :href="'#' + topic + '/' + id"
-              :aria-current="anchor === id ? 'location' : null"
-              >{{ text }}</a
+              :href="'#' + topic + '/analysis'"
+              :aria-current="anchor === 'analysis' ? 'location' : null"
+              >数据结果</a
             >
           </nav>
+          <span v-else-if="introIndex >= 0" class="stage-name"
+            >{{ introIndex === 2 ? '在线生成' : '离线知识提炼' }}　·　方法论</span
+          >
+          <a
+            v-else-if="chapterIndex >= 0 && !library"
+            class="stage-name"
+            :href="'#' + introductions[chapterIndex]"
+            >{{
+              topic === 'training' ? '离线参数学习' : chapterIndex === 2 ? '在线生成' : '离线知识提炼'
+            }}　·　模块 {{ chapterNumbers[chapterIndex] }}</a
+          >
         </div>
         <Literature v-if="topic === 'literature'" />
         <StudyMethods
@@ -336,7 +336,7 @@ onErrorCaptured((e) => {
           :steps="moduleSteps"
         />
         <section v-else id="analysis" class="analysis">
-          <p v-if="method" class="protocol"><b>评估设置</b>{{ method[7] }}</p>
+          <p v-if="method?.[7]" class="protocol"><b>评估设置</b>{{ method[7] }}</p>
           <div v-if="library" class="step-head result-head">
             <template v-if="!isTeaching"
               ><button
@@ -373,10 +373,30 @@ onErrorCaptured((e) => {
             </nav>
           </div>
           <Video v-if="library && studio.overview.clips.length" :key="route" :tracking="false" />
-          <AgentStudy v-else-if="!library" :topic="topic" />
+          <AgentStudy v-else-if="!library" :topic="topic" :key="topic" />
         </section>
       </template>
       <p v-else-if="!err" role="status">读取研究数据…</p>
     </main>
   </div>
 </template>
+
+<style>
+.stage-name,
+.area-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #005e93;
+  white-space: nowrap;
+}
+.area-name {
+  margin: 6px 10px 3px;
+  letter-spacing: 1.5px;
+  color: #486378;
+}
+@media (max-width: 760px) {
+  .stage-name {
+    white-space: normal;
+  }
+}
+</style>

@@ -1,4 +1,4 @@
-"""Fast-RUA joint-attention continuation on video-plane point tracks. Offline only."""
+"""Fast-RUA joint-attention continuation on video-plane point tracks. Supports a stateless 32-point prefix for streaming inference."""
 import argparse
 import os
 import random
@@ -14,6 +14,7 @@ from .fast_rua import FastRUA
 from ..files import key, read, save, digest
 from ..studio.records import Records
 from ..experience.semantic_graph import knowledge
+from ..experience.kinematics import codebook
 
 
 def serialize(graph, omit=()):
@@ -26,6 +27,15 @@ def serialize(graph, omit=()):
         if edge["code"] in omit:
             continue
         paths.setdefault(edge["code"], {})[edge["relation"]] = names[edge["target"]]
+    if graph.get("schema") == "skill-topology-v2":
+        return "\n".join(
+            "｜".join(
+                p[k].replace("※", "").replace("\n", " ")
+                for k in ("手法归属", "处于", "体现", "涉及", "意图假设")
+            )
+            + "\n※"
+            for p in paths.values()
+        )
     return "\n".join(
         "｜".join(p[k] for k in ("复核", "处于", "体现", "意图假设")) for p in paths.values()
     )
@@ -67,6 +77,8 @@ class ActionQueries(nn.Module):
             nn.LayerNorm(d), nn.Linear(d, 96), nn.GELU(), nn.Linear(96, 2)
         )
 
+        self.topology = nn.Sequential(nn.Linear(24, 128), nn.GELU(), nn.Linear(128, d))
+
     def tokens(self, observed):
         t = (
             torch.arange(1, 33, device=observed.device, dtype=observed.dtype)[:, None]
@@ -87,15 +99,19 @@ class JointPolicy:
         self.prior = prior
         self.inputs = {}
 
-    def encode(self, r, off):
+    def encode(self, r, off, image=None):
         from PIL import Image
 
         proc = self.rua.processor
         prompt = serialize(self.prior, {r["code"]})
         if off:
             prompt = ""
-        text = "教学图路径（手法｜情境｜动作｜假设意图）\n" + prompt + "\n结合图像与给出的前段观测，预测后续平面运枪轨迹。"
-        im = Image.open(self.corpus / "frames" / (r["id"] + ".jpg")).convert("RGB")
+        text = "技能路径（手法｜情境｜动作｜工艺边界｜意图假设）\n" + prompt + "\n结合图像与给出的前段观测，预测后续平面运枪轨迹。"
+        im = (
+            image.convert("RGB")
+            if image is not None
+            else Image.open(self.corpus / "frames" / (r["id"] + ".jpg")).convert("RGB")
+        )
         im.thumbnail((224, 224))
         data = proc.apply_chat_template(
             [
@@ -121,23 +137,39 @@ class JointPolicy:
                     "mm_token_type_ids": 0,
                 }[k]
                 data[k] = F.pad(data[k], (0, 64), value=value)
-        return {
+        inputs = {
             k: v.to("cuda", dtype=torch.bfloat16 if v.is_floating_point() else v.dtype)
             for k, v in data.items()
             if torch.is_tensor(v)
         }
 
-    def __call__(self, r, observed, off=False):
+        positions = desc = None
+        if not off:
+            (marker,) = proc.tokenizer.encode("※", add_special_tokens=False)
+            positions = torch.where(inputs["input_ids"][0] == marker)[0]
+            desc = torch.as_tensor(codebook(self.prior, {r["code"]}), device="cuda")
+            if len(positions) != len(desc):
+                raise ValueError("路径锚点数量与拓扑向量不符")
+        return inputs, positions, desc
+
+    def __call__(self, r, observed, off=False, image=None, semantic_only=False):
         off = off or self.control
-        tag = (r["id"], off)
-        if tag not in self.inputs:
-            self.inputs[tag] = self.encode(r, off)
-        inputs = self.inputs[tag]
+        if image is None:
+            tag = (r["id"], off)
+            if tag not in self.inputs:
+                self.inputs[tag] = self.encode(r, off)
+            inputs, positions, desc = self.inputs[tag]
+        else:
+            inputs, positions, desc = self.encode(r, off, image)
         base = self.rua.net.get_base_model().model
         tokens = self.head.tokens(observed)
 
         def attach(_, args):
             h = args[0]
+            if desc is not None and not semantic_only:
+                h = h.index_add(
+                    1, positions, self.head.topology(desc).to(h.dtype)[None]
+                )
             return (torch.cat([h[:, :-64], tokens[None].to(h.dtype)], dim=1), *args[1:])
 
         hook = base.language_model.layers[27].register_forward_pre_hook(attach)
@@ -169,9 +201,12 @@ def validate(net, val):
         x, y = xy[:32], xy[32:]
         pred = net(r, x)
         off = net(r, x, True)
+        lang = net(r, x, semantic_only=True) if not net.control else pred
         rows.append(
             dict(
                 code=r["code"],
+                semantic=metrics(lang, y),
+                words=lang.tolist(),
                 pred=pred.tolist(),
                 off=off.tolist(),
                 model=metrics(pred, y),
@@ -181,7 +216,7 @@ def validate(net, val):
         )
     scores = {
         k: {m: float(np.mean([r[k][m] for r in rows])) for m in ("ade", "fde")}
-        for k in ("model", "without", "still")
+        for k in ("model", "without", "still", "semantic")
     }
     return rows, scores
 
@@ -204,6 +239,8 @@ def fit(rec, corpus, path, state, notify):
         validation=len(val),
         steps=len(train) * state["epochs"],
         base=net.rua.sha,
+        prior=digest(corpus / "prior.json"),
+        schema=prior["schema"],
         lora=sum(p.numel() for p in lora),
     )
     notify()
@@ -236,6 +273,11 @@ def fit(rec, corpus, path, state, notify):
                         ("history", net.head.history.parameters()),
                         ("time", net.head.time.parameters()),
                         ("readout", net.head.out.parameters()),
+                        *(
+                            ([("topology", net.head.topology.parameters())])
+                            if not net.control
+                            else []
+                        ),
                     ]
                 }
             opt.step()
@@ -327,6 +369,21 @@ def run(rec, agent, uid, epochs, control=False):
             for a, b in zip(initial, check, strict=True)
             for k in ("pred", "off")
         )
+        if not control:
+            # Separate blind replay archive. Online execution never deserializes graph.json.
+            save(
+                path / "prefix.json",
+                {
+                    r["code"]: dict(
+                        id=r["id"],
+                        xy=r["xy"][:32],
+                        times=r["times"][:32],
+                        frame_sha256=r["frame_sha256"],
+                    )
+                    for r in val
+                },
+            )
+            state["prefix"] = digest(path / "prefix.json")
         state.update(
             status="complete",
             stage="done",

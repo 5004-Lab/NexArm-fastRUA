@@ -163,3 +163,57 @@ def test_rebuild_invokes_agent_then_two_policies(monkeypatch, tmp_path):
     assert runs[0][-2:] == ["WLD-AGENT-2", "WLD-AGENT-14"]
     assert runs[1][-4:] == ["WLD-AGENT-14", uid, "--epochs", "8"]
     assert runs[2] == runs[1] + ["--control"]
+
+
+def test_blind_replay_without_any_full_trajectory(tmp_path):
+    from nexarm_fastrua.weld_rua.studio.online import replay
+    import base64
+
+    frames = tmp_path / "frames"
+    frames.mkdir()
+    img = frames / "window.jpg"
+    img.write_bytes(b"frame")
+    save(
+        tmp_path / "prefix.json",
+        {"case": dict(id="window", xy=[[0, 0]] * 32, frame_sha256=digest(img))},
+    )
+    state = dict(prefix=digest(tmp_path / "prefix.json"))
+    data = replay(tmp_path, tmp_path, state, "case")
+    assert set(data) == {"xy", "jpeg"} and len(data["xy"]) == 32
+    assert base64.b64decode(data["jpeg"]) == b"frame"
+    img.write_bytes(b"modified")
+    with pytest.raises(ValueError):
+        replay(tmp_path, tmp_path, state, "case")
+
+
+def test_motion_partition_independence_conservation_and_graph_features():
+    import numpy as np
+    from nexarm_fastrua.weld_rua.experience.kinematics import decompose, codebook
+
+    rng = np.random.default_rng(4)
+    rows = [
+        dict(
+            record(str(i), "train" if i < 3 else "validation"),
+            times=list(range(64)),
+            xy=rng.normal(size=(64, 2)),
+            width=320,
+            height=240,
+        )
+        for i in range(4)
+    ]
+    D = decompose(rows)
+    rows[-1]["xy"] *= 72
+    assert decompose(rows) == D
+    for r in rows:
+        m = r["motion"]
+        assert sum(m["dwell"]) == pytest.approx(m["duration"])
+        assert sum(m["travel"]) == pytest.approx(m["path"])
+        np.testing.assert_allclose(np.array(m["posterior"]).sum(1), 1)
+        assert np.sum(m["transitions"]) == pytest.approx(62)
+    g = knowledge(rows[:3])
+    assert len(g["edges"]) == 3 * 27
+    v = codebook(g, {"1"})
+    assert v.shape == (2, 24)
+    np.testing.assert_allclose(v.reshape(2, 4, 6)[:, :, 0].sum(1), 1)
+    with pytest.raises(ValueError):
+        codebook(knowledge(rows))

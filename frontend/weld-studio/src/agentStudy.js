@@ -1,6 +1,12 @@
 import { series } from './paper.js'
-export const splits = { train: '训练', validation: '验证', review: '复核', excluded: '剔除' }
-export const methods = { model: '图条件', control: '独立无图', without: '推理去图', still: '末点持有' }
+export const splits = { train: '训练', validation: '验证', review: '待审', excluded: '剔除' }
+export const methods = {
+  model: '图条件',
+  control: '独立无图',
+  semantic: '仅语义',
+  without: '推理去图',
+  still: '末点持有',
+}
 export function inventory(rows) {
   return Object.entries(splits).map(([k, name]) => {
     const a = rows.filter((r) => r.split === k)
@@ -22,19 +28,35 @@ export function paths(g, code) {
     if (!a.has(e.code)) a.set(e.code, {})
     a.get(e.code)[e.relation] = nodes.get(e.target)
   }
-  return [...a.entries()].map(([c, v]) => [c, v['复核'], v['处于'], v['体现'], v['意图假设']])
+  return [...a.entries()].map(([c, v]) => [
+    c,
+    v['手法归属'] ?? v['复核'],
+    v['处于'],
+    v['体现'],
+    ...(g.kinetic ? [v['涉及']] : []),
+    v['意图假设'],
+  ])
 }
 export function localGraph(g, r) {
-  const map = { 片段: 'video', 手法: 'experience', 情境: 'context', 动作: 'primitive', 意图: 'text' }
-  const edges = g.edges.filter((e) => e.code === r.code)
+  const map = {
+    运动基元: 'track',
+    工艺边界: 'condition',
+    片段: 'video',
+    手法: 'experience',
+    情境: 'context',
+    动作: 'primitive',
+    意图: 'text',
+  }
+  const edges = g.edges.filter((e) => e.code === r.code && e.relation !== '时序演化')
   const ids = new Set(edges.flatMap((e) => [e.source, e.target]))
   const ns = g.nodes.filter((n) => ids.has(n.id))
   const anchors = {
-    片段: [114, 268],
-    手法: [350, 130],
-    情境: [350, 400],
-    动作: [613, 268],
-    意图: [851, 268],
+    工艺边界: [486, 478],
+    片段: [95, 260],
+    手法: [248, 90],
+    情境: [240, 402],
+    动作: [500, 259],
+    意图: [476, 70],
   }
   const nodes = ns.map((n) => ({
     kind: map[n.kind],
@@ -46,8 +68,8 @@ export function localGraph(g, r) {
           : n.name,
     title: n.kind + ' · ' + n.name + ' · ' + n.codes.length + ' 个窗口',
     value: n.kind,
-    anchor: anchors[n.kind],
-    r: 65,
+    anchor: n.kind === '运动基元' ? [798, 64 + 141 * (Number(n.name[1]) - 1)] : anchors[n.kind],
+    r: g.kinetic ? 49 : 65,
     codes: n.codes,
   }))
   return {
@@ -55,7 +77,7 @@ export function localGraph(g, r) {
     links: edges.map((e) => [
       ns.findIndex((n) => n.id === e.source),
       ns.findIndex((n) => n.id === e.target),
-      e.relation,
+      e.relation === '运动组成' ? e.dwell.toFixed(2) + ' s' : e.relation,
     ]),
   }
 }
@@ -106,7 +128,9 @@ export function curves(s) {
         ylabel: key.toUpperCase() + ' / 归一化坐标',
         integer: true,
         lines: Object.keys(methods).flatMap((k, i) => {
-          const items = (k === 'control' ? s.control : s)?.history || []
+          const items = ((k === 'control' ? s.control : s)?.history || []).filter(
+            (d) => d[k === 'control' ? 'model' : k],
+          )
           return items.length
             ? [
                 series(
@@ -129,6 +153,7 @@ export function predictionPanels(r, p) {
     [methods.model, p.pred, 0],
     [methods.control, p.independent, 1],
     [methods.without, p.off, 3],
+    [methods.semantic, p.words, 6],
   ]
   const base = r.xy[31]
   const reference = r.xy.slice(32)

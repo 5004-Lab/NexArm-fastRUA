@@ -6,7 +6,7 @@ import ActionResults from './ActionResults.vue'
 import { inventory } from './agentStudy.js'
 const props = defineProps({ topic: String })
 const rebuild = ref(false)
-const selected = ref(sessionStorage.getItem('agent-study-id') || ''),
+const selected = ref(sessionStorage.getItem('topology-study-id') || ''),
   s = shallowRef(),
   g = shallowRef(),
   p = shallowRef(),
@@ -50,7 +50,7 @@ async function refresh() {
       const pred = await get({ id: next.id, part: 'predictions', epoch: n })
       if (ctl.signal.aborted) return
       if (pred.id !== next.id || pred.corpus !== g.value.id || pred.epoch !== n)
-        throw Error('记录版本未对齐')
+        throw Error('实验版本不一致')
       p.value = pred
     }
     err.value = ''
@@ -60,7 +60,7 @@ async function refresh() {
     if (!stopped && !ctl.signal.aborted) timer = setTimeout(refresh, live.value ? 1000 : 10000)
   }
 }
-watch(selected, () => sessionStorage.setItem('agent-study-id', selected.value))
+watch(selected, () => sessionStorage.setItem('topology-study-id', selected.value))
 watch([selected, epoch], refresh)
 onUnmounted(() => {
   stopped = true
@@ -91,6 +91,11 @@ refresh()
   <section class="agent-page">
     <p v-if="err" role="alert" class="error">{{ err }}</p>
     <template v-if="s && g && s.corpus === g.id">
+      <p v-if="!g.kinetic" class="notation">
+        历史语义实验，未注入运动拓扑。<button class="textbtn" @click="selected = ''">
+          返回最新实验
+        </button>
+      </p>
       <div v-if="mode || selected" class="agent-row">
         <label
           >实验记录
@@ -99,21 +104,22 @@ refresh()
             <option v-for="id in s.runs" :value="id">{{ id }}</option>
           </select></label
         >
-        <span>{{ s.id }} · {{ g.rows[0].plan.coarse ? '首帧精定位' : '多帧初定位' }}</span>
+        <span>{{ s.id }} · {{ g.kinetic ? '异构运动拓扑' : '历史语义模型' }}</span>
         <template v-if="training"
-          ><label> <input v-model="rebuild" type="checkbox" />重新取证建图</label
+          ><label> <input v-model="rebuild" type="checkbox" />重新提炼示范</label
           ><label
             >Epoch
             <input v-model.number="epochs" type="number" min="1" max="50" style="width: 72px" /></label
           ><button class="primary" @click="launch" :disabled="!!studio.busy || live || busy">
-            训练图条件及无图对照
+            离线训练及无图对照
           </button></template
         >
-        <a v-else href="#training/analysis">训练监控</a>
+        <a v-else href="#training">离线训练记录</a
+        ><a v-if="topic !== 'learning'" href="#learning">在线生成</a>
         <button class="textbtn" @click="downloadJson(s.id, s)">导出记录</button>
       </div>
       <p v-if="studio.busy?.stage === 'agent_extract'" role="status">
-        新版本取证中 · {{ studio.busy.agent_progress?.processed || 0 }} /
+        离线知识提炼 · {{ studio.busy.agent_progress?.processed || 0 }} /
         {{ g.rows.length }} 窗。下方保留上次完成的记录。
       </p>
       <template v-if="['overview', 'dataset', 'perception', 'discovery'].includes(topic)">
@@ -126,7 +132,7 @@ refresh()
                 <th>原片数</th>
                 <th>片段数</th>
                 <th>局部复看</th>
-                <th>复核改判</th>
+                <th>语义改判</th>
                 <th>有引用</th>
               </tr>
             </thead>
@@ -139,7 +145,7 @@ refresh()
         </div>
         <p class="notation">
           {{ new Set(g.rows.map((r) => r.sha256)).size }} 部原片 · {{ g.rows.length }} 个候选窗 ·
-          {{ g.nodes.length }} 个分区节点 · {{ g.edges.length }} 条关系。复核改判只表示判断发生变化。
+          {{ g.nodes.length }} 个分区节点 · {{ g.edges.length }} 条关系。语义改判只表示判断发生变化。
         </p>
       </template>
       <ActionResults

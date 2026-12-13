@@ -15,6 +15,8 @@ def get(rec, uid="", part="state", epoch=""):
     if state["id"] != uid:
         raise ValueError("训练编号不一致")
     if part == "state":
+        timing = path / "timings.json"
+        state["timings"] = read(timing) if timing.is_file() else []
         state["control"] = None
         pid = state.pop("pid", None)
         if state["status"] == "running" and pid and os.name == "posix":

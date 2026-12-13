@@ -12,22 +12,22 @@ const contributions = [
     '#perception',
     '微幅动作如何判别？',
     '单帧难以分开锯齿、月牙与三角。弧光和烟尘遮住转向点，讲解可能跨越多个示范。',
-    '工具调用式复核',
+    '多模态时空解耦',
     '让视觉模型选择复看范围，把点轨迹和有时标的语句送回同一判断过程。',
   ],
   [
     '#discovery',
     '隐性意图怎样表达？',
     '动作词共现难以说明采用动作的原因。',
-    '语义审校和分区建图',
-    '将意图假设、证据性质和原句绑定，保留实体对齐前的观察。',
+    '异构技能拓扑归纳',
+    '将工况语义与基元行程、驻留和转移概率绑定到同一示范。',
   ],
   [
     '#generation',
     '经验如何影响续写？',
     '离散手法名缺少转向时刻和幅度信息，二维摆动和推进还会相互耦合。',
-    '图条件动作查询',
-    '将路径与图像编码进基座，在原生注意力内让历史位置和时间查询参与联合预测。',
+    '在线图条件注意力',
+    '向语言路径末端注入运动拓扑投影，由时间查询从当前观测解码后续动作。',
   ],
 ]
 const fields = [
@@ -39,15 +39,16 @@ const fields = [
   [
     '视频与文稿',
     'times · document',
-    '按显示时间索引 64 帧。语音转写、画面字幕各自保留起止时刻。重叠语句全部送入复核。',
+    '按显示时间索引 64 帧。语音转写、画面字幕各自保留起止时刻。重叠语句全部送入反思。',
   ],
   ['视觉观测', 'xy ∈ ℝ⁶⁴ˣ²', '各轴按画幅归一化。水平、垂直位置和对应速度用于观察，不以速度判别类别。'],
-  ['语义证据', 'plan · decision · quote', '记录工具、初判、复核及引用的原句。无引用时保留空值。'],
   [
-    '经验路径',
-    'concept · revision',
-    '情境、动作、意图和依据随审校批次保存。只有训练分区的路径送入策略。',
+    '运动基元',
+    'motion · 63 × 4',
+    '相邻点组成 63 个运动区间。按状态保存驻留、行程与 4 × 4 期望转移次数。',
   ],
+  ['语义证据', 'plan · decision · quote', '记录工具、初判、反思及引用的原句。无引用时保留空值。'],
+  ['经验路径', 'concept · revision', '情境、动作、意图和依据随归纳批次保存。仅训练图进入在线策略。'],
   [
     '学习接口',
     'I₁₆ · X₁:₃₂ · Y₃₃:₆₄',
@@ -65,10 +66,21 @@ const eq = computed(() =>
     <template v-if="part === 'method'">
       <template v-if="id === 'overview'">
         <p class="abstract">
-          <b>摘要</b>　从教学视频提取可复查的动作证据，研究语义经验对轨迹预测的作用。以同一批 35
-          个候选窗为对象，对照初判与复核，将情境、动作及可能意图写入有向图，再将训练图路径输入
-          Fast-RUA。以独立无图训练、去图推理和末点持有检验条件信息的作用。
+          <b>摘要</b>　本文研究 35
+          段教学示范中隐性运枪经验对动作续写的贡献。离线阶段从多模态片段提炼运动基元和工艺语义，归纳具有时序转移关系的异构技能图。在线阶段将冻结的图先验和当前观测注入
+          Fast-RUA 的因果注意力，一次生成 32
+          个连续值位置。实验分别检验运动拓扑、语义信息和独立无图训练的作用。
         </p>
+        <div class="pair-boundary">
+          <div>
+            <b>离线技能凝练　IV · V</b><span>Offline Skill Consolidation</span>示范集 →
+            运动后验与工艺语义 → 冻结的训练图 Gₜᵣ
+          </div>
+          <div>
+            <b>在线图条件动作生成　VI</b><span>Online Graph-Conditioned Action Generation</span>Gₜᵣ +
+            当前图像与历史观测 → Fast-RUA → 32 步轨迹
+          </div>
+        </div>
         <h3>科学问题与方法选择</h3>
         <div class="study-scroll">
           <table class="research-table process">
@@ -100,10 +112,15 @@ const eq = computed(() =>
           <dd>{{ row[3] }}</dd>
         </dl>
       </div>
-      <Pane :title="'技术路线'" :name="'Weld-RUA-' + id + '-architecture'" graphic>
+      <Pane title="技术路线" :name="'Weld-RUA-' + id + '-architecture'" graphic>
         <SignalDiagram :stages="row[4]" :title="row[0]" />
         <template #caption>{{ row[0] }}</template>
       </Pane>
+      <div class="equation">
+        <div class="math" v-html="eq"></div>
+        <span>({{ number }}.0)</span>
+      </div>
+      <p class="notation">{{ row[6] }}</p>
       <template v-if="id === 'dataset'">
         <h3>单窗数据结构</h3>
         <div class="study-scroll">
@@ -156,22 +173,14 @@ const eq = computed(() =>
         </table>
       </div>
     </template>
-    <template v-else>
-      <h3>{{ details[id]?.[0] || row[1] }}</h3>
-      <Methodology v-if="details[id]" :id="id" :number="number" />
-      <template v-if="!details[id]">
-        <div class="equation">
-          <div class="math" v-html="eq"></div>
-          <span>({{ number }}{{ details[id] ? '.3' : '' }})</span>
-        </div>
-        <p class="notation">{{ row[6] }}</p></template
-      >
-    </template>
-    <div v-if="steps?.length" class="crossrefs">
-      <a v-for="([key], i) in steps" :key="key" :href="'#' + key + '/' + part"
-        >{{ number }}.{{ i + 1 }}　{{ sections[key][0] }}</a
-      >
-    </div>
+    <Methodology v-if="id === 'dataset'" :id="id" :number="number" />
+    <section v-for="([key], i) in steps" class="derivation" :key="key">
+      <h3>
+        <span>{{ number }}.{{ i + 1 }}</span
+        >　{{ sections[key][0] }} <a :href="'#' + key">查看结果</a>
+      </h3>
+      <Methodology :id="key" :number="number + '.' + (i + 1)" />
+    </section>
   </section>
 </template>
 
@@ -221,5 +230,51 @@ const eq = computed(() =>
     padding: 6px 5px;
     font-size: 14px;
   }
+}
+</style>
+
+<style scoped>
+.derivation {
+  margin: 25px 0;
+}
+.derivation h3 {
+  font-size: 19px;
+  line-height: 1.65;
+  margin: 0;
+}
+.derivation h3 span {
+  color: #005e93;
+}
+.derivation h3 a {
+  font-size: 15px;
+  float: right;
+  font-weight: 500;
+}
+</style>
+
+<style scoped>
+.pair-boundary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 14px;
+  line-height: 1.7;
+  font-size: 15px;
+  margin: 18px 0 26px;
+}
+.pair-boundary div {
+  background: #f2f7fb;
+  padding: 13px 16px;
+}
+.pair-boundary b,
+.pair-boundary span {
+  display: block;
+}
+.pair-boundary b {
+  font-size: 17px;
+  color: #005e97;
+}
+.pair-boundary span {
+  font: italic 16px/1.65 Georgia;
+  margin-bottom: 5px;
 }
 </style>

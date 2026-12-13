@@ -2,6 +2,8 @@
 import { ref, computed, watch } from 'vue'
 import { url, studio, fmt, download, downloadJson, csv } from './research.js'
 import { movement, paths, splits, localGraph, revisions } from './agentStudy.js'
+import MatrixPlot from './MatrixPlot.vue'
+import MotionAtlas from './MotionAtlas.vue'
 import ForceGraph from './ForceGraph.vue'
 import Plate from './Plate.vue'
 import Pane from './Pane.vue'
@@ -45,6 +47,22 @@ const manuscript = computed(() =>
     .join('\n'),
 )
 const prior = computed(() => paths(props.g, r.value.code))
+const selectedPrior = ref('')
+const priorRow = computed(() => prior.value.find((d) => d[0] === selectedPrior.value) || prior.value[0])
+const topology = computed(() => {
+  const obs = props.g.rows.find((x) => x.code === priorRow.value[0])
+  const m = obs.motion,
+    total = m.transitions.flat().reduce((a, b) => a + b, 0)
+  return {
+    x: ['时间占比', '行程/D', '至 S1', '至 S2', '至 S3', '至 S4'],
+    y: ['S1', 'S2', 'S3', 'S4'],
+    values: m.transitions.map((row, i) => [
+      m.dwell[i] / m.duration,
+      m.travel[i],
+      ...row.map((v) => v / total),
+    ]),
+  }
+})
 const count = (key, v) => props.g.rows.filter((d) => key(d) === v).length
 function seek(t) {
   if (frame.value) {
@@ -153,10 +171,10 @@ function exportPoints() {
           <dt>首帧查询</dt>
           <dd>({{ fmt(r.plan.x / 1000, 3) }}, {{ fmt(r.plan.y / 1000, 3) }})　画幅坐标</dd>
           <template v-if="r.plan.coarse"
-            ><dt>点位复核</dt>
+            ><dt>空间查询</dt>
             <dd>
-              初定位 ({{ fmt(r.plan.coarse[0] / 1000, 3) }},
-              {{ fmt(r.plan.coarse[1] / 1000, 3) }})　精定位目标 · {{ r.plan.target }}
+              时序初值 ({{ fmt(r.plan.coarse[0] / 1000, 3) }},
+              {{ fmt(r.plan.coarse[1] / 1000, 3) }})　观测目标 · {{ r.plan.target }}
             </dd></template
           >
           <dt>视觉初判</dt>
@@ -164,7 +182,7 @@ function exportPoints() {
             <strong>{{ r.plan.first }}</strong
             >　{{ r.plan.why }}
           </dd>
-          <dt>证据复核</dt>
+          <dt>证据判别</dt>
           <dd>
             <strong>{{ r.decision.label }}</strong
             >　{{ r.decision.reason }}
@@ -175,7 +193,7 @@ function exportPoints() {
               r.quote.text
             }}
           </dd>
-          <dd v-else>未定位引文</dd>
+          <dd v-else>无引用语句</dd>
         </dl>
         <div class="agent-row">
           <button class="textbtn" @click="seek(r.times[0])">选段起点</button
@@ -201,7 +219,7 @@ function exportPoints() {
               <td v-for="k in labels">{{ count((d) => d.plan.first, k) }}</td>
             </tr>
             <tr>
-              <th>跨模态复核</th>
+              <th>跨模态判别</th>
               <td v-for="k in labels">{{ count((d) => d.decision.label, k) }}</td>
             </tr>
           </tbody>
@@ -238,7 +256,31 @@ function exportPoints() {
   </template>
   <template v-else>
     <template v-if="topic === 'encoding'">
-      <h3>策略实际接收的图路径 · {{ prior.length }} 条</h3>
+      <h3>
+        {{ r.split === 'train' ? '训练条件 · 已省略本窗' : '在线条件 · 完整训练图' }} ·
+        {{ prior.length }} 条
+      </h3>
+      <Pane
+        v-if="g.kinetic && priorRow"
+        title="训练先验的运动嵌入"
+        graphic
+        :name="priorRow[0] + '-vector'"
+      >
+        <template #tools
+          ><select
+            aria-label="先验路径"
+            :value="priorRow[0]"
+            @change="selectedPrior = $event.target.value"
+          >
+            <option v-for="x in prior" :value="x[0]">{{ x[0] }}</option>
+          </select></template
+        >
+        <MatrixPlot :chart="topology" label="单路径运动向量 · 4 × 6" />
+        <template #caption
+          >{{ priorRow.slice(1).join(' ｜ ') }}。四行按 S1 至 S4
+          展开，转移质量以全窗转移总量归一化。</template
+        >
+      </Pane>
       <div class="study-scroll">
         <table class="research-table">
           <thead>
@@ -247,19 +289,22 @@ function exportPoints() {
               <th>手法</th>
               <th>情境</th>
               <th>动作</th>
+              <th v-if="g.kinetic">工艺边界</th>
               <th>意图假设</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="d in prior">
+            <tr v-for="d in prior" :class="{ selected: d === priorRow }">
               <td v-for="cell in d">{{ cell }}</td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p class="notation">出处仅供审计。模型收到后四列构成的路径文本，按上表次序拼接。</p>
+      <p class="notation">
+        {{ g.kinetic ? '每条路径还注入对应的 24 维运动投影。' : '历史实验只使用语义路径。' }}
+      </p>
     </template>
-    <h3>语义取证 · {{ r.code }}</h3>
+    <h3>工艺语义 · {{ r.code }}</h3>
     <div class="study-scroll">
       <table class="research-table">
         <thead>
@@ -278,7 +323,7 @@ function exportPoints() {
             <td>{{ r.decision.purpose }}</td>
           </tr>
           <tr>
-            <th>语义审校</th>
+            <th>语义归纳</th>
             <td>{{ r.concept.scene }}</td>
             <td>{{ r.concept.move }}</td>
             <td>{{ r.concept.intent }}</td>
@@ -298,9 +343,10 @@ function exportPoints() {
         >
       </dd>
     </dl>
+    <p class="notation" v-if="g.kinetic">工艺边界假设　{{ r.concept.boundary || '未知' }}</p>
     <p class="notation">依据标记由语言模型生成，可能误读原句。意图假设没有独立因果验证。</p>
     <template v-if="topic === 'patterns'">
-      <h3>分批实体对齐 · {{ splits[r.split] }}</h3>
+      <h3>批次词表演化 · {{ splits[r.split] }}</h3>
       <div class="study-scroll">
         <table class="research-table">
           <thead>
@@ -385,6 +431,7 @@ function exportPoints() {
       </div>
     </template>
   </template>
+  <MotionAtlas v-if="r.motion" :g="g" :r="r" :topic="topic" />
   <details :open="topic === 'dataset'">
     <summary>全部样本 · {{ g.rows.length }}</summary>
     <div class="study-scroll">
@@ -395,7 +442,7 @@ function exportPoints() {
             <th>分区</th>
             <th>起止 / s</th>
             <th>初判</th>
-            <th>复核</th>
+            <th>判别</th>
             <th>原文条目</th>
           </tr>
         </thead>
