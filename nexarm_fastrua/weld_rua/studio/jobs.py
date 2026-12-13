@@ -88,6 +88,7 @@ class Jobs:
             "discover",
             "recognize",
             "video_train",
+            "agent_train",
             "generate",
             "train",
             "pilot",
@@ -123,6 +124,10 @@ class Jobs:
         with self.lock:
             active = dict(self.active) if self.active else None
             recent = list(self.recent)
+        if active and active.get("stage") == "agent_extract":
+            path = self.rec.work / "agent-runs" / key(active["corpus"]) / "status.json"
+            if path.is_file():
+                active["agent_progress"] = read(path)
         if active and active.get("stage") == "interpret":
             path = self.rec.work / "jobs" / active["id"] / "decoding.json"
             if path.exists():
@@ -154,6 +159,61 @@ class Jobs:
             )
 
     def execute(self, body, stamp, directory):
+        if body["job"] == "agent_train":
+            from .agent_runs import get as policy_record
+
+            previous = policy_record(self.rec)
+            if previous and (
+                previous["status"] == "running"
+                or (previous.get("control") or {}).get("status") == "running"
+            ):
+                raise ValueError("策略正在训练")
+            corpus = key(body["corpus"])
+            uid = "WLD-VLA-" + stamp
+            self.update(stage="agent_train", output=uid)
+            with (directory / "process.log").open("a", encoding="utf8") as stream:
+                if body.get("rebuild"):
+                    source = corpus
+                    corpus = "WLD-AGENT-" + stamp
+                    self.update(stage="agent_extract", corpus=corpus)
+                    subprocess.run(
+                        [
+                            sys.executable,
+                            "-u",
+                            "-m",
+                            "nexarm_fastrua.weld_rua.experience.agent",
+                            source,
+                            corpus,
+                        ],
+                        cwd=ROOT,
+                        stdin=subprocess.DEVNULL,
+                        stdout=stream,
+                        stderr=subprocess.STDOUT,
+                        check=True,
+                        env=dict(os.environ, HF_HUB_OFFLINE="1", OMP_NUM_THREADS="3"),
+                    )
+                for args in ([], ["--control"]):
+                    self.update(stage="agent_control" if args else "agent_train")
+                    subprocess.run(
+                        [
+                            sys.executable,
+                            "-u",
+                            "-m",
+                            "nexarm_fastrua.weld_rua.learning.graph_vla",
+                            corpus,
+                            uid,
+                            "--epochs",
+                            str(quantity(body, "epochs", 1, 50)),
+                            *args,
+                        ],
+                        cwd=ROOT,
+                        stdin=subprocess.DEVNULL,
+                        stdout=stream,
+                        stderr=subprocess.STDOUT,
+                        check=True,
+                        env=dict(os.environ, HF_HUB_OFFLINE="1", OMP_NUM_THREADS="3"),
+                    )
+            return uid
         if body["job"] == "video_train":
             from .video_runs import get
 

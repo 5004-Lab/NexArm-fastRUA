@@ -1,0 +1,350 @@
+"""Fast-RUA joint-attention continuation on video-plane point tracks. Offline only."""
+import argparse
+import os
+import random
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from .fast_rua import FastRUA
+from ..files import key, read, save, digest
+from ..studio.records import Records
+from ..experience.semantic_graph import knowledge
+
+
+def serialize(graph, omit=()):
+    """Linearize actual directed paths. Never feed validation labels or the query clip's path."""
+    names = {node["id"]: node["name"] for node in graph["nodes"]}
+    paths = {}
+    for edge in graph["edges"]:
+        if edge["split"] != "train":
+            raise ValueError("非训练图")
+        if edge["code"] in omit:
+            continue
+        paths.setdefault(edge["code"], {})[edge["relation"]] = names[edge["target"]]
+    return "\n".join(
+        "｜".join(p[k] for k in ("复核", "处于", "体现", "意图假设")) for p in paths.values()
+    )
+
+
+def prepare(out):
+    manifest = read(out / "status.json")
+    if (
+        manifest["stage"] != "ready"
+        or digest(out / "graph.json") != manifest["graph_sha256"]
+    ):
+        raise ValueError("图版本不符")
+    g = read(out / "graph.json")
+    train = [r for r in g["rows"] if r["split"] == "train"]
+    val = [r for r in g["rows"] if r["split"] == "validation"]
+    if (
+        not train
+        or not val
+        or {r["sha256"] for r in train} & {r["sha256"] for r in val}
+    ):
+        raise ValueError("原片泄漏")
+    prior = read(out / "prior.json")
+    if prior != knowledge(train) or digest(out / "prior.json") != g["prior_sha256"]:
+        raise ValueError("训练图不符")
+    for r in train + val:
+        if digest(out / "frames" / (key(r["id"]) + ".jpg")) != r["frame_sha256"]:
+            raise ValueError("帧摘要不符")
+    return train, val, prior
+
+
+class ActionQueries(nn.Module):
+    """History and future time positions share the backbone's native causal attention."""
+
+    def __init__(self, d=2560):
+        super().__init__()
+        self.history = nn.Sequential(nn.Linear(3, 128), nn.GELU(), nn.Linear(128, d))
+        self.time = nn.Sequential(nn.Linear(1, 128), nn.GELU(), nn.Linear(128, d))
+        self.out = nn.Sequential(
+            nn.LayerNorm(d), nn.Linear(d, 96), nn.GELU(), nn.Linear(96, 2)
+        )
+
+    def tokens(self, observed):
+        t = (
+            torch.arange(1, 33, device=observed.device, dtype=observed.dtype)[:, None]
+            / 32
+        )
+        history = self.history(torch.cat([observed - observed[-1], t - 1], dim=1))
+        return torch.cat([history, self.time(t)], dim=0)
+
+
+class JointPolicy:
+    def __init__(self, rec, corpus, prior, adapter=None, control=False):
+        self.control = control
+        self.rua = FastRUA(rec.base, adapter=adapter)
+        # Reuse the verified loader and adapters, not the old prefix bridge.
+        del self.rua.bridge
+        self.head = ActionQueries().cuda()
+        self.corpus = corpus
+        self.prior = prior
+        self.inputs = {}
+
+    def encode(self, r, off):
+        from PIL import Image
+
+        proc = self.rua.processor
+        prompt = serialize(self.prior, {r["code"]})
+        if off:
+            prompt = ""
+        text = "教学图路径（手法｜情境｜动作｜假设意图）\n" + prompt + "\n结合图像与给出的前段观测，预测后续平面运枪轨迹。"
+        im = Image.open(self.corpus / "frames" / (r["id"] + ".jpg")).convert("RGB")
+        im.thumbnail((224, 224))
+        data = proc.apply_chat_template(
+            [
+                dict(
+                    role="user",
+                    content=[
+                        dict(type="image", image=im),
+                        dict(type="text", text=text),
+                    ],
+                )
+            ],
+            tokenize=True,
+            add_generation_prompt=True,
+            enable_thinking=False,
+            return_dict=True,
+            return_tensors="pt",
+        )
+        for k in ("input_ids", "attention_mask", "mm_token_type_ids"):
+            if k in data:
+                value = {
+                    "input_ids": proc.tokenizer.pad_token_id,
+                    "attention_mask": 1,
+                    "mm_token_type_ids": 0,
+                }[k]
+                data[k] = F.pad(data[k], (0, 64), value=value)
+        return {
+            k: v.to("cuda", dtype=torch.bfloat16 if v.is_floating_point() else v.dtype)
+            for k, v in data.items()
+            if torch.is_tensor(v)
+        }
+
+    def __call__(self, r, observed, off=False):
+        off = off or self.control
+        tag = (r["id"], off)
+        if tag not in self.inputs:
+            self.inputs[tag] = self.encode(r, off)
+        inputs = self.inputs[tag]
+        base = self.rua.net.get_base_model().model
+        tokens = self.head.tokens(observed)
+
+        def attach(_, args):
+            h = args[0]
+            return (torch.cat([h[:, :-64], tokens[None].to(h.dtype)], dim=1), *args[1:])
+
+        hook = base.language_model.layers[27].register_forward_pre_hook(attach)
+        try:
+            h = base(**inputs, use_cache=False, return_dict=True).last_hidden_state[
+                0, -32:
+            ]
+        finally:
+            hook.remove()
+        return observed[-1] + self.head.out(h.float())
+
+
+def metrics(y, target):
+    dist = (y - target).norm(dim=-1)
+    return dict(ade=dist.mean().item(), fde=dist[-1].item())
+
+
+def tensor(row):
+    return torch.tensor(row["xy"], device="cuda", dtype=torch.float32)
+
+
+@torch.no_grad()
+def validate(net, val):
+    net.rua.eval()
+    net.head.eval()
+    rows = []
+    for r in val:
+        xy = tensor(r)
+        x, y = xy[:32], xy[32:]
+        pred = net(r, x)
+        off = net(r, x, True)
+        rows.append(
+            dict(
+                code=r["code"],
+                pred=pred.tolist(),
+                off=off.tolist(),
+                model=metrics(pred, y),
+                without=metrics(off, y),
+                still=metrics(x[-1], y),
+            )
+        )
+    scores = {
+        k: {m: float(np.mean([r[k][m] for r in rows])) for m in ("ade", "fde")}
+        for k in ("model", "without", "still")
+    }
+    return rows, scores
+
+
+def fit(rec, corpus, path, state, notify):
+    torch.manual_seed(state["seed"])
+    rng = random.Random(state["seed"])
+    train, val, prior = prepare(corpus)
+    net = JointPolicy(rec, corpus, prior, control=state["control"])
+    lora = [p for p in net.rua.net.parameters() if p.requires_grad]
+    opt = torch.optim.AdamW(
+        [
+            {"params": net.head.parameters(), "lr": 0.00025},
+            {"params": lora, "lr": 0.00008},
+        ]
+    )
+    state.update(
+        stage="fit",
+        train=len(train),
+        validation=len(val),
+        steps=len(train) * state["epochs"],
+        base=net.rua.sha,
+        lora=sum(p.numel() for p in lora),
+    )
+    notify()
+    for epoch in range(1, state["epochs"] + 1):
+        rng.shuffle(train)
+        net.head.train()
+        net.rua.train()
+        losses = []
+        for r in train:
+            xy = tensor(r)
+            opt.zero_grad(set_to_none=True)
+            pred = net(r, xy[:32])
+            loss = F.mse_loss(pred, xy[32:])
+            if not torch.isfinite(loss):
+                raise ValueError("非有限损失")
+            loss.backward()
+            if not state["step"]:
+                state["gradients"] = {
+                    name: float(
+                        torch.stack(
+                            [
+                                p.grad.float().norm()
+                                for p in params
+                                if p.grad is not None
+                            ]
+                        ).norm()
+                    )
+                    for name, params in [
+                        ("LoRA", lora),
+                        ("history", net.head.history.parameters()),
+                        ("time", net.head.time.parameters()),
+                        ("readout", net.head.out.parameters()),
+                    ]
+                }
+            opt.step()
+            state["step"] += 1
+            losses.append(loss.item())
+            state["losses"].append(
+                dict(epoch=epoch, step=state["step"], code=r["code"], loss=losses[-1])
+            )
+            notify()
+        rows, scores = validate(net, val)
+        summary = dict(
+            epoch=epoch, step=state["step"], loss=float(np.mean(losses)), **scores
+        )
+        print(summary, flush=True)
+        state["epoch"] = epoch
+        state["history"].append(summary)
+        save(
+            path / f"predictions-{epoch}.json",
+            dict(id=state["id"], corpus=corpus.name, epoch=epoch, rows=rows),
+        )
+        notify()
+    net.rua.net.save_pretrained(path / "adapter")
+    torch.save(net.head.state_dict(), path / "queries.pt")
+    state["weights"] = {
+        p.relative_to(path).as_posix(): digest(p)
+        for p in [
+            path / "queries.pt",
+            path / "adapter/adapter_model.safetensors",
+            path / "adapter/adapter_config.json",
+        ]
+    }
+    state["stage"] = "reload"
+    notify()
+    return rows
+
+
+def run(rec, agent, uid, epochs, control=False):
+    root = rec.work / "policy-runs"
+    corpus = rec.work / "agent-runs" / key(agent)
+    path = root / key(uid)
+    if control:
+        primary = read(path / "state.json")
+        if (
+            primary["corpus"] != agent
+            or primary["epochs"] != epochs
+            or primary["status"] != "complete"
+            or primary["graph"] != digest(corpus / "graph.json")
+        ):
+            raise ValueError("对照实验配置不一致")
+        path = path / "control"
+    path.mkdir(parents=True)
+    state = dict(
+        control=control,
+        id=uid,
+        corpus=agent,
+        graph=digest(corpus / "graph.json"),
+        status="running",
+        pid=os.getpid(),
+        stage="load",
+        epoch=0,
+        epochs=epochs,
+        step=0,
+        history=[],
+        losses=[],
+        seed=42,
+    )
+
+    def notify():
+        state["updated"] = time.time()
+        save(path / "state.json", state)
+
+    notify()
+    if not control:
+        save(root / "latest.json", dict(id=uid))
+    try:
+        initial = fit(rec, corpus, path, state, notify)
+        import gc
+
+        gc.collect()
+        torch.cuda.empty_cache()
+        train, val, prior = prepare(corpus)
+        fresh = JointPolicy(rec, corpus, prior, path / "adapter", control=control)
+        fresh.head.load_state_dict(
+            torch.load(path / "queries.pt", map_location="cpu", weights_only=True)
+        )
+        check, metrics_ = validate(fresh, val)
+        delta = max(
+            float(np.abs(np.array(a[k]) - np.array(b[k])).max())
+            for a, b in zip(initial, check, strict=True)
+            for k in ("pred", "off")
+        )
+        state.update(
+            status="complete",
+            stage="done",
+            reload=dict(count=len(check), distance=delta, **metrics_),
+        )
+        print(state["reload"], flush=True)
+    except Exception as err:
+        state.update(status="error", error=f"{type(err).__name__}: {err}"[:320])
+        raise
+    finally:
+        notify()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("agent")
+    parser.add_argument("uid")
+    parser.add_argument("--epochs", type=int, default=8)
+    parser.add_argument("--control", action="store_true")
+    args = parser.parse_args()
+    run(Records(), args.agent, args.uid, args.epochs, args.control)

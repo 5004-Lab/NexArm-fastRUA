@@ -1,0 +1,271 @@
+<script setup>
+import { computed, ref, onUnmounted } from 'vue'
+import { csv, fmt, downloadJson } from './research.js'
+import { curves, predictionPanels, methods } from './agentStudy.js'
+import Pane from './Pane.vue'
+import Plate from './Plate.vue'
+import Evaluation from './Evaluation.vue'
+const props = defineProps({ topic: String, s: Object, g: Object, p: Object })
+const epoch = defineModel('epoch', { type: Number })
+const key = ref(''),
+  hash = ref(location.hash)
+const update = () => (hash.value = location.hash)
+window.addEventListener('hashchange', update)
+onUnmounted(() => window.removeEventListener('hashchange', update))
+const showTraining = computed(() => ['training', 'results', 'generation'].includes(props.topic))
+const hardware = computed(() => props.topic === 'results' && hash.value === '#results/hardware')
+const current = computed(() => props.p?.rows.find((x) => x.code === key.value) || props.p?.rows[0])
+const r = computed(() => props.g.rows.find((x) => x.code === current.value?.code))
+const n = computed(() => props.p?.epoch)
+const scores = computed(() => {
+  const record = props.s.history[n.value - 1]
+  return { ...record, control: props.s.control?.history?.[n.value - 1]?.model }
+})
+const steps = computed(() =>
+  [
+    ['图条件', props.s],
+    ['独立无图', props.s.control],
+  ].filter((v) => v[1]),
+)
+function exportSteps() {
+  csv(props.s.id + '-steps', [
+    ['model', 'epoch', 'step', 'sample', 'loss'],
+    ...steps.value.flatMap(([name, s]) =>
+      s.losses.map((item) => [name, item.epoch, item.step, item.code, item.loss]),
+    ),
+  ])
+}
+const path = computed(() => predictionPanels(r.value, current.value))
+const strongestHoldError = computed(() =>
+  props.p.rows.reduce((a, b) => (a.still.ade >= b.still.ade ? a : b)),
+)
+const wins = (name) =>
+  props.p.rows.filter((item) => item[name] && item.model.ade < item[name].ade).length
+const ranking = computed(() =>
+  Object.keys(methods)
+    .filter((k) => scores.value[k])
+    .sort((a, b) => scores.value[a].ade - scores.value[b].ade),
+)
+const bestEndpoint = computed(
+  () => [...ranking.value].sort((a, b) => scores.value[a].fde - scores.value[b].fde)[0],
+)
+const names = { running: '运行中', complete: '已完成', error: '失败' }
+const short = computed(() => props.topic === 'overview')
+function sample() {
+  sessionStorage.setItem('agent-code-' + props.g.id, current.value.code)
+  location.hash = 'techniques/analysis'
+}
+</script>
+<template>
+  <nav v-if="topic === 'results'" class="agent-row">
+    <a href="#results/analysis">定量实验</a><a href="#results/hardware">实机日志复核</a
+    ><a href="#techniques/analysis">手法判别</a>
+  </nav>
+  <Evaluation v-if="hardware" />
+  <template v-else>
+    <template v-if="showTraining">
+      <div class="study-scroll">
+        <table class="research-table">
+          <thead>
+            <tr>
+              <th>运行</th>
+              <th>状态</th>
+              <th>Epoch</th>
+              <th>Step</th>
+              <th>最新 Loss</th>
+              <th>权重复算</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="[name, state] in steps" :key="name">
+              <th>{{ name }}</th>
+              <td>
+                {{ names[state.status] }}　<progress
+                  :aria-label="name + '训练进度'"
+                  :max="state.steps || 1"
+                  :value="state.step"
+                ></progress>
+              </td>
+              <td>{{ state.epoch }} / {{ state.epochs }}</td>
+              <td>{{ state.step }} / {{ state.steps ?? '—' }}</td>
+              <td>{{ fmt(state.losses.at(-1)?.loss, 6) }}</td>
+              <td>
+                {{
+                  state.reload ? state.reload.count + ' 窗 · 最大偏差 ' + state.reload.distance : '—'
+                }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p v-for="[, state] in steps.filter(([, v]) => v.error)" role="alert">{{ state.error }}</p>
+      <template v-if="s.losses.length">
+        <Pane title="Fast-RUA 学习动态" :name="s.id + '-loss'" graphic>
+          <template #tools><button class="textbtn" @click="exportSteps">逐步 CSV</button></template>
+          <Plate :panels="curves(s)" :columns="3" />
+          <template #caption
+            >训练均方误差及各轮验证误差。坐标以各轴画幅归一化，数值越小越接近图像观测。</template
+          ></Pane
+        >
+      </template>
+      <details :open="topic === 'training'">
+        <summary>逐轮数据及实验配置</summary>
+        <p class="notation">
+          Fast-RUA-4B-SFT · Seed {{ s.seed }} · LoRA {{ s.lora?.toLocaleString() }} 个可训练参数 · Batch
+          1 · 训练 {{ s.train }} 窗 · 验证 {{ s.validation }} 窗
+        </p>
+        <div class="study-scroll">
+          <table class="research-table">
+            <thead>
+              <tr>
+                <th>Epoch</th>
+                <th>Step</th>
+                <th>平均 Loss</th>
+                <th>ADE</th>
+                <th>FDE</th>
+                <th>独立无图 ADE</th>
+                <th>推理去图 ADE</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(item, i) in s.history" :key="item.epoch">
+                <th>{{ item.epoch }}</th>
+                <td>{{ item.step }}</td>
+                <td>{{ fmt(item.loss, 6) }}</td>
+                <td>{{ fmt(item.model.ade, 5) }}</td>
+                <td>{{ fmt(item.model.fde, 5) }}</td>
+                <td>{{ fmt(s.control?.history?.[i]?.model.ade, 5) }}</td>
+                <td>{{ fmt(item.without.ade, 5) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p v-if="s.gradients" class="notation">
+          首步梯度范数　LoRA {{ fmt(s.gradients.LoRA, 4) }}　历史投影
+          {{ fmt(s.gradients.history, 4) }}　时间查询 {{ fmt(s.gradients.time, 4) }}　位置头
+          {{ fmt(s.gradients.readout, 4) }}
+        </p>
+      </details>
+    </template>
+    <template v-if="p && current && r">
+      <div class="agent-row">
+        <h3>验证集表现</h3>
+        <label
+          >报告轮次
+          <select v-model.number="epoch" aria-label="报告轮次">
+            <option :value="0">跟随最新轮</option>
+            <option v-for="h in s.history" :value="h.epoch">Epoch {{ h.epoch }}</option>
+          </select></label
+        >
+        <button v-if="!short" class="textbtn" @click="downloadJson(s.id + '-epoch-' + n, p)">
+          导出预测
+        </button>
+      </div>
+      <div class="study-scroll">
+        <table class="research-table">
+          <thead>
+            <tr>
+              <th>Epoch {{ n }} · {{ p.rows.length }} 窗</th>
+              <th>训练图</th>
+              <th>推理图</th>
+              <th>ADE</th>
+              <th>FDE</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(name, k) in methods" :key="k" :class="{ selected: k === 'model' }">
+              <th>{{ name }}</th>
+              <td>{{ k === 'still' ? '—' : k === 'control' ? '无' : '有' }}</td>
+              <td>{{ k === 'model' ? '有' : '无' }}</td>
+              <td>{{ fmt(scores[k]?.ade, 5) }}</td>
+              <td>{{ fmt(scores[k]?.fde, 5) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="notation">
+        本轮 ADE 最低的是{{ methods[ranking[0]] }}，FDE 最低的是{{ methods[bestEndpoint] }}。{{
+          scores.model.ade >= scores.still.ade
+            ? '图条件模型尚未超过末点持有基线。'
+            : '图条件模型在本轮的平均位置误差低于末点持有。'
+        }}{{
+          scores.control ? '独立无图模型从相同基座重新训练。' : ''
+        }}推理去图复用图条件权重，路径文字及其占用的上下文长度同时改变。
+      </p>
+      <p class="notation" v-if="!short">
+        逐窗比较中，图条件 ADE 低于末点持有的有 {{ wins('still') }} / {{ p.rows.length }} 窗<template
+          v-if="p.rows.every((x) => x.control)"
+          >，低于独立无图的有 {{ wins('control') }} / {{ p.rows.length }} 窗</template
+        >。持有误差最大的窗口
+        <button class="textbtn" @click="key = strongestHoldError.code">
+          {{ strongestHoldError.code }}
+        </button>
+        中，持有 ADE 为 {{ fmt(strongestHoldError.still.ade, 5) }}，图条件为
+        {{ fmt(strongestHoldError.model.ade, 5) }}。少数大幅运动可影响总体均值。
+      </p>
+      <template v-if="!short">
+        <div class="agent-row">
+          <label
+            >验证窗口
+            <select :value="current.code" @change="key = $event.target.value" aria-label="验证窗口">
+              <option v-for="v in p.rows" :value="v.code">{{ v.code }}</option>
+            </select></label
+          >
+          <span>ADE {{ fmt(current.model.ade, 5) }}　FDE {{ fmt(current.model.fde, 5) }}</span>
+          <button class="textbtn" @click="sample">回看证据</button>
+        </div>
+        <Pane title="后段轨迹重建" :name="current.code + '-e' + n" graphic>
+          <Plate :panels="path" :columns="2" />
+          <template #caption
+            >{{ current.code }} · 观测前 32 点，预测后 32
+            点。平面图按图像方向显示，时序图保留原片时间。</template
+          >
+        </Pane>
+        <details :open="topic === 'results'">
+          <summary>逐窗误差</summary>
+          <div class="study-scroll">
+            <table class="research-table">
+              <thead>
+                <tr>
+                  <th>窗口</th>
+                  <th>ADE</th>
+                  <th>FDE</th>
+                  <th>独立无图 ADE</th>
+                  <th>推理去图 ADE</th>
+                  <th>持有 ADE</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="item in p.rows" :class="{ selected: item.code === current.code }">
+                  <td>
+                    <button class="textbtn" @click="key = item.code">{{ item.code }}</button>
+                  </td>
+                  <td>{{ fmt(item.model.ade, 5) }}</td>
+                  <td>{{ fmt(item.model.fde, 5) }}</td>
+                  <td>{{ fmt(item.control?.ade, 5) }}</td>
+                  <td>{{ fmt(item.without.ade, 5) }}</td>
+                  <td>{{ fmt(item.still.ade, 5) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
+      </template>
+      <p class="notation">
+        验证窗来自
+        {{ new Set(g.rows.filter((x) => x.split === 'validation').map((x) => x.sha256)).size }}
+        部原片。单一随机种子，未设置独立测试集。误差以光流估计为参照，不能据此推断实际焊枪尖端精度。
+      </p>
+    </template>
+  </template>
+</template>
+<style scoped>
+progress {
+  width: clamp(54px, 8vw, 160px);
+  height: 10px;
+  accent-color: var(--blue);
+}
+.agent-row h3 {
+  margin: 0 auto 0 0;
+}
+</style>

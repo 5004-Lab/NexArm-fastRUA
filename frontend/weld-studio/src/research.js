@@ -143,18 +143,12 @@ export async function* simulate(body, signal) {
   }
 }
 export async function load(id = '') {
-  const [data, report] = await Promise.all([
-    request('overview', { scope: 'video' }),
-    request('discovery', id ? { id } : {}),
-  ])
+  const data = await request('overview', { scope: 'video' })
   studio.overview = markRaw(data)
-  studio.report = report ? markRaw(report) : null
+  studio.report = null
   studio.version = id
   if (!data.clips.some((v) => v.id === studio.clip)) {
-    studio.clip =
-      [...(report?.clips || [])].sort((a, b) => b.segments.length - a.segments.length)[0]?.id ||
-      data.clips[0]?.id ||
-      ''
+    studio.clip = data.clips[0]?.id || ''
   }
 }
 export async function loadModel(name) {
@@ -204,6 +198,7 @@ export const jobLabels = {
   ppo: '残差策略训练',
   discover: '经验发现',
   extract: '重新跟踪',
+  agent_train: '图条件动作学习',
   video_train: 'Fast-RUA 轨迹训练',
 }
 export async function submit(body) {
@@ -230,7 +225,10 @@ export async function poll() {
     const done = jobs.recent.find((x) => x.id === studio.busy?.id)
     if (done) {
       recent.value = done
-      if (done.status === 'complete' && !['pilot', 'recognize', 'video_train'].includes(done.job)) {
+      if (
+        done.status === 'complete' &&
+        !['pilot', 'recognize', 'video_train', 'agent_train'].includes(done.job)
+      ) {
         await load(['extract', 'discover'].includes(done.job) ? '' : studio.version)
         if (done.job === 'train') await loadModel(done.output)
         if (done.job === 'ppo' || done.job === 'generate') {

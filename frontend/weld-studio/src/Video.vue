@@ -319,7 +319,8 @@ watch(page, () => {
 const inset = computed(() =>
   matte.value ? 'inset(' + matte.value.y * 100 + '% ' + matte.value.x * 100 + '%)' : 'none',
 )
-function loaded() {
+function loaded(event) {
+  if (!video.value || event.currentTarget !== video.value) return
   width.value = video.value.videoWidth
   height.value = video.value.videoHeight
   if (studio.seek?.id === studio.clip) goTo(studio.seek.time)
@@ -384,7 +385,7 @@ async function extract(auto = false) {
         <div class="dock-title">
           <b>{{ selected ? '视频 ' + currentNumber : '视频预览' }}</b>
           <div v-if="selected" class="preview-actions">
-            <button @click="motionLink" class="textbtn">手法识别</button>
+            <button @click="motionLink" class="textbtn">研究样本</button>
             <a
               :href="url('video', { id: selected })"
               :download="currentNumber + '.mp4'"

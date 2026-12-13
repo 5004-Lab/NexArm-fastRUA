@@ -151,6 +151,12 @@ class Studio:
 
             result = scenes.report(rec, uid)
             return h.reply(dict(result, document=document(result)))
+        if page == "agent-study":
+            from .agent_runs import get as agent_study
+
+            return h.reply(
+                agent_study(rec, uid, q.get("part", "state"), q.get("epoch", ""))
+            )
         if page == "video-loop":
             from .video_runs import get, frame
 
@@ -373,6 +379,14 @@ class Generate(Operation):
     right: float = Field(gt=0.05, lt=0.95)
 
 
+class AgentTrain(BaseModel):
+    rebuild: bool = False
+    model_config = ConfigDict(extra="forbid")
+    job: Literal["agent_train"]
+    corpus: str = Field(pattern="^WLD-AGENT-[0-9]+$")
+    epochs: int = Field(default=8, ge=1, le=50)
+
+
 class VideoTrain(BaseModel):
     model_config = ConfigDict(extra="forbid")
     job: Literal["video_train"]
@@ -576,10 +590,12 @@ def create_app(
             | Tune
             | Reinforce
             | Pilot
-            | VideoTrain,
+            | VideoTrain
+            | AgentTrain,
         ):
             if not studio.research and body.job not in (
                 "video_train",
+                "agent_train",
                 "extract",
                 "discover",
                 "recognize",

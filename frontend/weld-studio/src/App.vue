@@ -9,49 +9,26 @@ import {
   nextTick,
   watch,
 } from 'vue'
-import { studio, submit, load, poll, url, recent, videoNo } from './research.js'
+import { studio, load, poll, recent, videoNo, url } from './research.js'
 import { compareVideo } from './videoNumbers.js'
 import Video from './Video.vue'
-const VideoStudy = defineAsyncComponent(() => import('./VideoStudy.vue'))
-const Dataset = defineAsyncComponent(() => import('./Dataset.vue'))
-const Motion = defineAsyncComponent(() => import('./Motion.vue'))
+const AgentStudy = defineAsyncComponent(() => import('./AgentStudy.vue'))
+const Literature = defineAsyncComponent(() => import('./Literature.vue'))
 import StudyMethods from './StudyMethods.vue'
 import { sections } from './methodBank.js'
-import StudySummary from './StudySummary.vue'
 import './article.css'
-const Evaluation = defineAsyncComponent(() => import('./Evaluation.vue'))
 const introductions = ['perception', 'discovery', 'generation']
-const chapterNumbers = ['III', 'IV', 'V']
+const chapterNumbers = ['IV', 'V', 'VI']
 
 const modules = [
-  {
-    short: '行为识别',
-    title: '基于多模态时序感知的操作行为识别方法',
-    steps: [
-      ['recognition', '多模态操作片段定位', Motion],
-      ['trajectory', '运枪轨迹时序提取', Motion],
-      ['techniques', '操作手法模式识别', Motion],
-    ],
-  },
-  {
-    short: '经验表征',
-    title: '基于情境关系挖掘的操作经验表征方法',
-    steps: [
-      ['detect', '操作行为特征分解'],
-      ['patterns', '情境关联规律发现'],
-      ['net', '操作经验知识图谱构建'],
-    ],
-  },
-  {
-    short: '动作生成',
-    title: '基于经验关系嵌入的连续动作生成方法',
-    steps: [
-      ['encoding', '操作经验图结构编码'],
-      ['training', 'Fast-RUA 策略学习'],
-      ['learning', '连续运动轨迹解码'],
-    ],
-  },
-]
+  ['行为识别', 'recognition', 'trajectory', 'techniques'],
+  ['经验表征', 'detect', 'patterns', 'net'],
+  ['动作生成', 'encoding', 'training', 'learning'],
+].map(([short, ...ids], i) => ({
+  short,
+  title: sections[introductions[i]][0],
+  steps: ids.map((id) => [id, sections[id][0]]),
+}))
 const chapters = computed(() => modules)
 const aliases = {
   teaching: 'recognition',
@@ -74,7 +51,8 @@ const isExperiment = computed(() => route.value === 'results')
 const introIndex = computed(() => introductions.indexOf(route.value))
 const about = computed(
   () =>
-    route.value === 'overview' || (introIndex.value >= 0 && introIndex.value < chapters.value.length),
+    ['overview', 'literature'].includes(route.value) ||
+    (introIndex.value >= 0 && introIndex.value < chapters.value.length),
 )
 const moduleSteps = computed(() => chapters.value[introIndex.value]?.steps)
 const chapter = computed(() => chapters.value[Math.max(0, chapterIndex.value)])
@@ -88,11 +66,11 @@ const library = computed(() => ['experience', 'teaching'].includes(route.value))
 const datasetPage = computed(() => route.value === 'dataset')
 const page = computed(() =>
   about.value
-    ? [route.value, sections[route.value][0]]
+    ? [route.value, sections[route.value]?.[0]]
     : datasetPage.value
-      ? ['dataset', '数据集', Dataset]
+      ? ['dataset', '数据集']
       : isExperiment.value
-        ? ['results', '实验结果', Evaluation]
+        ? ['results', '实验结果']
         : library.value
           ? [route.value, '视频资料']
           : chapter.value.steps[stepIndex.value],
@@ -101,13 +79,16 @@ const topic = computed(() => page.value[0])
 const method = computed(() => sections[topic.value])
 const number = computed(
   () =>
-    ({ overview: 'I', dataset: 'II', results: 'VI' })[topic.value] ||
+    ({ overview: 'I', literature: 'II', dataset: 'III', results: 'VII' })[topic.value] ||
     (about.value
       ? chapterNumbers[introIndex.value]
       : chapterNumbers[Math.max(0, chapterIndex.value)] + '.' + (stepIndex.value + 1)),
 )
 const heading = computed(
-  () => method.value?.[0] || (topic.value === 'teaching' ? '教学视频' : '研究片段'),
+  () =>
+    method.value?.[0] ||
+    (topic.value === 'literature' ? '文献综述' : null) ||
+    (topic.value === 'teaching' ? '教学视频' : '研究片段'),
 )
 const chapterActive = (i) => introIndex.value === i || chapterIndex.value === i
 function readTab() {
@@ -140,11 +121,33 @@ function go() {
 }
 watch(heading, (item) => (document.title = item + ' · Weld-RUA'), { immediate: true })
 const err = ref(''),
-  uploading = ref(''),
-  submitted = ref(false),
-  files = ref([]),
   drawer = ref(false)
-const locked = computed(() => !!studio.busy || !!uploading.value || submitted.value)
+const files = ref([]),
+  uploading = ref(false)
+async function upload(e) {
+  const batch = Array.from(e.target.files)
+  e.target.value = ''
+  files.value = []
+  uploading.value = true
+  try {
+    for (const file of batch) {
+      const res = await fetch(url('upload', { name: file.name }), {
+        method: 'POST',
+        body: file,
+        headers: { 'X-Weld-Key': studio.overview.key, 'Content-Type': 'application/octet-stream' },
+      })
+      const data = await res.json()
+      if (!res.ok) throw Error(data.error || '上传失败')
+      files.value.push(data.id)
+    }
+    await load()
+    if (files.value.length) studio.clip = files.value[0]
+  } catch (ex) {
+    err.value = ex.message
+  } finally {
+    uploading.value = false
+  }
+}
 const teaching = computed(() => studio.overview?.clips.filter((c) => c.dataset === 'teaching') || [])
 const isTeaching = computed(() => teaching.value.some((r) => r.id === studio.clip))
 const initialLink = new URLSearchParams(location.search)
@@ -182,55 +185,6 @@ watch([hash, () => studio.overview], ([route, data], [, prior]) => {
     numbered[0].id
 })
 let timer
-async function run() {
-  if (submitted.value || studio.busy) return
-  submitted.value = true
-  try {
-    err.value = ''
-    recent.value = null
-    await submit({ job: 'discover' })
-  } catch (e) {
-    err.value = e.message
-  } finally {
-    submitted.value = false
-  }
-}
-async function upload(e) {
-  const batch = Array.from(e.target.files)
-  e.target.value = ''
-  if (!batch.length || locked.value) return
-  files.value = []
-  err.value = ''
-  let first = ''
-  try {
-    for (const [i, file] of batch.entries()) {
-      uploading.value = `导入 ${i + 1} / ${batch.length}`
-      try {
-        const res = await fetch(url('upload', { name: file.name }), {
-          method: 'POST',
-          headers: { 'X-Weld-Key': studio.overview.key, 'Content-Type': 'application/octet-stream' },
-          body: file,
-        })
-        const x = await res.json()
-        if (!res.ok) throw Error(x.error || '导入失败')
-        files.value.push(x)
-        first ||= x.id
-      } catch (ex) {
-        files.value.push({ file: file.name, error: ex.message })
-      }
-    }
-    if (first) {
-      await load()
-      studio.clip = first
-      location.hash = isTeaching.value ? 'teaching' : 'experience'
-      await run()
-    }
-  } catch (ex) {
-    err.value = ex.message
-  } finally {
-    uploading.value = ''
-  }
-}
 async function boot() {
   try {
     await load()
@@ -272,6 +226,7 @@ onErrorCaptured((e) => {
       >
       <nav aria-label="研究模块">
         <a href="#overview" :aria-current="topic === 'overview' ? 'page' : null">研究概述</a>
+        <a href="#literature" :aria-current="topic === 'literature' ? 'page' : null">文献综述</a>
         <a href="#dataset" :aria-current="datasetPage ? 'page' : null">数据集</a>
         <a
           v-for="(ch, i) in chapters"
@@ -312,8 +267,14 @@ onErrorCaptured((e) => {
             :aria-current="topic === 'overview' ? 'page' : null"
             ><b>I</b>研究概述</a
           >
+          <a
+            class="experiment-entry"
+            href="#literature"
+            :aria-current="topic === 'literature' ? 'page' : null"
+            ><b>II</b>文献综述</a
+          >
           <a class="experiment-entry" href="#dataset" :aria-current="datasetPage ? 'page' : null"
-            ><b>II</b>数据集构建</a
+            ><b>III</b>数据集构建</a
           >
           <div v-for="(ch, i) in chapters" :key="ch.title" class="tocgroup">
             <a
@@ -336,7 +297,7 @@ onErrorCaptured((e) => {
             >
           </div>
           <a class="experiment-entry" href="#results" :aria-current="isExperiment ? 'page' : null"
-            ><b>VI</b>实验结果</a
+            ><b>VII</b>实验结果</a
           >
         </nav>
       </div>
@@ -366,39 +327,36 @@ onErrorCaptured((e) => {
             >
           </nav>
         </div>
+        <Literature v-if="topic === 'literature'" />
         <StudyMethods
-          v-if="method && anchor !== 'analysis'"
+          v-else-if="method && anchor !== 'analysis'"
           :part="anchor"
           :id="topic"
           :number="number"
           :steps="moduleSteps"
         />
         <section v-else id="analysis" class="analysis">
-          <template v-if="method">
-            <p class="protocol"><b>评估设置</b>{{ method[7] }}</p>
-            <StudySummary
-              v-if="['perception', 'recognition', 'trajectory', 'techniques'].includes(topic)"
-              :topic="topic"
-              :steps="moduleSteps"
-            />
-          </template>
-          <div v-if="library || datasetPage || topic === 'recognition'" class="step-head result-head">
-            <b v-if="datasetPage">样本浏览</b>
-            <template v-if="library && !isTeaching">
-              <button class="textbtn" :disabled="locked" @click="$refs.videos.click()">
-                批量导入并分析
-              </button>
-              <input
+          <p v-if="method" class="protocol"><b>评估设置</b>{{ method[7] }}</p>
+          <div v-if="library" class="step-head result-head">
+            <template v-if="!isTeaching"
+              ><button
+                class="textbtn"
+                :disabled="uploading || !!studio.busy"
+                @click="$refs.addFiles.click()"
+              >
+                导入视频</button
+              ><input
+                ref="addFiles"
                 type="file"
-                ref="videos"
-                multiple
                 hidden
-                accept="video/*,.mkv,.mov,.avi"
+                multiple
+                accept="video/*"
                 @change="upload"
-              />
-            </template>
-            <div v-if="datasetPage" id="dataset-tools"></div>
-            <nav v-if="library || topic === 'recognition'" class="views" aria-label="数据来源">
+              /><span v-if="files.length"
+                >已导入 {{ files.length }} 个文件，当前研究批次不变</span
+              ></template
+            >
+            <nav v-if="library" class="views" aria-label="数据来源">
               <a href="#recognition/analysis" :aria-current="!library ? 'page' : null">识别结果</a>
               <a
                 v-if="studio.overview.clips.length > teaching.length"
@@ -414,24 +372,8 @@ onErrorCaptured((e) => {
               >
             </nav>
           </div>
-          <VideoStudy v-if="!page[2] && !library && topic !== 'perception'" :topic="topic" />
-          <template v-else-if="library">
-            <details v-if="files.length" :open="files.some((x) => x.error)">
-              <summary>本次导入 · {{ files.length }} 个文件</summary>
-              <div v-for="(f, i) in files" :key="i">
-                {{ f.id ? videoNo(f.id) : i + 1 }}　{{
-                  f.error || (f.duplicate ? '复用已有记录' : '已接收')
-                }}
-              </div>
-            </details>
-            <Video v-if="studio.overview.clips.length" :key="route" :tracking="false" />
-          </template>
-          <component
-            v-else-if="page[2]"
-            :is="page[2]"
-            :key="page[2] === Motion ? 'motion' : topic"
-            v-bind="page[2] === Motion ? { page: topic, title: page[1] } : {}"
-          />
+          <Video v-if="library && studio.overview.clips.length" :key="route" :tracking="false" />
+          <AgentStudy v-else-if="!library" :topic="topic" />
         </section>
       </template>
       <p v-else-if="!err" role="status">读取研究数据…</p>
