@@ -148,6 +148,10 @@ class Studio:
             )
         if page == "scene":
             return h.reply(scenes.report(rec, uid))
+        if page == "motion":
+            from .technique import report as motion_report
+
+            return h.reply(motion_report(rec, uid))
         if page == "teaching":
             return h.reply(rec.clip_list(teaching.catalog(rec.work)["clips"].values()))
         if page == "discovery":
@@ -324,6 +328,10 @@ class Note(Operation):
     primitive: Literal["advance", "weave", "pause", "lift", "orient"]
     reason: str
     reviewed: bool = False
+
+
+class Recognize(Operation):
+    job: Literal["recognize"]
 
 
 class Extract(Operation):
@@ -536,8 +544,14 @@ def create_app(
             return studio.get(resources, page, dict(request.query_params))
 
         @app.post(prefix + "job", status_code=202)
-        def start(body: Extract | Discover | Generate | Tune | Reinforce | Pilot):
-            if not studio.research and body.job not in ("extract", "discover"):
+        def start(
+            body: Extract | Discover | Recognize | Generate | Tune | Reinforce | Pilot,
+        ):
+            if not studio.research and body.job not in (
+                "extract",
+                "discover",
+                "recognize",
+            ):
                 raise ValueError("该目录未安装训练数据和模型")
             return studio.jobs.start(body.model_dump(mode="json"))
 

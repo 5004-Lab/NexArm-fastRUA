@@ -189,7 +189,22 @@ function seek(e, p) {
           >
             <path :d="'M' + (p.X(x) - 5) + ' ' + p.Y(lo) + 'h10m-5 0V' + p.Y(hi) + 'm-5 0h10'" />
           </g>
-          <circle v-if="p.marker" :cx="p.X(p.marker[0])" :cy="p.Y(p.marker[1])" r="3.8" fill="#182a39" />
+          <circle
+            v-if="p.marker"
+            :cx="p.X(p.marker[0])"
+            :cy="p.Y(p.marker[1])"
+            r="4.5"
+            :fill="p.markerColor || '#182a39'"
+          />
+          <text
+            v-if="p.empty"
+            :x="(p.left + p.right) / 2"
+            :y="(p.top + p.bottom) / 2"
+            text-anchor="middle"
+            fill="#425672"
+          >
+            {{ p.empty }}
+          </text>
         </g>
       </g>
       <g

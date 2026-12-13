@@ -10,6 +10,8 @@ export const studio = reactive({
   policy: '',
   selected: '',
   clip: '',
+  motionId: '',
+  motionIndex: 0,
   generated: '',
   history: null,
   busy: null,
@@ -187,6 +189,7 @@ export function useRecord(page, query) {
   return { data, error, loading, reload: () => refresh.value++ }
 }
 export const jobLabels = {
+  recognize: '运枪手法识别',
   pilot: '小样本训练',
   train: '联合微调',
   generate: '参考轨迹生成',
@@ -218,7 +221,7 @@ export async function poll() {
     const done = jobs.recent.find((x) => x.id === studio.busy?.id)
     if (done) {
       recent.value = done
-      if (done.status === 'complete' && done.job !== 'pilot') {
+      if (done.status === 'complete' && !['pilot', 'recognize'].includes(done.job)) {
         await load(['extract', 'discover'].includes(done.job) ? '' : studio.version)
         if (done.job === 'train') await loadModel(done.output)
         if (done.job === 'ppo' || done.job === 'generate') {

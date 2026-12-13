@@ -129,6 +129,7 @@ aside {
   line-height: 1.48;
 }
 .tocgroup .method-title {
+  text-wrap: balance;
   color: var(--navy);
   font-size: 17px;
   font-weight: 700;

@@ -1,0 +1,513 @@
+"""Pilot recognition of visible welding motions in uncalibrated teaching footage."""
+
+from __future__ import annotations
+
+import itertools
+import re
+
+import cv2
+import numpy as np
+from scipy.ndimage import gaussian_filter1d, median_filter
+from scipy.signal import find_peaks
+
+VERSION = "torch-motion-1"
+LABELS = {
+    "straight": "直线形",
+    "zigzag": "锯齿形",
+    "crescent": "月牙形",
+    "unknown": "未判定",
+}
+
+
+def arc_center(frame):
+    """Estimate luminous core centroid, requiring a bright, coloured halo.
+    No filenames, captions or source-specific regions enter the measurement.
+    """
+    h, w = frame.shape[:2]
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    # Isolated highlights and text strokes have little energy after spatial averaging.
+    core = cv2.GaussianBlur(gray, (0, 0), max(1.5, min(w, h) * 0.009))
+    _, peak, _, (x, y) = cv2.minMaxLoc(core)
+    if peak < 184:
+        return
+    r = max(10, round(0.085 * min(h, w)))
+    if min(x, y, w - x, h - y) < r // 2:
+        return
+    x0, y0 = max(0, x - r), max(0, y - r)
+    roi = frame[y0 : y + r + 1, x0 : x + r + 1]
+    b, g, red = cv2.split(roi.astype(np.float32))
+    light = gray[y0 : y + r + 1, x0 : x + r + 1]
+    halo = (np.maximum(g, b) > 114) & (np.maximum(g, b) - red > 32)
+    if halo.mean() < 0.043 or np.percentile(light, 15) > 184:
+        return
+    energy = np.clip(light.astype(float) - peak * 0.76, 0, 255)
+    _n, labels, stats, _ = cv2.connectedComponentsWithStats(
+        (energy > 0).astype(np.uint8)
+    )
+    k = labels[y - y0, x - x0]
+    if not k or stats[k, cv2.CC_STAT_AREA] < 7:
+        return
+    m = cv2.moments(energy * (labels == k))
+    return x0 + m["m10"] / m["m00"], y0 + m["m01"] / m["m00"]
+
+
+def scan(path, progress=lambda t: None):
+    from .tracking import _drift, frames
+
+    last = pt = None
+    shift = np.zeros(2)
+    points = []
+    size = None
+    second = -1
+    for t, img in frames(path):
+        if int(t) != second:
+            second = int(t)
+            progress(t)
+        h, w = img.shape[:2]
+        if size and size != (w, h):
+            raise ValueError("画面分辨率发生变化，请分段处理")
+        size = w, h
+        xy = arc_center(img)
+        if xy is None:
+            last = None
+            continue
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        delta = None
+        # In dark arc close-ups, lettering is often the only static texture.
+        if last is not None and np.mean(gray[::8, ::8] > 50) > 0.24:
+            delta = _drift(last, gray, pt)
+        if delta is not None:
+            shift += delta
+        pt = np.asarray(xy)
+        last = gray
+        points.append((t, *xy, *(pt - shift), float(delta is not None)))
+    if not size:
+        raise ValueError("视频解码失败")
+    return size, np.array(points).reshape(-1, 6)
+
+
+def text_cues(scene):
+    """Record what is explicitly named in nearby instruction, independent of the motion."""
+    keys = {
+        "straight": r"直线(?!往复|往返|度)",
+        "zigzag": r"锯齿|锯尺|之字形",
+        "crescent": r"月牙|弯月",
+        "other": r"三角形?[运摆]|三角[形型]|圆圈形|直线往[复返]",
+    }
+    cues = []
+    for channel in ("captions", "transcript"):
+        for note in scene.get(channel) or []:
+            text = note["text"]
+            if channel == "captions" and note.get("score", 1) < 0.8:
+                continue
+            labels = [k for k, expr in keys.items() if re.search(expr, text)]
+            if len(labels) != 1 or re.search(
+                "不用|不建议|不要|不需要|不适合|放弃|还是用|或者|也可以|不能|不采用|不选|如果|区别|更换|改为",
+                text,
+            ):
+                continue
+            cues.append(
+                {
+                    "source": channel,
+                    "label": labels[0],
+                    "text": text,
+                    "start": note["start"],
+                    "end": note["end"],
+                }
+            )
+    return cues
+
+
+def context(cues, a, b):
+    ranked = []
+    for c in cues:
+        gap = max(0, a - c["end"], c["start"] - b)
+        if gap > 25 or c["start"] > b + 1:
+            continue
+        # ASR spans can contain long introductions. Prefer a short local caption.
+        rank = (
+            gap
+            + (4 if c["source"] == "transcript" else 0)
+            + 0.18 * (c["end"] - c["start"])
+        )
+        ranked.append((rank, c))
+    ranked.sort(key=lambda z: z[0])
+    if not ranked:
+        return None
+    cue = ranked[0][1]
+    if any(c["label"] != cue["label"] and r <= ranked[0][0] + 2 for r, c in ranked[1:]):
+        return {**cue, "label": "ambiguous"}
+    return cue
+
+
+def turns_of(t, y, noise):
+    """Alternate significant extrema; one full period spans two traversals."""
+    r = np.ptp(np.percentile(y, [5, 95]))
+    if r < max(3, 5 * noise):
+        return []
+    turning = []
+    for sign in [1, -1]:
+        for i in find_peaks(sign * y, prominence=max(0.33 * r, 3 * noise, 1.5))[0]:
+            turning.append((int(i), sign))
+    selected = []
+    for i, sign in sorted(turning):
+        if selected and selected[-1][1] == sign:
+            if sign * y[i] > sign * y[selected[-1][0]]:
+                selected[-1] = (i, sign)
+        elif not selected or t[i] - t[selected[-1][0]] >= 0.14:
+            selected.append((i, sign))
+    return [i for i, _ in selected]
+
+
+def geometry(t, xy, noise):
+    # Estimate a transverse oscillation axis from motion AFTER removing linear travel.
+    # Resolve the sign of the orthogonal axis by positive net advance.
+    u = t - t.mean()
+    slope = u @ xy / (u @ u)
+    longitudinal = slope / max(1e-8, np.linalg.norm(slope))
+    residual = xy - xy.mean(axis=0) - u[:, None] * slope
+    v = np.linalg.svd(residual, full_matrices=False)[2][0]
+    axial = np.array([v[1], -v[0]])
+    if axial @ slope < 0:
+        axial = -axial
+    y = residual @ v
+    turns = turns_of(t, y, noise)
+    s = xy @ axial
+    boundaries = []
+    bows = []
+    for a, b in itertools.pairwise(turns):
+        span = y[b] - y[a]
+        if abs(span) < 1e-6:
+            continue
+        p = (y[a : b + 1] - y[a]) / span
+        central = (p >= 0.25) & (p <= 0.75)
+        if not central.any():
+            continue
+        bow = s[a : b + 1] - (s[a] + p * (s[b] - s[a]))
+        bows.append(float(np.median(bow[central]) / abs(span)))
+    for a, b, c in zip(turns, turns[1:], turns[2:]):
+        boundaries.append(
+            [a, c, 0.25 * (abs(y[b] - y[a]) + abs(y[c] - y[b])), 1 / (t[c] - t[a])]
+        )
+    periods = np.array([1 / r[3] for r in boundaries])
+    spread = np.std(periods) / np.mean(periods) if len(periods) else None
+    bend = abs(float(np.median(bows))) if bows else None
+    agreement = (
+        max(np.mean(np.array(bows) > 0), np.mean(np.array(bows) < 0)) if bows else None
+    )
+    travel = np.linalg.norm(slope) * np.ptp(t)
+    off = np.percentile(
+        abs(residual @ np.array([-longitudinal[1], longitudinal[0]])), 90
+    )
+    ratio = float(off / max(0.001, travel))
+    periodic = len(turns) >= 5 and spread < 0.34 and np.median(periods) > 0.45
+    kind = "unknown"
+    if periodic and len(bows) >= 3:
+        if bend > 0.085 and agreement >= 0.7:
+            kind = "crescent"
+        elif bend < 0.065 and np.median(np.abs(bows)) < 0.16:
+            kind = "zigzag"
+    # Slow travel should not be rejected merely because of high-frequency arc flicker.
+    coarse = gaussian_filter1d(xy, 0.29 / np.median(np.diff(t)), axis=0)
+    distance = np.linalg.norm(coarse[-1] - coarse[0])
+    directness = distance / max(
+        0.001, np.linalg.norm(np.diff(coarse, axis=0), axis=1).sum()
+    )
+    straight = travel >= max(14, 10 * noise) and ratio < 0.13 and directness > 0.70
+    if straight and not periodic:
+        kind = "straight"
+    if not periodic:
+        if travel > 2:
+            axial = longitudinal
+        turns, boundaries = [], []
+    return (
+        axial,
+        turns,
+        boundaries,
+        {
+            "shape": kind,
+            "periodic": bool(periodic),
+            "deviation": ratio,
+            "directness": directness,
+            "period_cv": spread if periodic else None,
+            "bow": bend if periodic else None,
+            "consistency": agreement if periodic else None,
+            "travel": travel,
+        },
+    )
+
+
+def decide(metrics, cue):
+    kind = metrics["shape"]
+    name = (cue or {}).get("label")
+    if name in ("ambiguous", "other"):
+        return "unknown", "讲解存在歧义或涉及其他手法"
+    if kind != "unknown":
+        if not name:
+            return kind, "轨迹形态推断"
+        if kind == name:
+            return kind, "轨迹形态和讲解一致"
+        return "unknown", "轨迹形态与讲解不一致"
+    if metrics["periodic"] and name in ("zigzag", "crescent"):
+        return name, "检测到周期摆动，依据讲解区分手法"
+    if (
+        name == "straight"
+        and not metrics["periodic"]
+        and metrics["directness"] > 0.60
+        and metrics["travel"] > 20
+        and metrics["deviation"] < 0.20
+    ):
+        return name, "检测到单向推进，讲解明确为直线"
+    return "unknown", "缺少稳定推进或重复摆动证据"
+
+
+def describe(samples, cues):
+    t = samples[:, 0]
+    raw = samples[:, 1:3]
+    support = samples[:, 5].mean() if samples.shape[1] > 5 else 0.0
+    xy = samples[:, 3:5] if support >= 0.70 else raw
+    # Resample only inside a continuous observed run.
+    step = np.median(np.diff(t))
+    n = round(np.ptp(t) / step) + 1
+    grid = np.linspace(t[0], t[-1], n)
+    pos = np.stack([np.interp(grid, t, z) for z in xy.T], axis=1)
+    med = median_filter(pos, (3, 1), mode="nearest")
+    noise = np.median(np.linalg.norm(np.diff(pos, n=2, axis=0), axis=1)) / np.sqrt(6)
+    smooth = gaussian_filter1d(med, max(0.8, 0.085 / step), axis=0, mode="nearest")
+    if np.linalg.norm(np.ptp(smooth, axis=0)) < max(11, noise * 8):
+        return
+    axis, turns, periods, metrics = geometry(grid, smooth, noise)
+    cue = context(cues, t[0], t[-1])
+    label, reason = decide(metrics, cue)
+    s, l = ((smooth - smooth[0]) @ np.array([axis, [-axis[1], axis[0]]]).T).T
+    v = np.gradient(s, grid)
+    speed = np.hypot(v, np.gradient(l, grid))
+    # A transverse reversal alone is not a dwell. Require sustained low planar speed.
+    threshold = 0.20 * np.percentile(speed, 75)
+    near = np.flatnonzero(np.diff(np.r_[0, (speed <= threshold).astype(int), 0]))
+    hold = np.zeros(n)
+    stops = []
+    for left, right in near.reshape(-1, 2):
+        duration = grid[right - 1] - grid[left]
+        if duration >= 0.20:
+            hold[left:right] = grid[left:right] - grid[left]
+            stops.append([grid[left], grid[right - 1]])
+    cycles = [[grid[a], grid[b], amp, hz] for a, b, amp, hz in periods]
+    features = {
+        "advance": (s[-1] - s[0]) / np.ptp(grid),
+        "amplitude": np.median([p[2] for p in cycles]) if cycles else None,
+        "frequency": np.median([p[3] for p in cycles]) if cycles else None,
+        "dwell": sum(b - a for a, b in stops),
+    }
+    return {
+        "start": t[0],
+        "end": t[-1],
+        "label": label,
+        "reason": reason,
+        "cue": cue,
+        "evidence": {
+            **metrics,
+            "threshold": threshold,
+            "observations": len(t),
+            "noise": noise,
+            "support": support,
+            "corrected": bool(support >= 0.70),
+        },
+        "features": features,
+        "turns": grid[turns].round(4).tolist(),
+        "cycles": np.round(cycles, 4).tolist(),
+        "stops": np.round(stops, 4).tolist(),
+        "trace": np.column_stack([grid, s, l, v, hold]).round(4).tolist(),
+        "observed": np.column_stack([samples[:, :3], xy - xy[0] + raw[0]])
+        .round(4)
+        .tolist(),
+    }
+
+
+def analyze(size, points, scene):
+    cues = text_cues(scene)
+    segments = []
+    d = np.diff(points, axis=0)
+    gaps = (d[:, 0] > 0.24) | (np.linalg.norm(d[:, 1:3], axis=1) > 0.095 * min(size))
+    for run in np.split(points, np.flatnonzero(gaps) + 1):
+        if len(run) < 28:
+            continue
+        # Restrict estimates to local windows so different techniques can coexist.
+        count = int(np.ceil(np.ptp(run[:, 0]) / 12))
+        for q in np.array_split(run, count):
+            if len(q) < 28 or np.ptp(q[:, 0]) < 2.6:
+                continue
+            part = describe(q, cues)
+            if part:
+                views = [
+                    w
+                    for w in scene.get("windows", [])
+                    if w.get("text")
+                    and w["start"] < part["end"]
+                    and w["end"] > part["start"]
+                ]
+                if views:
+                    w = max(
+                        views,
+                        key=lambda w: (
+                            min(w["end"], part["end"]) - max(part["start"], w["start"])
+                        ),
+                    )
+                    part["view"] = {
+                        field: w.get(field)
+                        for field in (
+                            "start",
+                            "end",
+                            "scene",
+                            "activity",
+                            "text",
+                            "action",
+                        )
+                    }
+                    if w.get("activity") in ("展示", "讲解", "无关") and not any(
+                        v.get("activity") == "操作" for v in views
+                    ):
+                        part.update(label="unknown", reason="画面解读未发现实际操作")
+                segments.append(part)
+    return segments
+
+
+def outputs(rec):
+    return rec.work / "motion" / VERSION
+
+
+def report(rec, uid=""):
+    from ..files import key, read
+
+    rows = rec.clips()
+    folder = outputs(rec)
+    if uid:
+        row = rows[key(uid)]
+        path = folder / (uid + ".json")
+        if not path.is_file():
+            return None
+        result = read(path)
+        return result if result["sha256"] == row["sha256"] else None
+    # Load only the light summaries when browsing the sample list.
+    index = []
+    for path in sorted((folder / "index").glob("*.json")):
+        r = read(path)
+        if r["id"] in rows and r["sha256"] == rows[r["id"]]["sha256"]:
+            index.append(r)
+    return {"labels": LABELS, "version": VERSION, "clips": index}
+
+
+def speed_notices(rec, video, parts):
+    """Run the optional OCR dependency in isolation. Never infer unedited time."""
+    import json
+    import os
+    import subprocess
+    import sys
+
+    if not parts:
+        return
+    for item in parts:
+        item["timing"] = {"samples": 0, "marks": []}
+    dependencies = rec.study / "00_protocol" / "models" / "ocr-deps"
+    if not dependencies.is_dir():
+        return
+    try:
+        process = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "nexarm_fastrua.weld_rua.studio.motion_speed",
+                str(video),
+            ],
+            input=json.dumps([[s["start"], s["end"]] for s in parts]),
+            env=dict(
+                os.environ,
+                PYTHONPATH=str(dependencies)
+                + os.pathsep
+                + os.environ.get("PYTHONPATH", ""),
+            ),
+            text=True,
+            capture_output=True,
+            check=True,
+            timeout=60 + len(parts) * 8,
+        )
+        results = json.loads(process.stdout.strip().splitlines()[-1])
+        for part, timing in zip(parts, results, strict=True):
+            part["timing"] = timing
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        import logging
+
+        logging.getLogger(__name__).warning("倍速提示 OCR 不可用", exc_info=True)
+
+
+def run(rec, uid, update=lambda **kw: None):
+    from ..files import key, save
+    from . import scenes
+
+    row = rec.clips()[key(uid)]
+    video = rec.video(uid, row)
+    total = float(row["end"] - row["start"])
+
+    def tick(t):
+        update(stage="track", step=int(t), total=round(total), second=t)
+
+    size, points = scan(video, tick)
+    update(stage="classify", step=round(total), total=round(total))
+    text = scenes.report(rec, uid)
+    parts = analyze(size, points, text)
+    update(stage="timing")
+    speed_notices(rec, video, parts)
+    brief = {
+        "id": uid,
+        "title": row.get("title") or uid,
+        "sha256": row["sha256"],
+        "size": size,
+        "version": VERSION,
+        "seconds": total,
+        "timebase": "video_pts_seconds",
+        "detected": len(points),
+        "segments": [
+            {k: s[k] for k in ("start", "end", "label", "reason", "features", "timing")}
+            for s in parts
+        ],
+    }
+    directory = outputs(rec)
+    save(
+        directory / (uid + ".json"),
+        {
+            **brief,
+            "segments": parts,
+            "scene_version": text.get("version"),
+            "observed_columns": [
+                "t_s",
+                "x_px",
+                "y_px",
+                "corrected_x_px",
+                "corrected_y_px",
+            ],
+            "trace_columns": ["t_s", "s_px", "d_px", "advance_px_s", "dwell_elapsed_s"],
+            "cycles_columns": ["start_s", "end_s", "amplitude_px", "frequency_hz"],
+        },
+    )
+    save(directory / "index" / (uid + ".json"), brief)
+    return uid
+
+
+if __name__ == "__main__":
+    import argparse
+
+    from .records import Records
+
+    parser = argparse.ArgumentParser(
+        description="Recognize motion in registered recordings"
+    )
+    parser.add_argument("ids", nargs="+")
+    args = parser.parse_args()
+    rec = Records()
+    for uid in args.ids:
+        run(rec, uid)
+        print(
+            uid,
+            [(round(p["start"], 1), p["label"]) for p in report(rec, uid)["segments"]],
+            flush=True,
+        )

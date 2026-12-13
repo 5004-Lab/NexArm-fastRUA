@@ -6,7 +6,7 @@ import Pane from './Pane.vue'
 import Plate from './Plate.vue'
 import ForceGraph from './ForceGraph.vue'
 
-const props = defineProps({ report: Object })
+const props = defineProps({ report: Object, part: String })
 const emit = defineEmits(['seek'])
 const modeIndex = ref(0),
   page = ref(0),
@@ -136,7 +136,7 @@ function seek(node) {
 }
 </script>
 <template>
-  <section class="chapter" id="patterns">
+  <section class="chapter" id="patterns" v-if="part === 'patterns'">
     <h3>跨视频模式归纳</h3>
     <div class="tablebox">
       <table>
@@ -219,7 +219,7 @@ function seek(node) {
     </template>
     <p v-else>当前没有在多部独立原片中重复出现的动作模式。</p>
   </section>
-  <section class="chapter" id="net" v-if="clip">
+  <section class="chapter" id="net" v-if="clip && part === 'net'">
     <h3>时序经验图谱</h3>
     <div class="controls">
       <select aria-label="图谱片段" :value="clip.id" @change="studio.clip = $event.target.value">

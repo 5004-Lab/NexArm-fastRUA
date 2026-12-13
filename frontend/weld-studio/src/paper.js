@@ -55,18 +55,27 @@ export function graduations(data, axis, bounds, n, integer = false) {
 }
 export function layout(panel, w, h, compact) {
   const list = panel.lines.map((s, i) => ({ ...series(s.name, s.data, i), ...s }))
-  const x = graduations(list, 0, panel.domain, panel.integer ? 7 : compact ? 4.25 : 7, panel.integer)
+  let x = graduations(list, 0, panel.domain, panel.integer ? 7 : compact ? 4.25 : 7, panel.integer)
   if (panel.xticks) x.ticks = panel.xticks
   const lower = (panel.bars || []).flatMap(([a, b, c]) => [
     [a, b],
     [a, c],
   ])
-  const y = graduations([...list, { data: lower }], 1, panel.limits, 4.5)
+  let y = graduations([...list, { data: lower }], 1, panel.limits, 4.5)
   const longest = Math.max(3, ...y.ticks.map((t) => t.label.length))
   const left = Math.max(compact ? 75 : 82, 43 + longest * 8.7)
   const right = w - (compact ? 20 : 28),
     bottom = h - (compact ? 54 : 62),
     top = panel.title ? 35 : 22
+  if (panel.equal) {
+    const perPixel = Math.max((x.hi - x.lo) / (right - left), (y.hi - y.lo) / (bottom - top))
+    const expand = (range, span) => [
+      (range.lo + range.hi - span * perPixel) / 2,
+      (range.lo + range.hi + span * perPixel) / 2,
+    ]
+    x = graduations(list, 0, expand(x, right - left), compact ? 4 : 7)
+    y = graduations(list, 1, expand(y, bottom - top), 4)
+  }
   const X = (v) => left + ((right - left) * (v - x.lo)) / (x.hi - x.lo)
   const Y = (v) => bottom - ((bottom - top) * (v - y.lo)) / (y.hi - y.lo)
   const paths = list.map((s) => {

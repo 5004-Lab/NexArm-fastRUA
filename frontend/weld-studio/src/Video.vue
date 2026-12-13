@@ -391,6 +391,18 @@ async function extract(auto = false) {
         <button @click="next(-1)" :disabled="!clips.length" aria-label="上一段">上一段</button
         ><button @click="next(1)" :disabled="!clips.length" aria-label="下一段">下一段</button>
       </div>
+      <a
+        v-if="selected"
+        href="#recognition"
+        class="btn"
+        @click="
+          () => {
+            studio.motionId = selected
+            studio.motionIndex = -1
+          }
+        "
+        >运枪手法识别</a
+      >
     </div>
   </div>
   <p v-if="!clips.length">

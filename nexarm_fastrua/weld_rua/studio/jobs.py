@@ -83,7 +83,15 @@ class Jobs:
 
     def start(self, body):
         job = body.get("job")
-        if job not in ("extract", "discover", "generate", "train", "pilot", "ppo"):
+        if job not in (
+            "extract",
+            "discover",
+            "recognize",
+            "generate",
+            "train",
+            "pilot",
+            "ppo",
+        ):
             raise ValueError("未知研究操作")
         with self.lock:
             if self.active is not None:
@@ -145,6 +153,11 @@ class Jobs:
             )
 
     def execute(self, body, stamp, directory):
+        if body["job"] == "recognize":
+            from .technique import run
+
+            return run(self.rec, body["id"], self.update)
+
         from ..experience.graph import CONDITIONS, GEOMETRIES
 
         rec = self.rec

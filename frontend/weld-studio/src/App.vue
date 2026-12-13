@@ -13,83 +13,74 @@ import { studio, fmt, submit, load, poll, url, recent, downloadJson, jobLabels }
 import Video from './Video.vue'
 import Patterns from './Patterns.vue'
 import Process from './Process.vue'
-const Pilot = defineAsyncComponent(() => import('./Pilot.vue'))
 const Learning = defineAsyncComponent(() => import('./Learning.vue'))
 const Training = defineAsyncComponent(() => import('./Training.vue'))
-const Transfer = defineAsyncComponent(() => import('./Transfer.vue'))
-const Experiments = defineAsyncComponent(() => import('./Experiments.vue'))
+const Motion = defineAsyncComponent(() => import('./Motion.vue'))
 const Legacy = defineAsyncComponent(() => import('./Legacy.vue'))
 
 const modules = [
   {
-    short: '经验表征',
-    title: '基于时序模式发现的操作经验表征方法',
-    goal: '识别跨情境重复出现的焊工操作模式',
-    problem: '动作边界模糊，遮挡和反光干扰观测',
-    input: '焊接画面、原声讲解、时间戳',
-    output: '动作基元、时序特征、操作经验图谱',
+    short: '行为识别',
+    title: '基于多模态时序感知的操作行为识别方法',
+    goal: '识别直线形、锯齿形和月牙形运枪',
+    problem: '弧光遮挡、镜头运动和手法切换',
+    input: '教学视频、原声讲解、画面字幕',
+    output: '带时间戳的手法、二维轨迹、四项运动特征',
     steps: [
-      ['experience', '操作事件时序定位'],
-      ['detect', '运动轨迹分解'],
-      ['net', '操作经验图谱构建'],
+      ['recognition', '多模态操作片段定位', Motion],
+      ['trajectory', '运枪轨迹时序提取', Motion],
+      ['techniques', '操作手法模式识别', Motion],
     ],
   },
   {
-    short: '轨迹生成',
-    title: '基于关系图嵌入的连续轨迹生成方法',
-    goal: '将操作经验转化为连续的位姿序列',
-    problem: '相同操作在不同阶段的幅度和节奏不同',
+    short: '经验表征',
+    title: '基于情境关系挖掘的操作经验表征方法',
+    goal: '归纳跨示范重复出现的操作规律',
+    problem: '同一手法在不同情境下的节奏和幅度不同',
+    input: '操作情境、时序特征、专家讲解',
+    output: '候选行为模式、操作经验知识图谱',
+    steps: [
+      ['detect', '操作行为特征分解'],
+      ['patterns', '情境关联规律发现'],
+      ['net', '操作经验知识图谱构建'],
+    ],
+  },
+  {
+    short: '动作生成',
+    title: '基于经验关系嵌入的连续动作生成方法',
+    goal: '根据工件和指令生成连续动作',
+    problem: '抽象的操作经验难以转化为连续运动',
     input: '经验关系、工件图像、任务指令',
     output: '轨迹控制点、动作时长、局部参考轨迹',
     steps: [
-      ['encoding', '操作经验关系编码', Learning],
-      ['training', 'Fast-RUA 联合微调', Training],
-      ['learning', '连续轨迹样条解码', Learning],
-    ],
-  },
-  {
-    short: '技能迁移',
-    title: '基于残差强化学习的操作技能迁移方法',
-    goal: '在目标工件上复现示范中的动作特征',
-    problem: '工件形状和运动响应差异引起轨迹偏移',
-    input: '参考轨迹、工件几何、运动状态',
-    output: '残差策略、运动补偿量、三维轨迹',
-    steps: [
-      ['transfer', '工件坐标重定向', Transfer],
-      ['residual', '残差策略优化', Training],
-      ['execution', '三维轨迹误差分析', Transfer],
+      ['encoding', '操作经验图结构编码', Learning],
+      ['training', 'Fast-RUA 策略学习', Training],
+      ['learning', '连续运动轨迹解码', Learning],
     ],
   },
 ]
-const experiments = computed(() => [
-  ...(studio.overview?.legacy ? [['results', '视频轨迹预测', Legacy]] : []),
-  ['experiments', '留出工况评估', Experiments],
-  ['comparison', '策略对照', Experiments],
-  ['pilotResults', '小样本评估', Pilot],
-])
-const chapters = computed(() => modules.slice(0, studio.overview?.research ? 3 : 1))
+const experiments = computed(() =>
+  studio.overview?.legacy ? [['results', '视频轨迹预测', Legacy]] : [],
+)
+const chapters = computed(() => modules.slice(0, studio.overview?.research ? 3 : 2))
 const aliases = {
-  teaching: 'experience',
+  teaching: 'recognition',
+  experience: 'recognition',
   timeline: 'experience',
   decompose: 'detect',
-  patterns: 'net',
   pairs: 'encoding',
   workpiece: 'encoding',
   decode: 'learning',
   prediction: 'learning',
-  mapping: 'transfer',
-  policy: 'execution',
-  target: 'transfer',
+  pilot: 'training',
 }
-const hash = ref(location.hash.slice(1) || 'experience')
-const route = computed(() => aliases[hash.value] || hash.value)
-const stepId = computed(() => (route.value === 'pilot' ? 'training' : route.value))
+const hash = ref(location.hash.slice(1) || 'recognition')
+const route = computed(() => (hash.value === 'timeline' ? 'experience' : hash.value))
+const stepId = computed(() => aliases[route.value] || route.value)
 const chapterIndex = computed(() =>
   chapters.value.findIndex((c) => c.steps.some((p) => p[0] === stepId.value)),
 )
-const isExperiment = computed(
-  () => studio.overview?.research && experiments.value.some((p) => p[0] === route.value),
-)
+const isExperiment = computed(() => experiments.value.some((p) => p[0] === route.value))
 const chapter = computed(() => chapters.value[Math.max(0, chapterIndex.value)])
 const stepIndex = computed(() =>
   Math.max(
@@ -97,18 +88,19 @@ const stepIndex = computed(() =>
     chapter.value.steps.findIndex((p) => p[0] === stepId.value),
   ),
 )
+const library = computed(() => ['experience', 'teaching'].includes(route.value))
 const page = computed(() =>
   isExperiment.value
     ? experiments.value.find((p) => p[0] === route.value)
-    : route.value === 'pilot' && chapterIndex.value === 1
-      ? ['pilot', '小样本训练', Pilot]
+    : library.value
+      ? [route.value, '视频资料']
       : chapter.value.steps[stepIndex.value],
 )
 const linkToJob = computed(
   () =>
     ({
       train: 'training',
-      ppo: 'residual',
+      recognize: 'recognition',
       pilot: 'pilot',
       generate: 'learning',
       discover: 'experience',
@@ -122,7 +114,7 @@ function position() {
 function go() {
   err.value = ''
   drawer.value = false
-  hash.value = location.hash.slice(1) || 'experience'
+  hash.value = location.hash.slice(1) || 'recognition'
   nextTick(position)
 }
 watch(page, (item) => (document.title = item[1] + ' · Weld-RUA'), { immediate: true })
@@ -229,6 +221,10 @@ async function boot() {
     await load()
     const id = new URLSearchParams(location.search).get('clip')
     const item = studio.overview.clips.find((r) => r.id === id)
+    if (item && !library.value && chapterIndex.value === 0) {
+      studio.motionId = id
+      studio.motionIndex = -1
+    }
     if (item && (item.dataset === 'teaching') === (hash.value === 'teaching')) studio.clip = id
     await poll()
     timer = setInterval(poll, 1100)
@@ -260,7 +256,7 @@ onErrorCaptured((e) => {
 <template>
   <header class="masthead">
     <div class="wrap headrow">
-      <a class="wordmark" href="#experience">Weld<span>-RUA</span></a>
+      <a class="wordmark" href="#recognition">Weld<span>-RUA</span></a>
       <nav aria-label="研究模块">
         <a
           v-for="ch in chapters"
@@ -270,7 +266,7 @@ onErrorCaptured((e) => {
           >{{ ch.short }}</a
         >
         <a
-          v-if="studio.overview?.research"
+          v-if="experiments.length"
           :href="'#' + experiments[0][0]"
           :aria-current="isExperiment ? 'page' : null"
           >实验结果</a
@@ -279,8 +275,8 @@ onErrorCaptured((e) => {
       <a
         v-if="studio.overview?.research"
         class="trace-access"
-        :href="job && !isVideoJob ? '#' + linkToJob : '#pilot'"
-        >{{ job && !isVideoJob ? '训练进行中' : '训练追踪' }}</a
+        :href="job && !isVideoJob && job.job !== 'recognize' ? '#' + linkToJob : '#training'"
+        >{{ job && !isVideoJob && job.job !== 'recognize' ? '训练进行中' : '训练追踪' }}</a
       >
       <button class="hamburger textbtn" :aria-expanded="drawer" @click="drawer = !drawer">
         {{ drawer ? '关闭' : '研究目录' }}
@@ -310,7 +306,7 @@ onErrorCaptured((e) => {
           </div>
           <a
             class="experiment-entry"
-            v-if="studio.overview?.research"
+            v-if="experiments.length"
             :href="'#' + experiments[0][0]"
             :aria-current="isExperiment ? 'page' : null"
             @click="drawer = false"
@@ -324,7 +320,17 @@ onErrorCaptured((e) => {
         {{ err || studio.modelError || recent?.error }}
         <button v-if="recent?.error" class="textbtn" @click="recent = null">关闭</button>
       </p>
-      <div v-if="job && (page[2] ? page[0] !== linkToJob : !isVideoJob)" class="notice" role="status">
+      <div
+        v-if="
+          job &&
+          linkToJob &&
+          (page[2]
+            ? page[0] !== linkToJob && !(page[2] === Motion && job.job === 'recognize')
+            : !isVideoJob)
+        "
+        class="notice"
+        role="status"
+      >
         <a :href="'#' + linkToJob">{{ jobLabels[job.job] }}进行中</a>
       </div>
 
@@ -355,31 +361,31 @@ onErrorCaptured((e) => {
               <span>{{ Math.max(0, chapterIndex) + 1 }}.{{ stepIndex + 1 }}</span
               >{{ chapter.steps[stepIndex][1] }}
             </h2>
-            <nav v-if="stepId === 'experience' && teaching.length" class="views" aria-label="数据来源">
+            <nav v-if="chapter === modules[0] && stepIndex === 0" class="views" aria-label="数据来源">
+              <a href="#recognition" :aria-current="!library ? 'page' : null">识别结果</a>
               <a
                 v-if="studio.overview.clips.length > teaching.length"
                 href="#experience"
-                :aria-current="!isTeaching ? 'page' : null"
+                :aria-current="library && !isTeaching ? 'page' : null"
                 >研究片段 · {{ studio.overview.clips.length - teaching.length }}</a
               >
-              <a href="#teaching" :aria-current="isTeaching ? 'page' : null"
+              <a
+                v-if="teaching.length"
+                href="#teaching"
+                :aria-current="library && isTeaching ? 'page' : null"
                 >焊接教学 · {{ teaching.length }}</a
               >
-            </nav>
-            <nav v-if="stepId === 'training'" class="views" aria-label="训练规模">
-              <a href="#training" :aria-current="page[0] === 'training' ? 'page' : null">联合训练</a>
-              <a href="#pilot" :aria-current="page[0] === 'pilot' ? 'page' : null">小样本训练</a>
             </nav>
           </div>
         </template>
         <template v-if="!page[2]">
-          <div v-if="isTeaching && stepIndex === 0" class="stats">
+          <div v-if="library && isTeaching" class="stats">
             <div v-for="[label, value] in teachingStats" :key="label">
               <span>{{ label }}</span
               ><b>{{ value }}</b>
             </div>
           </div>
-          <div v-else-if="counts && stepIndex === 0" class="stats">
+          <div v-else-if="counts && (library || stepId === 'patterns')" class="stats">
             <div
               v-for="[k, label] in [
                 ['candidates', '分析片段'],
@@ -396,7 +402,10 @@ onErrorCaptured((e) => {
           </div>
 
           <template v-if="studio.overview">
-            <div v-if="stepIndex === 2 || (stepIndex === 0 && !isTeaching)" class="controls jobs">
+            <div
+              v-if="['net', 'patterns'].includes(stepId) || (library && !isTeaching)"
+              class="controls jobs"
+            >
               <button
                 v-if="stepIndex === 0"
                 class="primary"
@@ -454,15 +463,26 @@ onErrorCaptured((e) => {
               >输入有更新，当前显示上次分析结果。</span
             >
 
-            <Video v-if="studio.overview.clips.length && stepIndex < 2" :tracking="stepIndex === 1" />
-            <Patterns v-if="stepIndex === 2 && report" :report="report" :key="report.id" @seek="seek" />
-            <p v-else-if="stepIndex === 2 && !report && !job">暂无已完成的分析记录。</p>
+            <Video
+              v-if="studio.overview.clips.length && (library || stepId === 'detect')"
+              :tracking="stepId === 'detect'"
+            />
+            <Patterns
+              v-if="['patterns', 'net'].includes(stepId) && report"
+              :part="stepId"
+              :report="report"
+              :key="report.id"
+              @seek="seek"
+            />
+            <p v-else-if="['patterns', 'net'].includes(stepId) && !report && !job">
+              暂无已完成的分析记录。
+            </p>
           </template>
         </template>
         <component
-          v-else-if="studio.history"
+          v-else-if="studio.history || page[2] === Motion"
           :is="page[2]"
-          :key="page[0]"
+          :key="page[2] === Motion ? 'motion' : page[0]"
           :page="page[0]"
           :title="page[1]"
         />
