@@ -7,9 +7,6 @@ const uid = 'sig' + useId().replace(/\W/g, '')
 const tags = computed(
   () =>
     ({
-      study: ['视频观测', '局部响应', '动作预测'],
-      dataset: ['片段 Ω', '八窗覆盖率', '特征拼接'],
-      recognition: ['亮度峰值', '连续区间', '讲解窗口'],
       trajectory: ['画面观测', '校正轨迹', '背景漂移'],
       techniques: ['直线', '锯齿', '月牙', '三角'],
       detect: ['观测', '分段拟合', '断点'],

@@ -1,6 +1,7 @@
 <script setup>
 import { onMounted, ref, computed, shallowRef } from 'vue'
 import { studio, fmt, root } from './research.js'
+import { groupInterval } from './studyMetrics.js'
 import { series } from './paper.js'
 import Pane from './Pane.vue'
 import Plate from './Plate.vue'
@@ -21,6 +22,10 @@ const scores = computed(() => {
   const i = d.scores.groups.indexOf(group.value)
   return i >= 0 ? d.scores.group_scores[i] : d.scores.mean
 })
+const uncertainty = computed(() =>
+  data.value.methods.map((_, i) => groupInterval(data.value.scores.group_scores.map((g) => g[i][0]))),
+)
+const gain = (r) => (scores.value[0][0] > 0 ? fmt((1 - r[0] / scores.value[0][0]) * 100, 1) + '%' : '—')
 const panels = computed(() => {
   const t = selected.value
   const cut = t.truth.length - t.estimates[0].tail.length
@@ -87,27 +92,11 @@ onMounted(async () => {
 <template>
   <p v-if="error" class="error" role="alert">{{ error }}</p>
   <template v-if="data">
-    <Pane title="留出视频轨迹预测">
-      <template #tools>
-        <select v-model="paper" aria-label="选择论文图">
-          <option value="WLD-F01">留出轨迹对照</option>
-          <option value="WLD-F02">预测误差分布</option>
-        </select>
-        <a v-for="format in ['svg', 'pdf', 'png']" :href="download(paper + '.' + format)" download>{{
-          format.toUpperCase()
-        }}</a>
-      </template>
-      <img :src="link('figure', paper + '.svg')" alt="留出片段预测结果" class="published" />
-    </Pane>
-    <Pane title="分量预测" graphic :name="selected.id + '-prediction'">
-      <template #tools>
-        <select aria-label="留出视频" v-model.number="trial">
-          <option v-for="(t, i) in data.trajectories" :value="i">{{ t.id }}</option>
-        </select>
-        <button class="textbtn" @click="play">回看原片</button>
-      </template>
-      <Plate :panels="panels" :columns="2" />
-    </Pane>
+    <p class="notation">
+      {{ data.trajectories.length }} 段留出轨迹，来自 {{ data.scores.groups.length }} 部原片。用前
+      {{ selected.truth.length - selected.estimates[0].tail.length }} 个点预测后
+      {{ selected.estimates[0].tail.length }} 个点，以匀速外推为基线。
+    </p>
     <div class="split">
       <h3>轨迹预测误差</h3>
       <select aria-label="误差汇总" v-model="group">
@@ -125,16 +114,54 @@ onMounted(async () => {
             <th>FDE / L</th>
             <th>DTW / 40</th>
             <th>速差</th>
+            <th v-if="group === 'all'">ADE 95% 区间</th>
+            <th>ADE 改善率</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="(row, i) in scores">
             <td>{{ data.methods[i] }}</td>
             <td v-for="v in row">{{ fmt(v, 4) }}</td>
+            <td v-if="group === 'all'">
+              {{ uncertainty[i]?.map((v) => fmt(v, 4)).join(' – ') || '—' }}
+            </td>
+            <td :class="{ decrease: i && row[0] > scores[0][0] }">{{ i ? gain(row) : '—' }}</td>
           </tr>
         </tbody>
       </table>
     </div>
+    <p class="finding" v-if="group === 'all'">
+      按原片等权汇总。95% 区间来自来源级重采样，仅作描述。改善率为负表示误差高于匀速基线。
+    </p>
+    <Pane title="留出视频轨迹预测">
+      <template #tools>
+        <select v-model="paper" aria-label="选择论文图">
+          <option value="WLD-F01">留出轨迹对照</option>
+          <option value="WLD-F02">预测误差分布</option>
+        </select>
+        <a v-for="format in ['svg', 'pdf', 'png']" :href="download(paper + '.' + format)" download>{{
+          format.toUpperCase()
+        }}</a>
+      </template>
+      <img :src="link('figure', paper + '.svg')" alt="留出片段预测结果" class="published" />
+      <template #caption>{{
+        paper === 'WLD-F01'
+          ? '实心点标记观测终点，比较留出轨迹与三种预测。'
+          : '各方法在留出片段上的预测误差分布。'
+      }}</template>
+    </Pane>
+    <Pane title="分量预测" graphic :name="selected.id + '-prediction'">
+      <template #tools>
+        <select aria-label="留出视频" v-model.number="trial">
+          <option v-for="(t, i) in data.trajectories" :value="i">{{ t.id }}</option>
+        </select>
+        <button class="textbtn" @click="play">回看原片</button>
+      </template>
+      <Plate :panels="panels" :columns="2" />
+      <template #caption
+        >片段 {{ selected.id }}。虚线为外推起点，画面中的轨迹按片段尺度 L 归一化。</template
+      >
+    </Pane>
     <h3>单步动作分类</h3>
     <div class="tablebox">
       <table>

@@ -1,6 +1,32 @@
 <script setup>
-import { useId } from 'vue'
+import { useId, ref, onMounted, onBeforeUnmount } from 'vue'
 defineProps({ stages: Array, title: String })
+const container = ref(null)
+const compact = ref(false)
+let observer
+onMounted(() => {
+  observer = new ResizeObserver(([entry]) => {
+    const w = entry.contentRect.width
+    if (w) compact.value = w < 820
+  })
+  observer.observe(container.value)
+})
+onBeforeUnmount(() => observer?.disconnect())
+const coordinates = [
+  [3, 0],
+  [289, 0],
+  [289, 140],
+  [3, 140],
+]
+function offset(i) {
+  return 'translate(' + (compact.value ? coordinates[i].join(' ') : [i * 286 + 3, 0].join(' ')) + ')'
+}
+function connector(i) {
+  if (!compact.value || i === 0) return 'M218 60H281'
+  if (i === 1) return 'M108 101V154'
+  if (i === 2) return 'M-2 60H-65'
+  return 'M108 101v26'
+}
 const uid = 'arrow' + useId().replace(/\W/g, '')
 // Original line glyphs describe operators, not recorded data.
 const glyph = {
@@ -22,9 +48,9 @@ const glyph = {
 }
 </script>
 <template>
-  <div class="diagram-scroll">
+  <div class="diagram-scroll" ref="container">
     <svg
-      viewBox="0 0 1080 104"
+      :viewBox="compact ? '0 0 508 274' : '0 0 1150 104'"
       :aria-label="title"
       role="img"
       xmlns="http://www.w3.org/2000/svg"
@@ -44,12 +70,8 @@ const glyph = {
           <path d="M0 0L8 4L0 8Z" fill="#315069" />
         </marker>
       </defs>
-      <rect width="1080" height="104" fill="white" />
-      <g
-        v-for="([name, detail, signal, icon], i) in stages"
-        :key="name"
-        :transform="'translate(' + (i * 286 + 3) + ' 0)'"
-      >
+      <rect width="100%" height="100%" fill="white" />
+      <g v-for="([name, detail, signal, icon], i) in stages" :key="name" :transform="offset(i)">
         <rect
           y="19"
           width="216"
@@ -71,16 +93,10 @@ const glyph = {
         </g>
         <text x="64" y="51" font-size="18" font-weight="600" fill="#102f49">{{ name }}</text>
         <text x="64" y="78" font-size="16" fill="#3c5871">{{ detail }}</text>
-        <path
-          v-if="i !== 3"
-          d="M218 60H281"
-          :marker-end="'url(#' + uid + ')'"
-          stroke="#315069"
-          stroke-width="1.7"
-        />
+        <path :d="connector(i)" :marker-end="'url(#' + uid + ')'" stroke="#315069" stroke-width="1.7" />
         <text
-          :x="i === 3 ? 108 : 250"
-          :y="i === 3 ? 14 : 46"
+          :x="compact ? [250, 158, -35, 158][i] : 250"
+          :y="compact ? [46, 132, 46, 121][i] : 46"
           fill="#123c57"
           text-anchor="middle"
           font-size="16"
@@ -98,8 +114,8 @@ const glyph = {
 }
 svg {
   width: 100%;
-  min-width: 800px;
+  min-width: 0;
   display: block;
-  max-height: 155px;
+  max-height: 320px;
 }
 </style>

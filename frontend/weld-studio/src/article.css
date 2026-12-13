@@ -499,3 +499,45 @@ main.article {
     min-width: 0;
   }
 }
+
+@media (max-width: 600px) {
+  .article .equation {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    padding: 5px 8px;
+    font-size: 14px;
+  }
+  .article .equation > span {
+    justify-self: end;
+    font-size: 13px;
+  }
+  .article .equation .katex {
+    font-size: 1.03em;
+  }
+  .article .equation .katex-display > .katex {
+    text-align: left;
+  }
+  .article .methods .figure:not(.wide) .figurebar {
+    margin-top: 0;
+  }
+}
+
+.toc .experiment-entry,
+.tocgroup .method-title,
+.tocgroup .method-step {
+  display: grid;
+  grid-template-columns: 2.85rem minmax(0, 1fr);
+}
+.toc .experiment-entry b,
+.tocgroup .method-title b,
+.tocgroup .method-step span {
+  font:
+    600 15px/1.45 Georgia,
+    serif;
+  color: #116396;
+}
+@media (max-width: 1310px) {
+  .toc .method-title {
+    font-size: 14px;
+  }
+}

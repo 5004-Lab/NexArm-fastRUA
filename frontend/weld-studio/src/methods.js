@@ -21,7 +21,7 @@ export const steps = {
     String.raw`\min_{D_0=0}\sum_{ij}w_{ij}^{2}\|D_i-D_j-u_{ij}\|_2^2`,
     '背景光流和 RANSAC 估计帧间位移 u。固定首帧，迭代加权求解 5 次。背景支持率达到 70% 才采用校正点。',
     String.raw`[s_t,d_t]^\top=[e,e_\perp]^\top(\tilde p_t-\tilde p_0)`,
-    '按中位时间步长插值，经过三点中值和高斯滤波，再沿推进轴及垂直轴投影。速度不超过其上四分位的 20% 且持续至少 0.20 s 时累计停留。',
+    '先从观测位置减去背景位移 D，再按中位时间步长插值，经过三点中值和高斯滤波，再沿推进轴及垂直轴投影。速度不超过其上四分位的 20% 且持续至少 0.20 s 时累计停留。',
     '背景补偿及局部投影',
   ],
   techniques: [
@@ -38,7 +38,7 @@ export const steps = {
     String.raw`J(j)=\min_{i<j}\{J(i)+{\rm SSE}_{s,d}(i,j)+\lambda\}`,
     '按端点距离和总时长归一化，对两轴联合拟合分段直线。惩罚项 λ = 5 ln(n) max(σ, 0.004)²，σ 为相对噪声。',
     String.raw`z_i=(\Delta s/\Delta\tau,\ \max d-\min d,\ \Pr(|s^\prime|<0.25))`,
-    '每段记录归一化推进率、横向极差和低速占比。它们用于跨来源比较，量纲与教学视频的四项时序量不同。',
+    'τ 为归一化时间。每段记录归一化推进率、横向极差和低速占比。它们用于跨来源比较，量纲与教学视频的四项时序量不同。',
     '变点和局部斜率',
   ],
   patterns: [
@@ -60,7 +60,7 @@ export const steps = {
   encoding: [
     '如何把不同类型的关系送入连续动作模型？',
     String.raw`M=\sum_r A_r H W_r+W_{\rm self}(H)`,
-    '使用工件、情境、阶段、动作、特征和经验六类节点。正反向关系分别传递消息，避免丢失方向。',
+    'H 为节点特征，Aᵣ 为按关系归一化的邻接矩阵。使用工件、情境、阶段、动作、特征和经验六类节点。正反向关系分别传递消息，避免丢失方向。',
     String.raw`H^{l+1}=\mathrm{LN}(H^l+\mathrm{SiLU}(M)),\quad K\in\mathbb R^{4\times48}`,
     '两层关系图卷积后，读取工件、情境、经验及七个特征节点的均值，形成四个向量并投影到语言模型前缀空间。',
     '关系聚合及前缀映射',
@@ -70,7 +70,7 @@ export const steps = {
     String.raw`\mathcal L_q=L_{\rm pos}+0.2L_{\rm diff}+0.1L_{\log T}`,
     '轨迹与一阶差分按通道尺度归一化并掩蔽缺测维度。对数时长使用 Smooth L1，避免长时段主导误差。',
     String.raw`\mathcal L=\mathcal L_q+\lambda L_{\Delta f}+0.1 L_{\rm LM}+0.025\sum L_{\rm cap}`,
-    '同组两条条件示范组成一次动作更新，经验项监督局部变化差。图文问答提供辅助梯度，AdamW 更新策略头、投影桥和 LoRA。',
+    '同一工件的两种条件示范组成一次动作更新，经验项监督局部变化差。图文问答提供辅助梯度，AdamW 更新策略头、投影桥和 LoRA。',
     '图文条件下的多任务优化',
   ],
   learning: [
@@ -84,7 +84,7 @@ export const steps = {
   results: [
     '怎样量化外推误差和模型增益？',
     String.raw`\mathrm{ADE}=\frac1N\sum_t\|\hat p_t-p_t\|_2,\quad \mathrm{FDE}=\|\hat p_N-p_N\|_2`,
-    '只统计留出后缀。视频坐标按轨迹尺度 L 归一化，p 为观测代理。末点误差单列，避免被时序均值掩盖。',
+    '视频预测只统计留出后缀。视频坐标按轨迹尺度 L 归一化，p 为观测代理。末点误差单列，避免被时序均值掩盖。',
     String.raw`\Delta_{\rm ADE}=100(1-\mathrm{ADE}_{\rm method}/\mathrm{ADE}_{\rm base})\,\%`,
     '以匀速外推作参照，正值表示误差下降。分类对照按原片整组重采样，汇报来源等权均值及区间。',
     '前缀观测和留出后缀',

@@ -24,8 +24,8 @@ export function groupInterval(values) {
   }
   draw(0, 0)
   // The enumerated distribution is discrete. Take its inverse CDF directly.
-  stats.sort((a,b)=>a-b)
-  return [0.025,0.975].map(p=>stats[Math.ceil(p*stats.length)-1])
+  stats.sort((a, b) => a - b)
+  return [0.025, 0.975].map((p) => stats[Math.ceil(p * stats.length) - 1])
 }
 export const fields = ['advance', 'amplitude', 'frequency', 'dwell']
 export function standardizer(train) {
@@ -98,6 +98,11 @@ export function evaluate(d) {
   const train = d.rows.filter((r) => r.split === 'train'),
     val = d.rows.filter((r) => r.split === 'validation')
   if (!train.length || !val.length) return null
+  const sources = new Map((d.sources || []).map((s) => [s.id, s]))
+  const group = (r) => sources.get(r.video)?.sha256 || r.video
+  const trainSources = new Set(train.map(group))
+  if (val.some((r) => trainSources.has(group(r))))
+    return { issue: '训练集和验证集含同一原片，已暂停计算以避免数据泄漏。' }
   const stats = standardizer(train),
     K = d.classes.length
   const freq = d.classes.map((_, i) => train.filter((r) => r.y === i).length)
@@ -112,18 +117,17 @@ export function evaluate(d) {
     { title: '仅特征与掩码', ...fit(train, val, K, (r) => [1, ...encode(r).slice(1 + 2 * d.steps)]) },
     { title: '轨迹与特征', ...fit(train, val, K, encode) },
   ]
-  const sources = new Map((d.sources || []).map((s) => [s.id, s]))
   if ([...train, ...val].every((r) => sources.has(r.video) && r.end > r.start)) {
     models.push({
       title: '轨迹、特征及时窗',
       ...fit(train, val, K, (r) => [...encode(r), ...align(r, sources.get(r.video)).flat()]),
     })
   }
-  const ids = [...new Set(val.map((r) => r.video))]
+  const ids = [...new Set(val.map(group))]
   for (const m of models) {
     m.correct = val.map((r, i) => +(m.pred[i] === r.y))
     m.count = m.correct.reduce((x, y) => x + y, 0)
-    m.source = ids.map((id) => mean(m.correct.filter((v, i) => val[i].video === id)))
+    m.source = ids.map((id) => mean(m.correct.filter((v, i) => group(val[i]) === id)))
     m.average = mean(m.source)
     m.ci = groupInterval(m.source)
   }

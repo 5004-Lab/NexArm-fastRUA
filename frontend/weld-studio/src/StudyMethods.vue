@@ -27,7 +27,13 @@ const eq = computed(() =>
     </div>
     <Pane :title="row[0] + '原理'" :name="'Weld-RUA-' + id + '-architecture'" graphic>
       <SignalDiagram :stages="row[4]" :title="row[0]" />
-      <template #caption>{{ row[0] }}。{{ details[id] && !['recognition','techniques'].includes(id) ? row[6] : '箭头标出各阶段的输出变量。' }}</template>
+      <template #caption
+        >{{ row[0] }}。{{
+          details[id] && !['recognition', 'techniques'].includes(id)
+            ? row[6]
+            : '箭头标出各阶段的输出变量。'
+        }}</template
+      >
     </Pane>
     <Methodology v-if="details[id]" :id="id" :number="number" />
     <template v-if="!details[id] || ['recognition', 'techniques'].includes(id)">

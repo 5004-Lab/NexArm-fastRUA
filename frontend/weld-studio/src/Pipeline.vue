@@ -1,7 +1,10 @@
 <script setup>
 import { computed } from 'vue'
 import katex from 'katex'
-const ce = katex.renderToString(String.raw`p_i=\mathrm{softmax}(W h_i+b),\qquad \mathcal L_{\rm cls}=-\frac{1}{B}\sum_{i=1}^B\log p_{i,y_i}`, {displayMode:true})
+const ce = katex.renderToString(
+  String.raw`p_i=\mathrm{softmax}(W h_i+b),\qquad \mathcal L_{\rm cls}=-\frac{1}{B}\sum_{i=1}^B\log p_{i,y_i}`,
+  { displayMode: true },
+)
 import { fmt, videoNo, downloadJson } from './research.js'
 import { fields, batchRow, standardizer } from './studyMetrics.js'
 import SignalDiagram from './SignalDiagram.vue'
@@ -46,6 +49,16 @@ function save() {
   downloadJson(props.data.version + '-batch', {
     version: props.data.version,
     classes: props.data.classes,
+    sources: props.data.sources.map(({ id, sha256, number }) => ({ id, sha256, number })),
+    classifier: {
+      name: 'linear-softmax',
+      loss: 'mean-cross-entropy',
+      bias: true,
+      init: 'zeros',
+      step_size: 0.2,
+      updates: 120,
+      batch_size: train.value.length,
+    },
     stats: stats.value,
     columns: {
       u: ['operation', 'speech', 'subtitle'],
@@ -155,11 +168,16 @@ function save() {
       </div>
       <p class="notation">
         缺失项置 z = 0、m = 0，常数维置 z = 0。运动输入按行拼接 vec(X)/√64、z 和 m，得到
-        {{ train.length }} × 136 矩阵。附加行优先展开的 U 后得到 {{ train.length }} × 160
-        输入。hᵢ 代表第 i 条输入，B 是训练批量，W 和 b 是分类权重及偏置。
+        {{ train.length }} × 136 矩阵。附加行优先展开的 U 后得到 {{ train.length }} × 160 输入。hᵢ
+        代表第 i 条输入，B 是训练批量，W 和 b 是分类权重及偏置。
       </p>
-      <div class="equation"><div class="math" v-html="ce"></div><span>(II.3)</span></div>
-      <p class="notation">交叉熵只监督自动标签 y。该批次用于四类运枪的线性对照，动作生成头另用五通道参考轨迹监督。</p>
+      <div class="equation">
+        <div class="math" v-html="ce"></div>
+        <span>(II.3)</span>
+      </div>
+      <p class="notation">
+        交叉熵只监督自动标签 y。该批次用于四类运枪的线性对照，动作生成头另用五通道参考轨迹监督。
+      </p>
       <div class="controls">
         <button class="textbtn" @click="save">导出训练与验证批次 JSON</button
         ><a href="#results/analysis">查看识别消融实验</a>

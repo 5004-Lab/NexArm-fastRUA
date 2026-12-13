@@ -75,3 +75,15 @@ test('step schematics have a caption and two typeset equations', () => {
     for (const i of [1, 3]) assert.ok(katex.renderToString(s[i]).includes('katex'))
   }
 })
+
+test('different filenames cannot hide a repeated source between splits', () => {
+  const sources = [
+    { id: 1, sha256: 'shared' },
+    { id: 2, sha256: 'shared' },
+  ]
+  const rows = [
+    { video: 1, split: 'train' },
+    { video: 2, split: 'validation' },
+  ]
+  assert.match(evaluate({ rows, sources }).issue, /同一原片/)
+})

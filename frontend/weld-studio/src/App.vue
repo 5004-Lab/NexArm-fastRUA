@@ -23,6 +23,7 @@ import StudySummary from './StudySummary.vue'
 import './article.css'
 const Evaluation = defineAsyncComponent(() => import('./Evaluation.vue'))
 const introductions = ['perception', 'discovery', 'generation']
+const chapterNumbers = ['III', 'IV', 'V']
 
 const modules = [
   {
@@ -104,8 +105,8 @@ const number = computed(
   () =>
     ({ overview: 'I', dataset: 'II', results: 'VI' })[topic.value] ||
     (about.value
-      ? String(introIndex.value + 1)
-      : String(Math.max(0, chapterIndex.value) + 1) + '.' + (stepIndex.value + 1)),
+      ? chapterNumbers[introIndex.value]
+      : chapterNumbers[Math.max(0, chapterIndex.value)] + '.' + (stepIndex.value + 1)),
 )
 const heading = computed(
   () => method.value?.[0] || (topic.value === 'teaching' ? '教学视频' : '研究片段'),
@@ -311,10 +312,10 @@ onErrorCaptured((e) => {
             class="experiment-entry"
             href="#overview"
             :aria-current="topic === 'overview' ? 'page' : null"
-            >研究概述</a
+            ><b>I</b>研究概述</a
           >
           <a class="experiment-entry" href="#dataset" :aria-current="datasetPage ? 'page' : null"
-            >数据集构建</a
+            ><b>II</b>数据集构建</a
           >
           <div v-for="(ch, i) in chapters" :key="ch.title" class="tocgroup">
             <a
@@ -322,7 +323,7 @@ onErrorCaptured((e) => {
               :href="'#' + introductions[i]"
               :aria-current="introIndex === i ? 'page' : null"
               @click="drawer = false"
-              ><b>{{ i + 1 }}</b
+              ><b>{{ chapterNumbers[i] }}</b
               >{{ sections[introductions[i]][0] }}</a
             >
             <a
@@ -332,12 +333,12 @@ onErrorCaptured((e) => {
               :key="id"
               @click="drawer = false"
               :aria-current="stepId === id ? 'step' : null"
-              ><span>{{ i + 1 }}.{{ j + 1 }}</span
+              ><span>{{ chapterNumbers[i] }}.{{ j + 1 }}</span
               >{{ sections[id][0] }}</a
             >
           </div>
           <a class="experiment-entry" href="#results" :aria-current="isExperiment ? 'page' : null"
-            >实验结果</a
+            ><b>VI</b>实验结果</a
           >
         </nav>
       </div>
@@ -464,7 +465,13 @@ onErrorCaptured((e) => {
             v-else-if="page[2] && (isExperiment || datasetPage || studio.history || page[2] === Motion)"
             :is="page[2]"
             :key="page[2] === Motion ? 'motion' : page[0]"
-            v-bind="isExperiment || datasetPage ? {} : page[2] === Learning ? {page:topic} : {page:topic,title:page[1]}"
+            v-bind="
+              isExperiment || datasetPage
+                ? {}
+                : page[2] === Learning
+                  ? { page: topic }
+                  : { page: topic, title: page[1] }
+            "
           />
           <p v-else-if="!about && !err" role="status">读取训练记录…</p>
         </section>

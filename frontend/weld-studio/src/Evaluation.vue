@@ -156,13 +156,12 @@ function template() {
   </nav>
   <template v-if="part === 'analysis'">
     <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <p v-else-if="audit?.issue" role="alert" class="error">{{ audit.issue }}</p>
     <template v-else-if="audit">
       <h3>跨原片分类对照</h3>
       <p class="notation">
         {{ audit.train.length }} 段训练，{{ audit.val.length }} 段验证，验证集含
-        {{
-          audit.ids.length
-        }}
+        {{ audit.ids.length }}
         部独立原片。浏览器按当前数据重算四分类线性模型，固定零初始化、全批次梯度下降、步长 0.2、120
         次更新。时窗编码只用画面操作、语音和字幕的覆盖率，文字内容不进入分类器。
       </p>
