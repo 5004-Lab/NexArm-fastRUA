@@ -144,32 +144,18 @@ export async function* simulate(body, signal) {
 }
 export async function load(id = '') {
   const [data, report] = await Promise.all([
-    request('overview'),
+    request('overview', { scope: 'video' }),
     request('discovery', id ? { id } : {}),
   ])
   studio.overview = markRaw(data)
   studio.report = report ? markRaw(report) : null
   studio.version = id
-  if (data.research) {
-    if (!data.samples.some((x) => x.id === studio.selected)) {
-      studio.selected = (
-        data.samples.find((r) => r.split === 'test' && r.geometry === 'arc' && r.side === 'B') ||
-        data.samples[0]
-      ).id
-    }
-    if (!data.models.includes(studio.model)) {
-      studio.model = data.selected
-      studio.policy = data.policy
-    }
-  }
   if (!data.clips.some((v) => v.id === studio.clip)) {
     studio.clip =
       [...(report?.clips || [])].sort((a, b) => b.segments.length - a.segments.length)[0]?.id ||
       data.clips[0]?.id ||
       ''
   }
-  if (data.research && (!studio.history || studio.history.name !== studio.model))
-    await loadModel(studio.model)
 }
 export async function loadModel(name) {
   const r = await request('model', { model: name })
@@ -218,6 +204,7 @@ export const jobLabels = {
   ppo: '残差策略训练',
   discover: '经验发现',
   extract: '重新跟踪',
+  video_train: 'Fast-RUA 轨迹训练',
 }
 export async function submit(body) {
   const job = await request('job', {}, body)
@@ -243,7 +230,7 @@ export async function poll() {
     const done = jobs.recent.find((x) => x.id === studio.busy?.id)
     if (done) {
       recent.value = done
-      if (done.status === 'complete' && !['pilot', 'recognize'].includes(done.job)) {
+      if (done.status === 'complete' && !['pilot', 'recognize', 'video_train'].includes(done.job)) {
         await load(['extract', 'discover'].includes(done.job) ? '' : studio.version)
         if (done.job === 'train') await loadModel(done.output)
         if (done.job === 'ppo' || done.job === 'generate') {

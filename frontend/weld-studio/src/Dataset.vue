@@ -92,10 +92,13 @@ function show(id = '', status = '', k = '', tab = 'document') {
   current.value = (filtered.value.find(usable) || filtered.value[0])?.id
   detail.value = true
 }
+const sampleURL = computed(
+  () => '?sample=' + selected.value.number + '-' + String(selected.value.index + 1).padStart(2, '0'),
+)
 function motion() {
   studio.clip = studio.motionId = selected.value.video
   studio.motionIndex = selected.value.index
-  location.hash = 'trajectory'
+  location.hash = 'trajectory/analysis'
 }
 watch(data, () => {
   if (!selected.value) return
@@ -322,6 +325,8 @@ watch(data, () => {
             <span>{{ selected.reason }}</span>
             <span v-if="usable(selected)">输入 {{ data.steps }} × 2　类别 y = {{ selected.y }}</span>
             <button v-if="selected.trace" class="textbtn" @click="motion">查看时序特征</button>
+            <a :href="sampleURL + '#net/analysis'">图谱</a>
+            <a v-if="selected.split === 'validation'" :href="sampleURL + '#learning/analysis'">预测</a>
           </div>
         </div>
       </section>

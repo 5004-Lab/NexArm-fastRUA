@@ -5,12 +5,10 @@ import { evaluate, measured } from './studyMetrics.js'
 import { series } from './paper.js'
 import Pane from './Pane.vue'
 import Plate from './Plate.vue'
-import Legacy from './Legacy.vue'
-import StudySummary from './StudySummary.vue'
+import VideoStudy from './VideoStudy.vue'
 const tabs = computed(() => [
   ['analysis', '手法识别'],
-  ...(studio.overview.legacy ? [['videos', '视频预测']] : []),
-  ...(studio.history ? [['generation', '动作生成']] : []),
+  ['generation', '轨迹预测'],
   ['hardware', '实机跟随'],
 ])
 const part = ref('analysis')
@@ -246,13 +244,7 @@ function template() {
     </template>
     <p v-else>{{ data ? '没有同时满足训练及验证条件的样本。' : '正在读取划分记录…' }}</p>
   </template>
-  <Legacy v-else-if="part === 'videos'" />
-  <template v-else-if="part === 'generation'">
-    <StudySummary topic="generation" />
-    <div class="crossrefs">
-      <a href="#training/analysis">查看逐轮损失</a><a href="#learning/analysis">检查连续轨迹</a>
-    </div>
-  </template>
+  <VideoStudy v-else-if="part === 'generation'" topic="learning" />
   <template v-else>
     <h3>实机轨迹跟随 · 离线复核</h3>
     <p class="notation">

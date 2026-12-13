@@ -107,8 +107,10 @@ class FastRUA(nn.Module):
         from PIL import Image
 
         prompt = "描述图中已有记录的人工操作。" if caption else item["instruction"]
+        continuation = item.get("continuation", False)
+        system = "根据画面和已观测的动作估计后续二维位移。" if continuation else PROMPT
         messages = [
-            {"role": "system", "content": "简述可见动作。" if caption else PROMPT},
+            {"role": "system", "content": "简述可见动作。" if caption else system},
             {
                 "role": "user",
                 "content": [
@@ -125,7 +127,7 @@ class FastRUA(nn.Module):
             enable_thinking=False,
             return_dict=True,
             return_tensors="pt",
-            tools=None if caption else TOOLS,
+            tools=None if caption or continuation else TOOLS,
         )
         targets = []
         if supervise:
@@ -158,7 +160,7 @@ class FastRUA(nn.Module):
 
     def forward(self, tokens, item, image, supervise=True, caption=False):
         # Single-example microbatches. LM labels are strictly after the readout.
-        cache_key = (item["id"], supervise, caption)
+        cache_key = (item["id"], supervise, caption, item.get("continuation", False))
         if cache_key not in self.cached:
             self.cached[cache_key] = self.encode(item, image, supervise, caption)
         inputs, n = self.cached[cache_key]

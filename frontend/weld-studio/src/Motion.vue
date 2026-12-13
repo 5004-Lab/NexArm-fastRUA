@@ -171,7 +171,8 @@ function toggle() {
     if (e.name !== 'AbortError') err.value = e.message
   })
 }
-function ready() {
+function ready(event) {
+  if (!player.value || player.value !== event.currentTarget) return
   player.value.playbackRate = speed.value
   seek(part.value?.start || 0)
 }
@@ -432,6 +433,17 @@ function downloadTrace() {
           {{ video ? '重新识别' : '开始识别' }}
         </button>
         <button class="textbtn" @click="library(part?.start || 0)">查看原片</button>
+        <a
+          v-if="part"
+          :href="
+            '?sample=' +
+            videoNo(id) +
+            '-' +
+            String(studio.motionIndex + 1).padStart(2, '0') +
+            '#net/analysis'
+          "
+          >窗口图谱</a
+        >
       </div>
     </div>
     <p v-if="loading || busy" role="status" class="notice">{{ busy ? '识别中' : '载入结果…' }}</p>

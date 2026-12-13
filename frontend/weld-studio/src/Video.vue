@@ -244,7 +244,7 @@ watch(
 function motionLink() {
   studio.motionId = selected.value
   studio.motionIndex = -1
-  location.hash = 'techniques'
+  location.hash = 'techniques/analysis'
 }
 watch(raw, () => {
   stopTime = null

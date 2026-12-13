@@ -1,13 +1,7 @@
 <script setup>
 import { computed } from 'vue'
-import katex from 'katex'
-const ce = katex.renderToString(
-  String.raw`p_i=\mathrm{softmax}(W h_i+b),\qquad \mathcal L_{\rm cls}=-\frac{1}{B}\sum_{i=1}^B\log p_{i,y_i}`,
-  { displayMode: true },
-)
 import { fmt, videoNo, downloadJson } from './research.js'
 import { fields, batchRow, standardizer } from './studyMetrics.js'
-import SignalDiagram from './SignalDiagram.vue'
 import Pane from './Pane.vue'
 import Plate from './Plate.vue'
 import { series } from './paper.js'
@@ -15,12 +9,6 @@ const props = defineProps({ data: Object, selected: Object, source: Object, deta
 const train = computed(() => props.data.rows.filter((r) => r.split === 'train'))
 const stats = computed(() => standardizer(train.value))
 const row = computed(() => props.selected && batchRow(props.selected, stats.value, props.source))
-const stages = [
-  ['时间索引', '区间相交', '[a, b]', 'window'],
-  ['轨迹插值', '等时归一化', '64 × 2', 'wave'],
-  ['特征编码', '时窗覆盖与缩放', 'z, m, U', 'batch'],
-  ['线性分类器', '四类交叉熵', 'ŷ', 'decision'],
-]
 const waves = computed(() =>
   ['推进位移', '横向位移'].map((title, j) => ({
     title,
@@ -136,13 +124,6 @@ function save() {
         </table>
       </div>
       <p class="notation">非目标类或无效轨迹剔除。场景证据冲突单独待复核。训练和验证均不使用这两组。</p>
-      <Pane title="从多模态样本到识别模型" graphic name="motion-data-pipeline"
-        ><SignalDiagram :stages="stages" title="识别模型数据流" />
-        <template #caption
-          >原片始终留在服务器。ZIP
-          包保存原始特征、轨迹、文稿及标签。标准化和掩码在组批时计算。</template
-        ></Pane
-      >
       <div class="study-scroll">
         <table class="research-table">
           <caption>
@@ -171,16 +152,9 @@ function save() {
         {{ train.length }} × 136 矩阵。附加行优先展开的 U 后得到 {{ train.length }} × 160 输入。hᵢ
         代表第 i 条输入，B 是训练批量，W 和 b 是分类权重及偏置。
       </p>
-      <div class="equation">
-        <div class="math" v-html="ce"></div>
-        <span>(II.3)</span>
-      </div>
-      <p class="notation">
-        交叉熵只监督自动标签 y。该批次用于四类运枪的线性对照，动作生成头另用五通道参考轨迹监督。
-      </p>
       <div class="controls">
         <button class="textbtn" @click="save">导出训练与验证批次 JSON</button
-        ><a href="#results/analysis">查看识别消融实验</a>
+        ><a href="#results/analysis">识别对照</a><a href="#training/analysis">轨迹训练</a>
       </div>
     </template>
     <template v-else-if="row">

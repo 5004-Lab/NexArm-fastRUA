@@ -87,6 +87,7 @@ class Jobs:
             "extract",
             "discover",
             "recognize",
+            "video_train",
             "generate",
             "train",
             "pilot",
@@ -153,6 +154,34 @@ class Jobs:
             )
 
     def execute(self, body, stamp, directory):
+        if body["job"] == "video_train":
+            from .video_runs import get
+
+            last = get(self.rec)
+            if last and last["status"] == "running":
+                raise ValueError("视频训练仍在运行")
+            uid = "WLD-VIDEO-" + stamp
+            self.update(stage="video_train", output=uid)
+            with (directory / "process.log").open("a", encoding="utf8") as stream:
+                subprocess.run(
+                    [
+                        sys.executable,
+                        "-u",
+                        "-m",
+                        "nexarm_fastrua.weld_rua.learning.video_fit",
+                        uid,
+                        key(body["version"]),
+                        "--epochs",
+                        str(quantity(body, "epochs", 1, 50)),
+                    ],
+                    cwd=ROOT,
+                    stdin=subprocess.DEVNULL,
+                    stdout=stream,
+                    stderr=subprocess.STDOUT,
+                    check=True,
+                    env=dict(os.environ, HF_HUB_OFFLINE="1", OMP_NUM_THREADS="3"),
+                )
+            return uid
         if body["job"] == "recognize":
             from .technique import run
 

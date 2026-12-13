@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import { steps } from './methods.js'
-import Principle from './Principle.vue'
+
 const props = defineProps({ id: String, number: String })
 const step = computed(() => steps[props.id])
 const math = (expression) =>
@@ -29,7 +29,6 @@ const rules = [
         <p class="notation">{{ step[i * 2] }}</p>
       </div>
     </div>
-    <Principle :id="id" />
   </div>
   <details v-if="id === 'techniques'" class="protocol rule-notes">
     <summary>四类判据及讲解辅助规则</summary>
@@ -49,9 +48,16 @@ const rules = [
   </details>
 </template>
 <style scoped>
+.equations {
+  display: contents;
+}
+.eq {
+  min-width: 0;
+  align-self: start;
+}
 .explain {
   display: grid;
-  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 20px;
   align-items: center;
   margin: 12px 0;

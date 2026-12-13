@@ -124,7 +124,7 @@ class Studio:
         rec = self.rec
         uid = q.get("id", "")
         if page == "overview":
-            if self.research:
+            if self.research and q.get("scope") != "video":
                 data = rec.overview()
             else:
                 data = {"clips": rec.clip_list()}
@@ -151,6 +151,12 @@ class Studio:
 
             result = scenes.report(rec, uid)
             return h.reply(dict(result, document=document(result)))
+        if page == "video-loop":
+            from .video_runs import get, frame
+
+            if q.get("part") == "frame":
+                return h.media(frame(rec, uid, q.get("sample", "")))
+            return h.reply(get(rec, uid, q.get("part", "state")))
         if page == "dataset":
             from .dataset import build
 
@@ -367,6 +373,13 @@ class Generate(Operation):
     right: float = Field(gt=0.05, lt=0.95)
 
 
+class VideoTrain(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    job: Literal["video_train"]
+    version: str = Field(pattern="^WLD-MOTION-[a-f0-9]{16}$")
+    epochs: int = Field(default=8, ge=1, le=50)
+
+
 class Pilot(BaseModel):
     model_config = ConfigDict(extra="forbid")
     job: Literal["pilot"]
@@ -556,9 +569,17 @@ def create_app(
 
         @app.post(prefix + "job", status_code=202)
         def start(
-            body: Extract | Discover | Recognize | Generate | Tune | Reinforce | Pilot,
+            body: Extract
+            | Discover
+            | Recognize
+            | Generate
+            | Tune
+            | Reinforce
+            | Pilot
+            | VideoTrain,
         ):
             if not studio.research and body.job not in (
+                "video_train",
                 "extract",
                 "discover",
                 "recognize",
