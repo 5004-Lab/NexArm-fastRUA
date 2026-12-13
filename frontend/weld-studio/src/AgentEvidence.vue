@@ -5,6 +5,7 @@ import { movement, paths, splits, localGraph, revisions } from './agentStudy.js'
 import MatrixPlot from './MatrixPlot.vue'
 import MotionAtlas from './MotionAtlas.vue'
 import ForceGraph from './ForceGraph.vue'
+import OntologySchema from './OntologySchema.vue'
 import Plate from './Plate.vue'
 import Pane from './Pane.vue'
 const props = defineProps({ topic: String, g: Object })
@@ -293,7 +294,7 @@ function exportPoints() {
               <th>操作类别</th>
               <th>情境</th>
               <th>动作</th>
-              <th v-if="g.kinetic">交互边界</th>
+              <th v-if="g.kinetic">物理约束</th>
               <th>意图假设</th>
             </tr>
           </thead>
@@ -347,8 +348,19 @@ function exportPoints() {
         >
       </dd>
     </dl>
-    <p class="notation" v-if="g.kinetic">交互边界假设　{{ r.concept.boundary || '未知' }}</p>
-    <p class="notation">依据标记由语言模型生成，可能误读原句。意图假设没有独立因果验证。</p>
+    <p class="notation" v-if="g.kinetic">物理约束归因　{{ r.concept.boundary || '未知' }}</p>
+    <p class="notation">操作情境、物理约束与意图由经验本体归纳生成，运动基元由训练集动力学标定。</p>
+    <Pane
+      v-if="['net', 'detect', 'patterns', 'discovery'].includes(topic) && (g.ontology || g.kinetic?.primitives)"
+      title="操作经验知识图谱本体与运动基元定义"
+      :name="g.id + '-ontology'"
+      graphic
+    >
+      <OntologySchema :ontology="g.ontology" :primitives="g.kinetic?.primitives" />
+      <template #caption>
+        图谱本体包含 7 类实体节点与 8 类有向解释边，将模块一识别的行为映射至 5 类操作情境、5 类物理约束及 4 类物理标定运动基元（S₁–S₄）。
+      </template>
+    </Pane>
     <template v-if="topic === 'patterns'">
       <h3>批次词表演化 · {{ splits[r.split] }}</h3>
       <div class="study-scroll">

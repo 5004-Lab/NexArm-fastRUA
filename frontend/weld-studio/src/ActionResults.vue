@@ -6,6 +6,8 @@ import Pane from './Pane.vue'
 import Plate from './Plate.vue'
 import OnlinePanel from './OnlinePanel.vue'
 import MatrixPlot from './MatrixPlot.vue'
+import Trajectory3D from './Trajectory3D.vue'
+import DigitalTwin3D from './DigitalTwin3D.vue'
 import { contrasts } from './topology.js'
 import Evaluation from './Evaluation.vue'
 const props = defineProps({ topic: String, s: Object, g: Object, p: Object })
@@ -39,6 +41,31 @@ function exportSteps() {
   ])
 }
 const path = computed(() => predictionPanels(r.value, current.value))
+const benchTransformer = computed(() =>
+  props.s.benchmarks?.Transformer?.rows?.find((x) => x.code === current.value?.code)?.pred,
+)
+const benchRows = computed(() => {
+  const list = [
+    ['经验图谱 + Fast-RUA（完整方法）', scores.value.model?.ade, scores.value.model?.fde, '有（语义+基元）', '有'],
+    ['消融 · 无图独立模型', scores.value.control?.ade, scores.value.control?.fde, '无', '无'],
+    ['消融 · 仅语义路径（去基元）', scores.value.semantic?.ade, scores.value.semantic?.fde, '仅语义', '有'],
+    ['消融 · 推理阶段去图', scores.value.without?.ade, scores.value.without?.fde, '推理屏蔽', '有'],
+  ]
+  if (props.s.benchmarks) {
+    for (const [k, label] of [
+      ['Transformer', '对比 · Transformer 轨迹生成'],
+      ['GRU', '对比 · GRU 时序预测'],
+      ['MLP', '对比 · MLP 连续回归'],
+      ['Linear', '对比 · 线性速度外推'],
+    ]) {
+      if (props.s.benchmarks[k]) {
+        list.push([label, props.s.benchmarks[k].ade, props.s.benchmarks[k].fde, '无', '无'])
+      }
+    }
+  }
+  list.push(['基线 · 末点持有', scores.value.still?.ade, scores.value.still?.fde, '无', '无'])
+  return list.filter((row) => row[1] != null)
+})
 const strongestHoldError = computed(() =>
   props.p.rows.reduce((a, b) => (a.still.ade >= b.still.ade ? a : b)),
 )
@@ -152,7 +179,7 @@ function sample() {
         </div>
         <p v-if="s.gradients" class="notation">
           首步梯度范数　LoRA {{ fmt(s.gradients.LoRA, 4) }}　历史投影
-          {{ fmt(s.gradients.history, 4) }}　时间查询 {{ fmt(s.gradients.time, 4) }}　位置头
+          {{ fmt(s.gradients.history, 4) }}　相位编码 {{ fmt(s.gradients.time, 4) }}　样条解码头
           {{ fmt(s.gradients.readout, 4)
           }}<template v-if="s.gradients.topology != null"
             >　拓扑投影 {{ fmt(s.gradients.topology, 5) }}</template
@@ -249,6 +276,56 @@ function sample() {
             点。平面图按图像方向显示，时序图保留原片时间。</template
           >
         </Pane>
+        <Pane title="三维时空连续轨迹可视化 (X, Y, τ)" :name="current.code + '-3d-e' + n" graphic>
+          <Trajectory3D
+            :code="current.code"
+            :observed="r.xy.slice(0, 32)"
+            :target="r.xy.slice(32)"
+            :pred="current.pred"
+            :control="current.independent"
+            :transformer="benchTransformer"
+          />
+          <template #caption>
+            {{ current.code }} · 三维时空流形投影（横轴 X、纵轴 Y、竖轴归一化相位 τ），支持多视角切换与方位角/俯仰角连续旋转。
+          </template>
+        </Pane>
+        <Pane title="UR5 六自由度机械臂数字孪生高保真仿真" :name="current.code + '-ur5-e' + n" graphic>
+          <DigitalTwin3D
+            :code="current.code"
+            :observed="r.xy.slice(0, 32)"
+            :target="r.xy.slice(32)"
+            :pred="current.pred"
+            :control="current.independent"
+            :transformer="benchTransformer"
+            :times="r.times"
+          />
+          <template #caption>
+            {{ current.code }} · 基于 UR5 标准连杆运动学（L₂=425 mm, L₃=392 mm, 工具长度=145 mm）实时求解 6-DOF 逆运动学，支持切换执行策略、倍速回放与工作空间/关节角速度物理约束校核。
+          </template>
+        </Pane>
+        <div v-if="topic === 'results' && benchRows.length" class="study-scroll" style="margin-top: 12px">
+          <h3>消融实验与多模型基线对比（同一隔离验证集）</h3>
+          <table class="research-table">
+            <thead>
+              <tr>
+                <th>实验方法 / 模型类别</th>
+                <th>推理图先验</th>
+                <th>训练经验图</th>
+                <th>ADE ↓</th>
+                <th>FDE ↓</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="([name, ade, fde, infG, trG], idx) in benchRows" :key="name" :class="{ selected: idx === 0 }">
+                <th>{{ name }}</th>
+                <td>{{ infG }}</td>
+                <td>{{ trG }}</td>
+                <td>{{ fmt(ade, 5) }}</td>
+                <td>{{ fmt(fde, 5) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <template v-if="topic === 'results'">
           <div v-for="group in [false, true]" class="pair">
             <Pane

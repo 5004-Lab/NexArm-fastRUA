@@ -82,9 +82,9 @@ const works = [
   ],
 ]
 const paths = [
-  ['01　多模态时空感知', 0, 5, '#perception'],
-  ['02　异构技能表征', 5, 7, '#discovery'],
-  ['03　图条件连续生成', 7, 10, '#generation'],
+  ['01　多模态操作行为识别', 0, 5, '#perception'],
+  ['02　操作经验知识图谱本体', 5, 7, '#discovery'],
+  ['03　快慢协同连续策略生成', 7, 10, '#generation'],
 ]
 </script>
 <template>

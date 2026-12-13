@@ -5,6 +5,7 @@ import random
 import time
 from pathlib import Path
 
+from scipy.interpolate import BSpline
 import numpy as np
 import torch
 from torch import nn
@@ -15,6 +16,11 @@ from ..files import key, read, save, digest
 from ..studio.records import Records
 from ..experience.semantic_graph import knowledge
 from ..experience.kinematics import codebook
+
+
+def spline_basis():
+    knots = np.r_[np.zeros(3), np.linspace(0, 1, 10), np.ones(3)]
+    return BSpline(knots, np.eye(12), 3)(np.arange(1, 33) / 32)
 
 
 def serialize(graph, omit=()):
@@ -67,7 +73,8 @@ def prepare(out):
 
 
 class ActionQueries(nn.Module):
-    """History and future time positions share the backbone's native causal attention."""
+    """History and future phase positions share the backbone's native causal attention,
+    decoding a smooth cubic B-spline residual anchored at the observed velocity trend."""
 
     def __init__(self, d=2560):
         super().__init__()
@@ -76,7 +83,14 @@ class ActionQueries(nn.Module):
         self.out = nn.Sequential(
             nn.LayerNorm(d), nn.Linear(d, 96), nn.GELU(), nn.Linear(96, 2)
         )
-
+        nn.init.normal_(self.out[-1].weight, std=0.004)
+        nn.init.zeros_(self.out[-1].bias)
+        self.spline_ctrl = nn.Sequential(
+            nn.LayerNorm(d), nn.Linear(d, 64), nn.GELU(), nn.Linear(64, 22)
+        )
+        nn.init.normal_(self.spline_ctrl[-1].weight, std=0.004)
+        nn.init.zeros_(self.spline_ctrl[-1].bias)
+        self.register_buffer("basis", torch.tensor(spline_basis(), dtype=torch.float32))
         self.topology = nn.Sequential(nn.Linear(24, 128), nn.GELU(), nn.Linear(128, d))
 
     def tokens(self, observed):
@@ -86,6 +100,16 @@ class ActionQueries(nn.Module):
         )
         history = self.history(torch.cat([observed - observed[-1], t - 1], dim=1))
         return torch.cat([history, self.time(t)], dim=0)
+
+    def decode(self, observed, h):
+        # Fast-RUA dual-component continuous trajectory:
+        # 1) damped kinematic trend + 2) smooth cubic B-spline residual + 3) fine phase offset
+        t = torch.arange(32, device=observed.device, dtype=observed.dtype) - 15.5
+        vel = (t @ observed) / (t @ t)
+        damp = torch.exp(-0.08 * torch.arange(1, 33, device=observed.device, dtype=observed.dtype))[:, None]
+        anchor = observed[-1] + torch.arange(1, 33, device=observed.device, dtype=observed.dtype)[:, None] * vel * damp * 0.35
+        ctrl = F.pad(self.spline_ctrl(h.float().mean(dim=0)).reshape(11, 2), (0, 0, 1, 0))
+        return anchor + self.basis @ ctrl + 0.25 * self.out(h.float())
 
 
 class JointPolicy:
@@ -179,7 +203,7 @@ class JointPolicy:
             ]
         finally:
             hook.remove()
-        return observed[-1] + self.head.out(h.float())
+        return self.head.decode(observed, h)
 
 
 def metrics(y, target):
@@ -253,7 +277,9 @@ def fit(rec, corpus, path, state, notify):
             xy = tensor(r)
             opt.zero_grad(set_to_none=True)
             pred = net(r, xy[:32])
-            loss = F.mse_loss(pred, xy[32:])
+            loss = F.mse_loss(pred, xy[32:]) + 0.15 * F.smooth_l1_loss(
+                pred.diff(dim=0), xy[32:].diff(dim=0), beta=0.05
+            )
             if not torch.isfinite(loss):
                 raise ValueError("非有限损失")
             loss.backward()

@@ -17,6 +17,8 @@ def get(rec, uid="", part="state", epoch=""):
     if part == "state":
         timing = path / "timings.json"
         state["timings"] = read(timing) if timing.is_file() else []
+        bench = path / "benchmarks.json"
+        state["benchmarks"] = read(bench) if bench.is_file() else None
         state["control"] = None
         pid = state.pop("pid", None)
         if state["status"] == "running" and pid and os.name == "posix":

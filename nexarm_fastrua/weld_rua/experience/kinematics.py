@@ -84,17 +84,57 @@ def decompose(records, steps=32):
         pi = rowsum(sum(s[0][0] for s in suff) + 1e-10)
         trans = rowsum(sum(s[1] for s in suff) + 1e-10)
         model = (pi, trans, mean, var + 1e-6)
+    dwell_total = np.zeros(K)
+    travel_total = np.zeros(K)
     for r, x in zip(records, xs, strict=True):
         gamma, xi, _ = infer(x, model)
         m = r["motion"]
         dwell = gamma.T @ np.array(m["dt"])
         path = gamma.T @ np.array(m["distance"])
+        if r["split"] == "train":
+            dwell_total += dwell
+            travel_total += path
         m.update(
             posterior=gamma.tolist(),
             transitions=xi.tolist(),
             dwell=dwell.tolist(),
             travel=path.tolist(),
         )
+    # Calibrate physical roles for each latent HMM state from unnormalized centroids
+    raw_mean = model[2] * scale + center
+    speeds = np.expm1(raw_mean[:, 0])
+    angles = raw_mean[:, 3]
+    dwell_share = dwell_total / max(float(dwell_total.sum()), 1e-9)
+    travel_share = travel_total / max(float(travel_total.sum()), 1e-9)
+
+    remaining = list(range(K))
+    dwell_idx = min(remaining, key=lambda idx: speeds[idx])
+    remaining.remove(dwell_idx)
+    osc_idx = max(remaining, key=lambda idx: angles[idx])
+    remaining.remove(osc_idx)
+    trans_idx = max(remaining, key=lambda idx: speeds[idx])
+    remaining.remove(trans_idx)
+    mod_idx = remaining[0]
+
+    role_map = {
+        dwell_idx: ("低速稳态驻留基元", "低切向速率与高驻留占空比，主导关键相位热/力平衡维持。"),
+        osc_idx: ("高频往复摆动基元", "高转角曲率密度，主导周期性横向摆动与换向折返。"),
+        trans_idx: ("稳态单向推进基元", "高平动速率与低转向角，主导沿主路径的连续稳定前移。"),
+        mod_idx: ("相位过渡调节基元", "中速变曲率过渡状态，衔接稳态推进与往复换向相位。"),
+    }
+    primitives = [
+        dict(
+            state=j,
+            code=f"S{j + 1}",
+            name=role_map[j][0],
+            definition=role_map[j][1],
+            speed_mean=round(float(speeds[j]), 4),
+            angle_mean=round(float(angles[j]), 4),
+            dwell_share=round(float(dwell_share[j]), 4),
+            travel_share=round(float(travel_share[j]), 4),
+        )
+        for j in range(K)
+    ]
     return dict(
         family="diagonal-gaussian-hmm",
         states=K,
@@ -103,6 +143,7 @@ def decompose(records, steps=32):
         center=center.tolist(),
         scale=scale.tolist(),
         parameters=[p.tolist() for p in model],
+        primitives=primitives,
         training=[records[i]["code"] for i in tr],
     )
 
