@@ -1,0 +1,181 @@
+<script setup>
+import { computed, ref } from 'vue'
+import { fmt, csv } from './research.js'
+import { measures, avg } from './forecast.js'
+import CleaningEffect from './CleaningEffect.vue'
+import Plate from './Plate.vue'
+import Pane from './Pane.vue'
+import MatrixPlot from './MatrixPlot.vue'
+import { series } from './paper.js'
+const props = defineProps({ study: Object, ablation: Boolean, run: Object, qc: Object, epoch: Number })
+const key = ref('ade')
+const models = computed(() => (props.ablation ? props.study.ablations : props.study.all))
+const chart = computed(() => ({
+  x: props.study.refs.map((r, i) => 'V' + (i + 1)),
+  y: models.value.map((m) => m.name),
+  values: models.value.map((m) => m.windows.map((v) => v[key.value])),
+}))
+const metrics = [...measures, ['macro', '宏 ADE', '按原片等权的 ADE']]
+const best = (k) => Math.min(...models.value.map((m) => m[k]))
+const traces = computed(() => {
+  const selected = props.ablation
+    ? models.value
+    : [
+        props.study.model,
+        ...models.value
+          .slice(1)
+          .sort((a, b) => a.ade - b.ade)
+          .slice(0, 3),
+      ]
+  const folds = props.study.model.omissions
+  const band = (f) => folds[0].map((_, i) => [i + 1, f(...folds.map((v) => v[i]))])
+  const ribbon = folds.length ? [...band(Math.min), ...band(Math.max).reverse()] : []
+  return [
+    {
+      ribbon,
+      title: '预测时域',
+      xlabel: '预测步 k',
+      ylabel: '平均距离 / 归一化单位',
+      lines: selected.map((m, i) =>
+        series(
+          m.name,
+          m.windows[0].e.map((_, j) => [j + 1, avg(m.windows.map((w) => w.e[j]))]),
+          i,
+        ),
+      ),
+    },
+    {
+      title: '误差分布',
+      xlabel: '逐点距离 / 归一化单位',
+      ylabel: '累计比例 / %',
+      limits: [0, 100],
+      lines: selected.map((m, i) =>
+        series(
+          m.name,
+          m.windows
+            .flatMap((w) => w.e)
+            .sort((a, b) => a - b)
+            .map((x, j, a) => [x, (100 * (j + 1)) / a.length]),
+          i,
+        ),
+      ),
+    },
+  ]
+})
+const out = () =>
+  csv(props.ablation ? 'ablation' : 'comparison', [
+    ['method', 'window', 'source', ...measures.map(([k]) => k)],
+    ...models.value.flatMap((m) =>
+      m.windows.map((w, i) => [
+        m.name,
+        props.study.refs[i].code,
+        props.study.refs[i].sha256,
+        ...measures.map(([k]) => w[k]),
+      ]),
+    ),
+  ])
+</script>
+<template>
+  <section class="prose trials">
+    <h2>{{ ablation ? '6.2　消融实验' : '6.3　对比实验' }}</h2>
+    <p v-if="ablation">
+      运动编码是否在语义路径之外提供了额外信息？固定同一轮策略，依次屏蔽数值编码和完整图输入，再以独立训练的无图策略检验模型适应的影响。前两项检验推理依赖，最后一项改变训练条件。逐点回归同时改变网络结构，列入对比实验。
+    </p>
+    <p v-else>
+      在相同的
+      {{ study.refs.length }}
+      个验证窗口上，将图条件策略同静止假设、运动外推、序列网络和多模态预测比较。各方法可用的输入及训练预算不同。表内排序描述预测误差，不单独归因于某一种结构。
+    </p>
+    <div class="study-scroll">
+      <table class="research-table">
+        <caption>
+          表
+          {{
+            ablation ? '7a' : '8'
+          }}　{{
+            ablation ? '图信息消融' : '跨模型预测比较'
+          }}　各误差越低越好，粗体标出列最小值
+        </caption>
+        <thead>
+          <tr>
+            <th>方法</th>
+            <th>{{ ablation ? '干预方式' : '输入' }}</th>
+            <th v-for="[k, h, help] in metrics" :title="help">{{ h }}</th>
+            <th>{{ ablation ? 'ΔADE' : '优于本文 / 窗' }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="m in models">
+            <th>{{ m.name }}</th>
+            <td>{{ m.type }}</td>
+            <td v-for="[k] in metrics" :class="{ opt: m[k] === best(k) }">{{ fmt(m[k], 4) }}</td>
+            <td>
+              {{
+                m === study.model ? '—' : ablation ? fmt(m.diff, 5) : m.wins + ' / ' + study.refs.length
+              }}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p v-if="ablation && models.length > 1">
+      相对完整模型，{{ models[1].name }}使 ADE {{ models[1].diff >= 0 ? '增加' : '减少' }}
+      {{ fmt(Math.abs(models[1].diff), 5) }}。{{
+        models.slice(1).some((m) => m.fde < study.model.fde)
+          ? '部分干预降低了末点误差，无法据此认定完整模型更优。'
+          : '这些干预均未降低末点误差。'
+      }}
+      ΔADE 定义为变体减完整模型。
+    </p>
+    <p v-else-if="!ablation">
+      {{ study.best.name }}的窗口平均 ADE 最小，为 {{ fmt(study.best.ade, 5) }}。按原片等权后，{{
+        [...models].sort((a, b) => a.macro - b.macro)[0].name
+      }}取得最低宏 ADE。各列使用归一化图像坐标，Δv 的单位为归一化位移每步。
+    </p>
+    <div class="agent-row">
+      <label
+        >热图指标
+        <select v-model="key">
+          <option v-for="[k, name] in measures" :value="k">{{ name }}</option>
+        </select></label
+      ><button class="textbtn" @click="out">导出逐窗指标 CSV</button>
+    </div>
+    <Pane title="逐窗误差分布" :name="(ablation ? 'ablation' : 'comparison') + key" graphic>
+      <MatrixPlot :chart="chart" :label="key.toUpperCase()" />
+      <template #caption
+        >{{ measures.find((x) => x[0] === key)[2] }}。列按验证清单顺序排列。<span
+          v-for="(v, i) in study.refs"
+        >
+          V{{ i + 1 }} · {{ v.code }}　</span
+        ></template
+      >
+    </Pane>
+    <Pane title="逐步误差" :name="ablation ? 'ablation-distribution' : 'baseline-distribution'" graphic>
+      <Plate :panels="traces" :columns="2" />
+      <template #caption
+        ><span v-if="study.groups.length > 1"
+          >阴影为完整模型逐部移除验证原片后，各步平均误差的最小至最大范围。仅改变汇总样本，模型权重不变。</span
+        >左图按预测步对片段取平均，右图合并所有逐点距离。{{
+          ablation ? '各变体使用相同窗口。' : '为便于辨读，曲线仅列本文及 ADE 最低的三种对照。'
+        }}</template
+      ></Pane
+    >
+    <details>
+      <summary>评价指标定义</summary>
+      <p>
+        参照<a href="https://www.nature.com/articles/s41467-026-75091-9" target="_blank" rel="noopener"
+          >轨迹预测评价</a
+        >报告平均和末点位移误差。形状比较采用<a
+          href="https://arxiv.org/abs/1703.01541"
+          target="_blank"
+          rel="noopener"
+          >动态时间规整</a
+        >中的最小代价递推。
+      </p>
+      <p v-for="[k, h, n] in metrics">
+        <b>{{ h }}　</b>{{ n }}。{{ k === 'dtw' ? '仅用于评价，对齐过程不参与模型输入。' : '' }}
+      </p>
+    </details>
+    <CleaningEffect v-if="ablation && qc" :study="study" :qc="qc" :run="run" :epoch="epoch" />
+  </section>
+</template>

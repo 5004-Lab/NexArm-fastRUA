@@ -1,5 +1,4 @@
 <script setup>
-import EmpiricalScope from './EmpiricalScope.vue'
 import { ref, shallowRef, computed, onUnmounted, watch } from 'vue'
 import { request, submit, studio, fmt, downloadJson } from './research.js'
 import AgentEvidence from './AgentEvidence.vue'
@@ -15,7 +14,7 @@ const selected = ref(sessionStorage.getItem('topology-study-id') || ''),
   epoch = ref(0),
   busy = ref(false),
   epochs = ref(8)
-const mode = computed(() => ['training', 'results', 'learning', 'generation'].includes(props.topic))
+const mode = computed(() => ['training', 'learning', 'results'].includes(props.topic))
 const training = computed(() => props.topic === 'training')
 const live = computed(
   () =>
@@ -43,6 +42,7 @@ async function refresh() {
     s.value = next
     const n = epoch.value || next.epoch
     if (
+      mode.value &&
       n &&
       (p.value?.epoch !== n ||
         p.value?.id !== next.id ||
@@ -58,7 +58,7 @@ async function refresh() {
   } catch (e) {
     if (!ctl.signal.aborted) err.value = e.message
   } finally {
-    if (!stopped && !ctl.signal.aborted) timer = setTimeout(refresh, live.value ? 1000 : 10000)
+    if (!stopped && !ctl.signal.aborted) timer = setTimeout(refresh, live.value ? 1500 : 60000)
   }
 }
 watch(selected, () => sessionStorage.setItem('topology-study-id', selected.value))
@@ -92,13 +92,12 @@ refresh()
   <section class="agent-page">
     <p v-if="err" role="alert" class="error">{{ err }}</p>
     <template v-if="s && g && s.corpus === g.id">
-      <EmpiricalScope v-if="topic === 'dataset'" :count="g.rows.length" />
       <p v-if="!g.kinetic" class="notation">
         历史语义实验，未注入运动拓扑。<button class="textbtn" @click="selected = ''">
           返回最新实验
         </button>
       </p>
-      <div v-if="mode || selected" class="agent-row">
+      <div v-if="training || selected" class="agent-row">
         <label
           >实验记录
           <select v-model="selected" aria-label="训练记录">
@@ -113,7 +112,7 @@ refresh()
             >Epoch
             <input v-model.number="epochs" type="number" min="1" max="50" style="width: 72px" /></label
           ><button class="primary" @click="launch" :disabled="!!studio.busy || live || busy">
-            离线训练及无图对照
+            训练两组策略
           </button></template
         >
         <a v-else href="#training">离线训练记录</a
@@ -125,7 +124,7 @@ refresh()
         {{ g.rows.length }} 窗。下方保留上次完成的记录。
       </p>
       <template v-if="['overview', 'dataset', 'perception', 'discovery'].includes(topic)">
-        <h3>片段用途和证据覆盖</h3>
+        <h3>示范划分</h3>
         <div class="study-scroll">
           <table class="research-table">
             <thead>

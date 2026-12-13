@@ -255,7 +255,12 @@ class MuJoCoTwinBridge:
         # Command physical UR5 arm to chosen trajectory step (start of prediction phase) and trigger live active motion!
         target_step = int(payload.get("step", len(obs_q_list)))
         self.seek_step(target_step, chosen, auto_execute=bool(payload.get("execute", False)))
-        return self.get_state()
+        state = self.get_state()
+        # One atomic, camera-independent packet per sample. All angles are radians.
+        state["q_paths"] = joint_paths
+        state["prefix_steps"] = len(obs_q_list)
+        state["step_seconds"] = dt
+        return state
 
     def seek_step(self, step_idx: int, method: str | None = None, auto_execute: bool = False) -> dict[str, Any]:
         with self.overlay_lock:

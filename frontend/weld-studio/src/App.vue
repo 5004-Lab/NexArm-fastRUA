@@ -18,12 +18,22 @@ import StudyMethods from './StudyMethods.vue'
 import { sections } from './methodBank.js'
 import './article.css'
 const introductions = ['perception', 'discovery', 'generation']
-const chapterNumbers = ['IV', 'V', 'VI']
+const chapterNumbers = ['4.1', '4.2', '4.3']
+const Paper = defineAsyncComponent(() => import('./Manuscript.vue'))
+const essays = {
+  overview: '引言',
+  definition: '操作经验的定义',
+  framework: '研究方法',
+  discussion: '讨论',
+  conclusion: '结论',
+}
+const endPages = { discussion: '7　讨论', conclusion: '8　结论' }
+const anchors = { case: '6.1　案例分析', ablation: '6.2　消融实验', comparison: '6.3　对比实验' }
 
 const modules = [
-  ['显式提取', 'recognition', 'trajectory', 'techniques'],
+  ['运枪辨识', 'recognition', 'trajectory', 'techniques'],
   ['经验图谱', 'detect', 'patterns', 'net'],
-  ['快慢解码', 'encoding', 'training', 'learning'],
+  ['轨迹生成', 'encoding', 'training', 'learning'],
 ].map(([short, ...ids], i) => ({
   short,
   title: sections[introductions[i]][0],
@@ -51,7 +61,7 @@ const isExperiment = computed(() => route.value === 'results')
 const introIndex = computed(() => introductions.indexOf(route.value))
 const about = computed(
   () =>
-    ['overview', 'literature'].includes(route.value) ||
+    [...Object.keys(essays), 'literature'].includes(route.value) ||
     (introIndex.value >= 0 && introIndex.value < chapters.value.length),
 )
 const moduleSteps = computed(() => chapters.value[introIndex.value]?.steps)
@@ -79,13 +89,23 @@ const topic = computed(() => page.value[0])
 const method = computed(() => sections[topic.value])
 const number = computed(
   () =>
-    ({ overview: 'I', literature: 'II', dataset: 'III', results: 'VII' })[topic.value] ||
+    ({
+      overview: '1',
+      literature: '2',
+      definition: '3',
+      framework: '4',
+      dataset: '5',
+      results: '6',
+      discussion: '7',
+      conclusion: '8',
+    })[topic.value] ||
     (about.value
       ? chapterNumbers[introIndex.value]
       : chapterNumbers[Math.max(0, chapterIndex.value)] + '.' + (stepIndex.value + 1)),
 )
 const heading = computed(
   () =>
+    essays[topic.value] ||
     method.value?.[0] ||
     (topic.value === 'literature' ? '文献综述' : null) ||
     (topic.value === 'teaching' ? '示范视频' : '研究片段'),
@@ -98,8 +118,10 @@ function readTab() {
   return 'analysis'
 }
 const anchor = ref(readTab())
+const subsection = ref(location.hash.split('/')[1] || 'case')
 function syncAnchor() {
   anchor.value = readTab()
+  subsection.value = location.hash.split('/')[1] || 'case'
   nextTick(position)
 }
 function position() {
@@ -182,7 +204,9 @@ async function boot() {
   try {
     await load()
     await poll()
-    timer = setInterval(poll, 1100)
+    timer = setInterval(() => {
+      if (!document.hidden) poll().catch((e) => (err.value = e.message))
+    }, 3500)
     syncAnchor()
   } catch (e) {
     err.value = e.message
@@ -218,9 +242,9 @@ onErrorCaptured((e) => {
         >Weld<span>-RUA</span></a
       >
       <nav aria-label="研究模块">
-        <a href="#overview" :aria-current="topic === 'overview' ? 'page' : null">研究概述</a>
+        <a href="#overview" :aria-current="topic === 'overview' ? 'page' : null">引言</a>
         <a href="#literature" :aria-current="topic === 'literature' ? 'page' : null">文献综述</a>
-        <a href="#dataset" :aria-current="datasetPage ? 'page' : null">数据集</a>
+        <a href="#framework" :aria-current="topic === 'framework' ? 'page' : null">研究方法</a>
         <a
           v-for="(ch, i) in chapters"
           :key="ch.short"
@@ -228,7 +252,8 @@ onErrorCaptured((e) => {
           :aria-current="chapterActive(i) ? 'page' : null"
           >{{ ch.short }}</a
         >
-        <a href="#results" :aria-current="isExperiment ? 'page' : null">实验结果</a>
+        <a href="#dataset" :aria-current="datasetPage ? 'page' : null">数据集</a>
+        <a href="#results" :aria-current="isExperiment ? 'page' : null">实验分析</a>
       </nav>
       <a class="trace-access" href="#teaching">视频资料库</a>
       <button class="hamburger textbtn" :aria-expanded="drawer" @click="drawer = !drawer">
@@ -258,19 +283,27 @@ onErrorCaptured((e) => {
             class="experiment-entry"
             href="#overview"
             :aria-current="topic === 'overview' ? 'page' : null"
-            ><b>I</b>研究概述</a
+            ><b>1</b>引言</a
           >
           <a
             class="experiment-entry"
             href="#literature"
             :aria-current="topic === 'literature' ? 'page' : null"
-            ><b>II</b>文献综述</a
+            ><b>2</b>文献综述</a
           >
-          <a class="experiment-entry" href="#dataset" :aria-current="datasetPage ? 'page' : null"
-            ><b>III</b>多模态数据集</a
+          <a
+            class="experiment-entry"
+            href="#definition"
+            :aria-current="topic === 'definition' ? 'page' : null"
+            ><b>3</b>操作经验的定义</a
+          >
+          <a
+            class="experiment-entry"
+            href="#framework"
+            :aria-current="topic === 'framework' ? 'page' : null"
+            ><b>4</b>研究方法</a
           >
           <div v-for="(ch, i) in chapters" :key="ch.title" class="tocgroup">
-            <div class="area-name" v-if="i !== 1">{{ i === 0 ? '离线知识提炼' : '在线连续生成' }}</div>
             <a
               class="method-title"
               :href="'#' + introductions[i]"
@@ -290,8 +323,25 @@ onErrorCaptured((e) => {
               >{{ sections[id][0] }}</a
             >
           </div>
+          <a class="experiment-entry" href="#dataset" :aria-current="datasetPage ? 'page' : null"
+            ><b>5</b>数据集构建</a
+          >
           <a class="experiment-entry" href="#results" :aria-current="isExperiment ? 'page' : null"
-            ><b>VII</b>实验结果</a
+            ><b>6</b>实验分析</a
+          >
+          <a
+            class="method-step"
+            v-for="(name, key) in anchors"
+            :href="'#results/' + key"
+            :aria-current="isExperiment && subsection === key ? 'step' : null"
+            >{{ name }}</a
+          >
+          <a
+            class="experiment-entry"
+            v-for="(name, key) in endPages"
+            :href="'#' + key"
+            :aria-current="topic === key ? 'page' : null"
+            >{{ name }}</a
           >
         </nav>
       </div>
@@ -307,27 +357,23 @@ onErrorCaptured((e) => {
             <span v-if="!library">{{ number }}</span
             >{{ heading }}
           </h1>
-          <nav v-if="['overview', 'dataset'].includes(topic)" class="local-links" aria-label="章节视图">
-            <a :href="'#' + topic" :aria-current="anchor === 'method' ? 'location' : null">研究设计</a>
+          <nav v-if="datasetPage" class="local-links" aria-label="章节视图">
+            <a :href="'#' + topic" :aria-current="anchor === 'method' ? 'location' : null">全库分布</a>
             <a
               :href="'#' + topic + '/analysis'"
               :aria-current="anchor === 'analysis' ? 'location' : null"
-              >数据结果</a
+              >样本明细</a
             >
           </nav>
-          <span v-else-if="introIndex >= 0" class="stage-name"
-            >{{ introIndex === 2 ? '在线生成' : '离线知识提炼' }}　·　方法论</span
-          >
           <a
             v-else-if="chapterIndex >= 0 && !library"
             class="stage-name"
             :href="'#' + introductions[chapterIndex]"
-            >{{
-              topic === 'training' ? '离线参数学习' : chapterIndex === 2 ? '在线生成' : '离线知识提炼'
-            }}　·　模块 {{ chapterNumbers[chapterIndex] }} 实证结果</a
+            >模块方法</a
           >
         </div>
-        <Literature v-if="topic === 'literature'" />
+        <Paper :key="topic" v-if="essays[topic]" :topic="topic" />
+        <Literature v-else-if="topic === 'literature'" />
         <StudyMethods
           v-else-if="method && anchor !== 'analysis'"
           :part="anchor"
@@ -336,7 +382,6 @@ onErrorCaptured((e) => {
           :steps="moduleSteps"
         />
         <section v-else id="analysis" class="analysis">
-          <p v-if="method?.[7]" class="protocol"><b>评估设置</b>{{ method[7] }}</p>
           <div v-if="library" class="step-head result-head">
             <template v-if="!isTeaching"
               ><button

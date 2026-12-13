@@ -6,33 +6,24 @@ import { sections, subheads } from '../src/methodBank.js'
 import { steps } from '../src/methods.js'
 import { localGraph, paths } from '../src/agentStudy.js'
 
-const domain =
-  /焊|运枪|运条|熔池|弧光|烟尘|电弧|坡口|工艺|工件|手法|月牙|锯齿|三角运|焊条|welding|welder|to weld\b|torch|weld seam/i
-const excluded = /置信区间|误差带|分位数阴影|来源等权|按原片等权|95\s*%\s*区间|增量|百分点/
 const source = (name) => readFileSync(new URL('../src/' + name, import.meta.url), 'utf8')
 
-test('general sections, navigation, diagrams, literature and derivations stay domain independent', () => {
-  const corpus = [
-    JSON.stringify(sections),
-    JSON.stringify(steps),
-    ...[
-      'App.vue',
-      'StudyMethods.vue',
-      'Literature.vue',
-      'SignalDiagram.vue',
-      'Methodology.vue',
-      '../index.html',
-    ].map(source),
-  ]
-  for (const text of corpus) {
-    assert.doesNotMatch(text, domain)
-    assert.doesNotMatch(text, excluded)
-  }
+test('the three research modules expose the welding methods with reproducible figures', () => {
+  const titles = ['perception', 'discovery', 'generation'].map((k) => sections[k][0])
+  assert.match(titles[0], /运枪/)
+  for (const t of [...titles, ...Object.values(subheads)]) assert.doesNotMatch(t, /与|结果$/)
+  assert.match(source('App.vue'), /StudyMethods/)
+  assert.match(source('StudyMethods.vue'), /LibraryAudit/)
+  assert.match(source('StudyMethods.vue'), /ConceptImage/)
+  const methodology = source('StudyMethods.vue')
+  const equations = Array.from(methodology.matchAll(/\bm\x60([^\x60]+)\x60/g), (m) => m[1])
+  assert.equal(equations.length, 9)
+  for (const e of equations) assert.doesNotThrow(() => katex.renderToString(e, { throwOnError: true }))
   for (const step of Object.keys(subheads)) {
     for (const i of [1, 3])
       assert.doesNotThrow(() => katex.renderToString(steps[step][i], { throwOnError: true }))
   }
-  assert.match(source('AgentStudy.vue'), /EmpiricalScope v-if="topic === 'dataset'"/)
+  assert.match(source('LibraryAudit.vue'), /corpus-evidence\.json/)
 })
 
 test('figure terminology is separate from the archived graph schema and semantic paths', () => {

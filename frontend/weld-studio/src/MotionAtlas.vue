@@ -50,7 +50,7 @@ const clock = computed(() => props.r.motion)
 </script>
 <template>
   <template v-if="topic === 'trajectory'">
-    <Pane title="交互点速率与曲率相图" :name="r.code + '-phase'" graphic>
+    <Pane title="运动节律" :name="r.code + '-phase'" graphic>
       <Plate :panels="profiles.slice(0, 3)" :legend="false" />
       <template #caption
         >对应点位移按画幅对角线 D 归一化。曲率取相邻方向转角除以局部平均段长，短段可放大噪声。</template
@@ -69,7 +69,7 @@ const clock = computed(() => props.r.motion)
           >按本窗轨迹包围盒分格，x 向右，y 向下。总时长 {{ fmt(clock.duration, 3) }} s。</template
         ></Pane
       >
-      <Pane title="基元占用及行程" :name="r.code + '-exposure'">
+      <Pane title="基元分布" :name="r.code + '-exposure'">
         <table class="research-table">
           <thead>
             <tr>
@@ -104,7 +104,7 @@ const clock = computed(() => props.r.motion)
       ></Pane
     >
     <div class="pair">
-      <Pane title="视觉初判与跨模态判别" name="semantic-shift" graphic>
+      <Pane title="手法标签变化" name="semantic-shift" graphic>
         <MatrixPlot :chart="cross" label="行 · 视觉初判　列 · 跨模态判别 / 窗" integer />
         <template #caption>记录两次语义判断的联合频数，未使用人工真值。</template></Pane
       >
@@ -140,7 +140,7 @@ const clock = computed(() => props.r.motion)
         ></Pane
       >
     </div>
-    <Pane v-if="topic === 'net'" title="邻接结构与潜在状态拟合" :name="r.split + '-degrees'" graphic>
+    <Pane v-if="topic === 'net'" title="图谱结构分布" :name="r.split + '-degrees'" graphic>
       <Plate :panels="degrees(g, r.split)" :legend="false" :columns="2" /><template #caption
         >左图按当前分区统计不同邻居数，右图为训练窗的对数似然。</template
       ></Pane

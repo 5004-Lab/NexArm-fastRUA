@@ -57,7 +57,12 @@ export function layout(panel, w, h, compact) {
   const list = panel.lines.map((s, i) => ({ ...series(s.name, s.data, i), ...s }))
   let x = graduations(list, 0, panel.domain, panel.integer ? 7 : compact ? 4.25 : 7, panel.integer)
   if (panel.xticks) x.ticks = panel.xticks
-  let y = graduations(list, 1, panel.limits, 4.5)
+  let y = graduations(
+    panel.ribbon?.length ? [...list, { data: panel.ribbon }] : list,
+    1,
+    panel.limits,
+    4.5,
+  )
   const longest = Math.max(3, ...y.ticks.map((t) => t.label.length))
   const left = Math.max(compact ? 75 : 82, 43 + longest * 8.7)
   const right = w - (compact ? 20 : 28),

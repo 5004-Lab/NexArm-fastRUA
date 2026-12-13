@@ -1,176 +1,171 @@
 <script setup>
-const works = [
-  [
-    '多模态行为观测',
-    'Ego4D: Around the World in 3,000 Hours of Egocentric Video',
-    'arXiv · 2022 修订',
-    'https://arxiv.org/abs/2110.07058',
-    '以第一视角视频研究手物交互、视听事件及后续活动预测。',
-    '识别交互事件仍不足以刻画微幅运动的转向时刻和持续时间。',
-  ],
-  [
-    '点轨迹表征',
-    'TAP-Vid: A Benchmark for Tracking Any Point in a Video',
-    'arXiv · 2022',
-    'https://arxiv.org/abs/2211.03726',
-    '将任意表面点的跨帧跟踪形式化，提供人工轨迹标注和合成参照。',
-    '示范视频通常没有人工点标注。哪些点体现操作意图，还需结合对象和交互状态推断。',
-  ],
-  [
-    '点运动估计',
-    'RAFT: Recurrent All-Pairs Field Transforms for Optical Flow',
-    'ECCV · 2020',
-    'https://arxiv.org/abs/2003.12039',
-    '用特征相关体和循环更新估计像素匹配。',
-    '曝光饱和、遮挡及视野变化会破坏点的对应关系，运动估计本身缺少操作语义。',
-  ],
-  [
-    '多模态取证',
-    'Qwen3-VL Technical Report',
-    '预印本 · 2025',
-    'https://arxiv.org/abs/2511.21631',
-    '对图像、文字和时序信息进行联合建模，支持空间推理。',
-    '讲解可能先于动作，也可能概括多个动作。模型复述讲解并不保证动作在这一时段发生。',
-  ],
-  [
-    '视频智能体',
-    'Thinking Beyond Videos: Unifying Video Reasoning and Deep Research for Open-World Video Agents',
-    '预印本 · 2026',
-    'https://arxiv.org/abs/2608.23329',
-    'VideoRover 将视频裁剪及多模态检索纳入逐步决策。',
-    '通用问答目标缺少逐点运动监督。本文只开放媒体复看工具，记录初判及反思所见。',
-  ],
-  [
-    '时序知识图',
-    'Zep: A Temporal Knowledge Graph Architecture for Agent Memory',
-    '预印本 · 2025',
-    'https://arxiv.org/abs/2501.13956',
-    '将多来源事实组织为可更新的时序关系。',
-    '操作目的往往没有被明确说出。关系需要区分出处、解释和未经观测的结果。',
-  ],
-  [
-    '事件记忆',
-    'EgoGraph: Temporal Knowledge Graph for Egocentric Video Understanding',
-    '预印本 · 2026',
-    'https://arxiv.org/abs/2602.23709',
-    '对视频实体和跨时段依赖建立图结构，支持追溯。',
-    '同名动作可能来自不同情境，跨分区归并还会泄漏验证材料。本文在各分区独立更新实体词表。',
-  ],
-  [
-    '连续动作',
-    'π₀: A Vision-Language-Action Flow Model for General Robot Control',
-    '预印本 · 2024',
-    'https://arxiv.org/abs/2410.24164',
-    '借助动作流模型将视觉语言上下文映射为连续动作块。',
-    '相机观测点不具有末端控制量的坐标标定。图像域误差与实际控制误差不能互换。',
-  ],
-  [
-    '几何历史',
-    'MotionVLA: Injecting Geometric Motion into Vision-Language-Action Model',
-    '预印本 · 2026',
-    'https://arxiv.org/abs/2606.08288',
-    '视觉表征查询运动历史，用轨迹监督引导动作推理。',
-    '静止镜头中的微小运动可能使持有末点成为强基线，需直接报告其误差。',
-  ],
-  [
-    '机器人智能体',
-    'Fast-RUA: Post-Training a Real-Time Robot-Use Agent',
-    '预印本 · 2026',
-    'https://arxiv.org/abs/2612.06021',
-    '面向实时工具使用和机器人操作开展后训练。',
-    '本文将技能拓扑注入 4B-SFT 基座的路径标记，在前段观测条件下查询未来位置。未复现原论文整套后训练。',
-  ],
-]
-const paths = [
-  ['01　显式视觉操作线索提取', 0, 5, '#perception'],
-  ['02　情境感知操作经验图谱', 5, 7, '#discovery'],
-  ['03　快慢协同连续策略解码', 7, 10, '#generation'],
+const reviews = [
+  {
+    title: '操作行为的观测',
+    text: [
+      '焊工能够在推进过程中辨别偏离并改变手部运动。若只记录操作结束后的焊缝形貌，发生在中途的减速、反向及短暂停留就难以区分。为此，相关研究从外部可观测信号入手，分别以传感器记录、视频事件和像素对应关系描述人的作业过程。',
+      '传感记录有利于建立速度的物理尺度，视频则保留操作者所处的局部情境。二者的证据粒度并不相同。对教学录像而言，讲解可能先于操作，明亮的电弧又会遮盖被跟踪点。仅有动作名称或轨迹坐标，都难以确定一段位移对应哪一次讲解。',
+    ],
+    rows: [
+      [
+        '行为测量',
+        '焊接数字孪生',
+        'https://doi.org/10.1109/JAS.2020.1003518',
+        '分析焊工运动及速度变化',
+        '可分辨操作节律',
+        '依赖特定采集装置',
+      ],
+      [
+        '事件定位',
+        'Ego4D',
+        'https://arxiv.org/abs/2110.07058',
+        '在长视频中定位交互事件',
+        '保留动作先后关系',
+        '事件边界不提供工具点轨迹',
+      ],
+      [
+        '稠密光流',
+        'RAFT',
+        'https://arxiv.org/abs/2003.12039',
+        '迭代更新像素对应关系',
+        '保留局部位移场',
+        '亮度突变可能引入漂移',
+      ],
+      [
+        '点跟踪',
+        'TAP-Vid',
+        'https://arxiv.org/abs/2211.03726',
+        '评估跨帧点位及可见性',
+        '可独立评价遮挡段',
+        '需要可靠的点标注',
+      ],
+    ],
+  },
+  {
+    title: '操作经验的表征',
+    text: [
+      '示范中的动作形态可以重复出现，但相似形态未必服务于相同目的。例如，两段横向折返可以具有相近的幅度，却在两侧呈现不同的停留分布。以单一类别索引经验，会同时丢失发生条件和时间结构。相关研究分别从概率状态、关系结构和领域技能库描述这种差异。',
+      'Wang 等通过视觉认知路径组织检验任务中的注意区域和推理依据，其研究对象是检验者如何形成判断。运枪示范还要求表征对象能够返回有序位移。为此，本文保留原片证据，并把与情境相关的动作描述关联到同一片段的状态占用及切换频率。',
+    ],
+    rows: [
+      [
+        '时序建模',
+        'Calinon 等',
+        'https://www.idiap.ch/~scalinon/papers/Calinon-Humanoids2009.pdf',
+        '利用隐状态描述示范中的运动变化',
+        '可估计状态切换',
+        '状态编号缺少领域含义',
+      ],
+      [
+        '关系建模',
+        'R-GCN',
+        'https://arxiv.org/abs/1703.06103',
+        '按关系类型聚合邻接信息',
+        '适合多关系事实',
+        '边的次序需单独表达',
+      ],
+      [
+        '检验知识',
+        'Wang 等',
+        'https://doi.org/10.1016/j.jmsy.2026.02.001',
+        '将视觉情境组织为认知路径',
+        '判断依据可回溯',
+        '不直接预测连续位移',
+      ],
+      [
+        '焊接技能',
+        '专家技能库',
+        'https://doi.org/10.1016/j.rcim.2025.103027',
+        '从专家示范建立可复用的焊接技能',
+        '操作参数有物理意义',
+        '普通录像缺少同步工艺量',
+      ],
+    ],
+  },
+  {
+    title: '经验驱动的动作生成',
+    text: [
+      '动作学习需要确定预测的时间范围。逐点预测易受最近观测的影响，整段预测能够同时处理多个未来位置，但如何使预测服从示范中的局部节律，仍取决于输入中保留了哪些证据。动作分块、条件生成及机器人智能体由此形成了不同的学习途径。',
+      '本文沿用 Fast-RUA 的多模态基座，以轨迹查询替代本任务中对离散指令的依赖。为区分图信息和生成结构的作用，实验分别考察相同权重下的输入干预、独立无图训练及其他预测方法。下表中的原论文系统只用于说明技术路线。',
+    ],
+    rows: [
+      [
+        '动作分块',
+        'ACT',
+        'https://arxiv.org/abs/2304.13705',
+        '联合预测短时动作序列',
+        '减少逐步决策次数',
+        '需要时间同步的示范动作',
+      ],
+      [
+        '条件生成',
+        'Diffusion Policy',
+        'https://arxiv.org/abs/2303.04137',
+        '迭代去噪生成动作序列',
+        '可表示多种动作选择',
+        '推理开销受去噪步数影响',
+      ],
+      [
+        '多模态解释',
+        'Qwen3-VL',
+        'https://arxiv.org/abs/2511.21631',
+        '结合图像和文字表征视觉事件',
+        '便于引用讲解依据',
+        '文字生成不保证点位连续',
+      ],
+      [
+        '机器人智能体',
+        'Fast-RUA',
+        'https://roboterax.github.io/Fast-RUA/',
+        '通过后训练提升机器人任务决策效率',
+        '支持视觉语境下的工具调用',
+        '需增加连续坐标输出接口',
+      ],
+    ],
+  },
 ]
 </script>
 <template>
-  <section class="review">
-    <p class="scope">
-      连续示范学习涉及三个层次。感知模型从异步信号中提取动作，时序图组织跨示范关系，策略模型基于历史观测生成未来轨迹。
-    </p>
-    <section v-for="[name, a, b, url] in paths" :key="name">
-      <h3>
-        <a :href="url">{{ name }}</a>
-      </h3>
-      <table>
-        <thead>
-          <tr>
-            <th>代表研究</th>
-            <th>已有进展</th>
-            <th>连续示范学习中的未解问题</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="([key, title, venue, href, result, gap], i) in works.slice(a, b)" :key="key">
-            <th>
-              <a :href="href" target="_blank" rel="noopener noreferrer">[{{ a + i + 1 }}] {{ title }}</a
-              ><span>{{ venue }}</span>
-            </th>
-            <td>{{ result }}</td>
-            <td>{{ gap }}</td>
-          </tr>
-        </tbody>
-      </table>
+  <article class="prose">
+    <section v-for="(r, i) in reviews" :key="r.title">
+      <h2>2.{{ i + 1 }}　{{ r.title }}</h2>
+      <p v-for="t in r.text">{{ t }}</p>
+      <div class="study-scroll">
+        <table class="research-table">
+          <caption>
+            表
+            {{
+              i + 1
+            }}　{{
+              r.title
+            }}的代表性研究
+          </caption>
+          <thead>
+            <tr>
+              <th>研究方向</th>
+              <th>代表工作</th>
+              <th>方法内容</th>
+              <th>主要优势</th>
+              <th>应用局限</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="[a, b, u, c, d, e] in r.rows">
+              <th>{{ a }}</th>
+              <td>
+                <a :href="u" target="_blank" rel="noopener">{{ b }}</a>
+              </td>
+              <td>{{ c }}</td>
+              <td>{{ d }}</td>
+              <td>{{ e }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </section>
-    <p class="scope">
-      任务边界　操作类别是弱标签，图谱意图是模型提出的假设，预测目标为画面内的点位观测。三者分别需要独立类别标注、专家证据审阅和标定轨迹才能做外部验证。
+    <h2>2.4　小结</h2>
+    <p>
+      已有研究分别回答了动作发生在何时、经验如何组织以及后续动作如何产生。三者之间仍有两个衔接问题。其一，事件描述需要落实到可测的时间区间，才能比较相同手法在不同示范中的变化。其二，经验关系需要参与尚未观测到的位移预测，才有可能检验其对动作学习的贡献。下文以来源可追溯的操作片段为共同分析单位。
     </p>
-  </section>
+  </article>
 </template>
-<style scoped>
-.review table {
-  table-layout: fixed;
-  width: 100%;
-  border-collapse: collapse;
-}
-.review tr > * {
-  text-align: left;
-  white-space: normal;
-  line-height: 1.6;
-  vertical-align: top;
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--line);
-  font-size: 15px;
-  overflow-wrap: anywhere;
-}
-.review thead {
-  background: #f0f5f9;
-}
-.review th:first-child {
-  width: 31%;
-}
-.review th span {
-  display: block;
-  font-weight: 400;
-  color: var(--muted);
-  margin-top: 5px;
-}
-.review h3 {
-  margin: 26px 0 10px;
-}
-.scope {
-  line-height: 1.7;
-  margin: 12px 0 20px;
-}
-@media (max-width: 760px) {
-  .review thead {
-    display: none;
-  }
-  .review tr {
-    display: grid;
-    margin-bottom: 12px;
-  }
-  .review tr > * {
-    display: block;
-    width: 100% !important;
-    padding: 8px;
-  }
-  .review th {
-    background: #f0f5f9;
-  }
-}
-</style>

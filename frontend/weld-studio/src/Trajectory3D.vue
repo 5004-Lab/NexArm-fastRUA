@@ -1,15 +1,16 @@
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, onUnmounted } from 'vue'
 import { fmt } from './research.js'
 
 const props = defineProps({
   code: String,
-  observed: Array,    // 32 points [x, y]
-  target: Array,      // 32 points [x, y]
-  pred: Array,        // 32 points [x, y]
-  control: Array,     // 32 points [x, y]
-  vlm: Array,         // 32 points [x, y] (Qwen3-VL zero-shot)
-  flow: Array,        // 32 points [x, y] (Conditional Flow Matching)
+  times: Array,
+  observed: Array, // 32 points [x, y]
+  target: Array, // 32 points [x, y]
+  pred: Array, // 32 points [x, y]
+  control: Array, // 32 points [x, y]
+  vlm: Array, // 32 points [x, y] (Qwen3-VL zero-shot)
+  flow: Array, // 32 points [x, y] (Conditional Flow Matching)
   transformer: Array, // 32 points [x, y]
 })
 
@@ -17,7 +18,7 @@ const az = ref(-38)
 const el = ref(27)
 const zoomScale = ref(1.0)
 const showShadow = ref(true)
-const mode = ref('physical') // 'physical' (mm 3D space) or 'manifold' (normalized X, Y, tau)
+const mode = ref('phase')
 let dragging = false
 let dragX = 0
 let dragY = 0
@@ -30,6 +31,7 @@ function preset(a, e) {
 
 function onPointerDown(e) {
   e.preventDefault()
+  e.currentTarget.setPointerCapture?.(e.pointerId)
   dragging = true
   dragX = e.clientX
   dragY = e.clientY
@@ -47,8 +49,8 @@ function onPointerMove(e) {
   let nextAz = az.value - dx * 0.48
   while (nextAz > 180) nextAz -= 360
   while (nextAz < -180) nextAz += 360
-  az.value = Math.round(nextAz)
-  el.value = Math.round(Math.max(4, Math.min(88, el.value + dy * 0.36)))
+  az.value = nextAz
+  el.value = Math.max(-86, Math.min(88, el.value + dy * 0.36))
 }
 
 function onPointerUp() {
@@ -58,37 +60,19 @@ function onPointerUp() {
   window.removeEventListener('pointercancel', onPointerUp)
 }
 
+onUnmounted(onPointerUp)
 function onWheel(e) {
   e.preventDefault()
   const factor = e.deltaY > 0 ? 0.94 : 1.06
   zoomScale.value = Math.max(0.7, Math.min(1.65, Number((zoomScale.value * factor).toFixed(3))))
 }
 
-// Convert normalized 2D + phase into physical seam-frame 3D coordinates (mm) or normalized manifold
 function build3DPoints(pts, startStep) {
-  if (!pts?.length) return []
-  const obs = props.observed || pts
-  const refTail = props.target || props.pred || pts
-  const full = [...obs, ...refTail]
-  const p0 = full[0]
-  const dxNet = full[full.length - 1][0] - p0[0]
-  const dyNet = full[full.length - 1][1] - p0[1]
-  const norm = Math.hypot(dxNet, dyNet) || 1
-  const ex = dxNet / norm, ey = dyNet / norm
-  const nx = -ey, ny = ex
-
-  return pts.map((p, idx) => {
-    const g = startStep + idx
-    const tau = (g - 31.5) / 32.0 // [-0.98, +1.0]
-    if (mode.value === 'manifold') {
-      return [p[0], p[1], tau]
-    }
-    // Physical workpiece coordinates in mm: S (progression), D (lateral weave), Z (tool standoff modulation)
-    const rx = p[0] - p0[0], ry = p[1] - p0[1]
-    const sMm = (rx * ex + ry * ey) * 180.0
-    const dMm = (rx * nx + ry * ny) * 140.0
-    const zMm = 12.0 + 2.4 * Math.cos(Math.min(Math.abs(dMm) / 10.0, 1.0) * Math.PI) + g * 0.04
-    return [sMm, dMm, zMm]
+  return pts.map(([x, y], i) => {
+    const k = startStep + i
+    const z =
+      mode.value === 'time' && props.times?.length === 64 ? props.times[k] - props.times[0] : k / 63
+    return [x, y, z]
   })
 }
 
@@ -107,7 +91,7 @@ const seriesList = computed(() => {
   if (props.target?.length) {
     list.push({
       key: 'target',
-      name: '真实参考轨迹',
+      name: '光流参照',
       color: '#111111',
       dash: '',
       width: 2.3,
@@ -117,7 +101,7 @@ const seriesList = computed(() => {
   if (props.pred?.length) {
     list.push({
       key: 'pred',
-      name: '经验先验快慢协同（本文）',
+      name: '图条件策略',
       color: '#0072BD',
       dash: '',
       width: 2.5,
@@ -127,7 +111,7 @@ const seriesList = computed(() => {
   if (props.control?.length) {
     list.push({
       key: 'control',
-      name: '无经验图谱消融',
+      name: '独立无图',
       color: '#D95319',
       dash: '5 3',
       width: 1.8,
@@ -168,7 +152,8 @@ const seriesList = computed(() => {
 })
 
 function niceBounds(vals) {
-  let lo = Math.min(...vals), hi = Math.max(...vals)
+  let lo = Math.min(...vals),
+    hi = Math.max(...vals)
   const span = Math.max(hi - lo, 1e-3)
   lo -= span * 0.08
   hi += span * 0.08
@@ -200,8 +185,10 @@ function project(pt) {
   const nz = ((pt[2] - ax.z.lo) / (ax.z.hi - ax.z.lo) - 0.5) * 2
   const ra = (az.value * Math.PI) / 180
   const re = (el.value * Math.PI) / 180
-  const ca = Math.cos(ra), sa = Math.sin(ra)
-  const ce = Math.cos(re), se = Math.sin(re)
+  const ca = Math.cos(ra),
+    sa = Math.sin(ra)
+  const ce = Math.cos(re),
+    se = Math.sin(re)
   const u = nx * ca - ny * sa
   const depth = nx * sa + ny * ca
   const v = nz * ce - depth * se
@@ -218,11 +205,17 @@ const backWalls = computed(() => {
   const frontY = Math.cos(ra) >= 0 ? ax.y.hi : ax.y.lo
   const backX = frontX === ax.x.hi ? ax.x.lo : ax.x.hi
   const backY = frontY === ax.y.hi ? ax.y.lo : ax.y.hi
-  const z0 = ax.z.lo, z1 = ax.z.hi
+  const z0 = ax.z.lo,
+    z1 = ax.z.hi
 
-  const poly = (pts) => pts.map(project).map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ')
+  const poly = (pts) =>
+    pts
+      .map(project)
+      .map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`)
+      .join(' ')
   const seg = (a, b) => {
-    const pa = project(a), pb = project(b)
+    const pa = project(a),
+      pb = project(b)
     return { x1: pa[0], y1: pa[1], x2: pb[0], y2: pb[1] }
   }
 
@@ -249,20 +242,47 @@ const backWalls = computed(() => {
   }
 
   const rawTicks = []
-  const digits = mode.value === 'physical' ? 1 : 2
+  const digits = 2
   for (const tx of ax.x.ticks) {
     const p = project([tx, frontY, z0])
     const [ox, oy] = outOffset(p, 7)
-    rawTicks.push({ x1: p[0], y1: p[1], x2: p[0] + ox * 0.7, y2: p[1] + oy * 0.7, lx: p[0] + ox * 2.2, ly: p[1] + oy * 2.2 + 4, text: fmt(tx, digits), anchor: ox >= 4 ? 'start' : ox <= -4 ? 'end' : 'middle' })
+    rawTicks.push({
+      x1: p[0],
+      y1: p[1],
+      x2: p[0] + ox * 0.7,
+      y2: p[1] + oy * 0.7,
+      lx: p[0] + ox * 2.2,
+      ly: p[1] + oy * 2.2 + 4,
+      text: fmt(tx, digits),
+      anchor: ox >= 4 ? 'start' : ox <= -4 ? 'end' : 'middle',
+    })
   }
   for (const ty of ax.y.ticks) {
     const p = project([frontX, ty, z0])
     const [ox, oy] = outOffset(p, 7)
-    rawTicks.push({ x1: p[0], y1: p[1], x2: p[0] + ox * 0.7, y2: p[1] + oy * 0.7, lx: p[0] + ox * 2.2, ly: p[1] + oy * 2.2 + 4, text: fmt(ty, digits), anchor: ox >= 4 ? 'start' : ox <= -4 ? 'end' : 'middle' })
+    rawTicks.push({
+      x1: p[0],
+      y1: p[1],
+      x2: p[0] + ox * 0.7,
+      y2: p[1] + oy * 0.7,
+      lx: p[0] + ox * 2.2,
+      ly: p[1] + oy * 2.2 + 4,
+      text: fmt(ty, digits),
+      anchor: ox >= 4 ? 'start' : ox <= -4 ? 'end' : 'middle',
+    })
   }
   for (const tz of ax.z.ticks) {
     const p = project([zCornerX, zCornerY, tz])
-    rawTicks.push({ x1: p[0], y1: p[1], x2: p[0] - 5, y2: p[1], lx: p[0] - 8, ly: p[1] + 3.5, text: fmt(tz, digits), anchor: 'end' })
+    rawTicks.push({
+      x1: p[0],
+      y1: p[1],
+      x2: p[0] - 5,
+      y2: p[1],
+      lx: p[0] - 8,
+      ly: p[1] + 3.5,
+      text: fmt(tz, digits),
+      anchor: 'end',
+    })
   }
   // Filter tick labels that sit too close (< 22px) to an already placed tick label
   const ticks = []
@@ -284,16 +304,43 @@ const backWalls = computed(() => {
   const zTop = project([zCornerX, zCornerY, z1])
 
   return {
-    floor: poly([[ax.x.lo, ax.y.lo, z0], [ax.x.hi, ax.y.lo, z0], [ax.x.hi, ax.y.hi, z0], [ax.x.lo, ax.y.hi, z0]]),
-    wallXZ: poly([[ax.x.lo, backY, z0], [ax.x.hi, backY, z0], [ax.x.hi, backY, z1], [ax.x.lo, backY, z1]]),
-    wallYZ: poly([[backX, ax.y.lo, z0], [backX, ax.y.hi, z0], [backX, ax.y.hi, z1], [backX, ax.y.lo, z1]]),
+    floor: poly([
+      [ax.x.lo, ax.y.lo, z0],
+      [ax.x.hi, ax.y.lo, z0],
+      [ax.x.hi, ax.y.hi, z0],
+      [ax.x.lo, ax.y.hi, z0],
+    ]),
+    wallXZ: poly([
+      [ax.x.lo, backY, z0],
+      [ax.x.hi, backY, z0],
+      [ax.x.hi, backY, z1],
+      [ax.x.lo, backY, z1],
+    ]),
+    wallYZ: poly([
+      [backX, ax.y.lo, z0],
+      [backX, ax.y.hi, z0],
+      [backX, ax.y.hi, z1],
+      [backX, ax.y.lo, z1],
+    ]),
     gridLines,
     spines,
     ticks,
     titles: [
-      { x: xMid[0] + xox * 1.15, y: Math.min(408, xMid[1] + xoy * 1.15 + 12), text: mode.value === 'physical' ? '主推进轴 s / mm' : '归一化横轴 X / W' },
-      { x: yMid[0] + yox * 1.15, y: Math.min(408, yMid[1] + yoy * 1.15 + 12), text: mode.value === 'physical' ? '横向摆幅轴 d / mm' : '归一化纵轴 Y / H' },
-      { x: Math.max(54, zTop[0] - 4), y: Math.max(22, zTop[1] - 14), text: mode.value === 'physical' ? '工具高度 z / mm' : '连续相位 τ' },
+      {
+        x: xMid[0] + xox * 1.15,
+        y: Math.min(408, xMid[1] + xoy * 1.15 + 12),
+        text: '归一化横轴 X / W',
+      },
+      {
+        x: yMid[0] + yox * 1.15,
+        y: Math.min(408, yMid[1] + yoy * 1.15 + 12),
+        text: '归一化纵轴 Y / H',
+      },
+      {
+        x: Math.max(54, zTop[0] - 4),
+        y: Math.max(22, zTop[1] - 14),
+        text: mode.value === 'time' ? '片段时间 t / s' : '归一化时间 τ',
+      },
     ],
     zFloor: z0,
   }
@@ -316,26 +363,36 @@ const renderedSeries = computed(() => {
 </script>
 
 <template>
-  <div class="matlab3d-wrap">
+  <div class="matlab3d-wrap" style="text-align: center">
     <div class="agent-row" style="margin-bottom: 6px">
       <label style="font-size: 12.5px">
         坐标系
         <select v-model="mode">
-          <option value="physical">三维物理工作空间 (s, d, z / mm)</option>
-          <option value="manifold">归一化时空相位流形 (X, Y, τ)</option>
+          <option v-if="times?.length === 64" value="time">片段时间 (X, Y, t)</option>
+          <option value="phase">时空轨迹 (X, Y, τ)</option>
         </select>
       </label>
-      <button class="textbtn" @click="preset(-38, 27)">MATLAB 默认视角</button>
+      <button class="textbtn" @click="preset(-38, 27)">等轴视图</button>
       <button class="textbtn" @click="preset(0, 88)">X-Y 俯视</button>
-      <button class="textbtn" @click="preset(-90, 8)">摆幅-高度剖面</button>
+      <button class="textbtn" @click="preset(-90, 8)">侧视</button>
       <label style="font-size: 12px"><input type="checkbox" v-model="showShadow" /> 底面投影</label>
-      <span style="font-size: 11.5px; color: #475569">拖拽画布可 3D 旋转 · 滚轮缩放 ({{ az }}°, {{ el }}°)</span>
+      <span style="font-size: 11.5px; color: #475569"
+        >拖拽画布可 3D 旋转 · 滚轮缩放 ({{ Math.round(az) }}°, {{ Math.round(el) }}°)</span
+      >
     </div>
 
     <svg
       viewBox="0 0 740 420"
       xmlns="http://www.w3.org/2000/svg"
-      style="width: 100%; max-width: 780px; background: #ffffff; border: 1px solid #c9d3dd; cursor: grab; touch-action: none; user-select: none"
+      style="
+        width: 100%;
+        max-width: 900px;
+        background: #ffffff;
+        border: 1px solid #c9d3dd;
+        cursor: grab;
+        touch-action: none;
+        user-select: none;
+      "
       @mousedown.prevent
       @pointerdown="onPointerDown"
       @wheel="onWheel"
@@ -350,8 +407,13 @@ const renderedSeries = computed(() => {
       <line
         v-for="(g, i) in backWalls.gridLines"
         :key="'g-' + i"
-        :x1="g.x1" :y1="g.y1" :x2="g.x2" :y2="g.y2"
-        stroke="#d5dde5" stroke-width="0.75" stroke-dasharray="2.2 2.2"
+        :x1="g.x1"
+        :y1="g.y1"
+        :x2="g.x2"
+        :y2="g.y2"
+        stroke="#d5dde5"
+        stroke-width="0.75"
+        stroke-dasharray="2.2 2.2"
       />
 
       <!-- Bottom Plane Orthogonal Shadow Projections -->
@@ -384,7 +446,8 @@ const renderedSeries = computed(() => {
       <circle
         v-for="s in renderedSeries"
         :key="s.key + '-pt'"
-        :cx="s.end[0]" :cy="s.end[1]"
+        :cx="s.end[0]"
+        :cy="s.end[1]"
         :r="s.key === 'pred' || s.key === 'target' ? 3.5 : 2.6"
         :fill="s.color"
         stroke="#ffffff"
@@ -395,43 +458,79 @@ const renderedSeries = computed(() => {
       <line
         v-for="(sp, i) in backWalls.spines"
         :key="'sp-' + i"
-        :x1="sp.x1" :y1="sp.y1" :x2="sp.x2" :y2="sp.y2"
-        stroke="#1a1a1a" stroke-width="1.15"
+        :x1="sp.x1"
+        :y1="sp.y1"
+        :x2="sp.x2"
+        :y2="sp.y2"
+        stroke="#1a1a1a"
+        stroke-width="1.15"
       />
       <!-- Outward Tick Marks & Tick Labels -->
       <g v-for="(tk, i) in backWalls.ticks" :key="'tk-' + i">
         <line :x1="tk.x1" :y1="tk.y1" :x2="tk.x2" :y2="tk.y2" stroke="#1a1a1a" stroke-width="0.95" />
         <text
-          :x="tk.lx" :y="tk.ly"
+          :x="tk.lx"
+          :y="tk.ly"
           :text-anchor="tk.anchor"
           font-size="10.5"
           font-family="'Times New Roman', Arial, serif"
           fill="#1a1a1a"
-        >{{ tk.text }}</text>
+        >
+          {{ tk.text }}
+        </text>
       </g>
 
       <!-- Axis Titles -->
       <text
         v-for="(tl, i) in backWalls.titles"
         :key="'tl-' + i"
-        :x="tl.x" :y="tl.y"
+        :x="tl.x"
+        :y="tl.y"
         text-anchor="middle"
         font-size="11.5"
         font-weight="600"
         font-family="Arial, 'Microsoft YaHei', sans-serif"
         fill="#111827"
-      >{{ tl.text }}</text>
+      >
+        {{ tl.text }}
+      </text>
 
       <!-- MATLAB Boxed Legend -->
       <g transform="translate(515, 16)">
         <rect
-          x="0" y="0" width="210" :height="renderedSeries.length * 17 + 12"
-          fill="#ffffff" fill-opacity="0.94" stroke="#262626" stroke-width="0.85"
+          x="0"
+          y="0"
+          width="210"
+          :height="renderedSeries.length * 17 + 12"
+          fill="#ffffff"
+          fill-opacity="0.94"
+          stroke="#262626"
+          stroke-width="0.85"
         />
-        <g v-for="(s, idx) in renderedSeries" :key="s.key + '-lg'" :transform="`translate(9, ${15 + idx * 17})`">
-          <line x1="0" y1="-3.5" x2="22" y2="-3.5" :stroke="s.color" :stroke-width="s.width" :stroke-dasharray="s.dash || null" />
+        <g
+          v-for="(s, idx) in renderedSeries"
+          :key="s.key + '-lg'"
+          :transform="`translate(9, ${15 + idx * 17})`"
+        >
+          <line
+            x1="0"
+            y1="-3.5"
+            x2="22"
+            y2="-3.5"
+            :stroke="s.color"
+            :stroke-width="s.width"
+            :stroke-dasharray="s.dash || null"
+          />
           <circle cx="11" cy="-3.5" r="2.3" :fill="s.color" />
-          <text x="28" y="0" font-size="10.8" fill="#111111" font-family="Arial, 'Microsoft YaHei', sans-serif">{{ s.name }}</text>
+          <text
+            x="28"
+            y="0"
+            font-size="10.8"
+            fill="#111111"
+            font-family="Arial, 'Microsoft YaHei', sans-serif"
+          >
+            {{ s.name }}
+          </text>
         </g>
       </g>
     </svg>

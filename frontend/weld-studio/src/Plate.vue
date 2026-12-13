@@ -161,6 +161,12 @@ function seek(e, p) {
             stroke-width="1.3"
             stroke-dasharray="5 5"
           />
+          <polygon
+            v-if="p.ribbon?.length"
+            :points="p.ribbon.map(([x, y]) => p.X(x) + ',' + p.Y(y)).join(' ')"
+            :fill="p.paths[0].color"
+            fill-opacity="0.13"
+          />
           <g v-for="(s, i) in p.paths" :key="i" :stroke="s.color" fill="none" stroke-linejoin="round">
             <path
               v-if="!s.onlyDots"

@@ -5,7 +5,10 @@ import { zoom, zoomIdentity } from 'd3-zoom'
 import { drag } from 'd3-drag'
 import { ref, watch, nextTick, onMounted, onBeforeUnmount, shallowRef, computed, useId } from 'vue'
 import Pane from './Pane.vue'
-const props = defineProps({ graph: Object, title: { type: String, default: '操作经验知识图谱（力导向布局）' } })
+const props = defineProps({
+  graph: Object,
+  title: { type: String, default: '操作经验知识图谱（力导向布局）' },
+})
 const emit = defineEmits(['choose'])
 const id = 'force' + useId().replace(/\W/g, '')
 const canvas = ref(),
@@ -70,23 +73,23 @@ function reset() {
         .distance((l) => (l.name.length > 2 ? 160 : 141))
         .strength((l) => (l.name === '改变' ? 0.07 : 0.23)),
     )
-    .force('charge', forceManyBody().strength(-1200).distanceMax(440))
+    .force('charge', forceManyBody().strength(-650).distanceMax(440))
     .force(
       'avoid',
       forceCollide()
-        .radius((n) => n.r + 19)
+        .radius((n) => n.r + 13)
         .strength(0.99)
         .iterations(4),
     )
-    .force('x', forceX((n) => n.ax).strength(0.55))
-    .force('y', forceY((n) => n.ay).strength(0.6))
+    .force('x', forceX(485).strength(0.115))
+    .force('y', forceY(279).strength(0.18))
     .on('tick', clamp)
     .stop()
-  for (let i = 0; i < 140; i++) {
+  for (let i = 0; i < 60; i++) {
     sim.tick()
     clamp()
   }
-  sim.alpha(0.085).restart()
+  sim.alpha(0.28).restart()
   layer = d3(canvas.value)
   behaviour = zoom()
     .scaleExtent([0.65, 3.2])
