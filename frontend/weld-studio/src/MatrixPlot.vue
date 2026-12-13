@@ -1,7 +1,13 @@
 <script setup>
 import { computed } from 'vue'
 import { colour, graduations } from './paper.js'
-const props = defineProps({ chart: Object, integer: Boolean, bars: Boolean, label: String })
+const props = defineProps({
+  chart: Object,
+  decimals: { type: Number, default: 3 },
+  integer: Boolean,
+  bars: Boolean,
+  label: String,
+})
 const leftPad = computed(() => {
   const maxLen = Math.max(6, ...props.chart.y.map((s) => String(s).length))
   return Math.min(275, Math.max(125, maxLen * 13 + 22))
@@ -82,7 +88,7 @@ const color = (v) => {
                 :y="step / 2 + 5"
                 :fill="v / max > 0.58 ? 'white' : '#162a39'"
               >
-                {{ v.toFixed(integer ? 0 : 3) }}
+                {{ v.toFixed(integer ? 0 : decimals) }}
               </text>
             </template>
           </g>

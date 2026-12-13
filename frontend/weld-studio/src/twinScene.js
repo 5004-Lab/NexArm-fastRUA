@@ -115,11 +115,19 @@ function skeleton(canvas) {
   }
 }
 export function createScene(canvas, m) {
-  const context = canvas.getContext('webgl2', { antialias: true, alpha: false })
+  const context = canvas.getContext('webgl2', {
+    antialias: true,
+    alpha: false,
+    powerPreference: 'high-performance',
+  })
   const renderer = context
     ? new T.WebGLRenderer({ canvas, context, antialias: true, alpha: false })
     : skeleton(canvas)
-  renderer.setPixelRatio(Math.min(1.5, devicePixelRatio))
+  let pixelRatio = Math.min(1.35, devicePixelRatio)
+  renderer.setPixelRatio(pixelRatio)
+  let playing = false,
+    repaint = 0,
+    slowFrames = 0
   const scene = new T.Scene(),
     camera = new T.PerspectiveCamera(38, 1, 0.006, 20)
   scene.background = new T.Color(0xf4f8fb)
@@ -129,7 +137,14 @@ export function createScene(canvas, m) {
   controls.maxDistance = 5
   controls.maxPolarAngle = Math.PI * 0.97
   const draw = () => renderer.render(scene, camera, bodies, trajectories)
-  controls.addEventListener('change', draw)
+  const invalidate = () => {
+    if (playing || repaint) return
+    repaint = requestAnimationFrame(() => {
+      repaint = 0
+      draw()
+    })
+  }
+  controls.addEventListener('change', invalidate)
   const light = new T.DirectionalLight(0xffffff, 2.1)
   light.position.set(-2, -2, 5)
   const rim = new T.DirectionalLight(0xe5f5ff, 1.4)
@@ -146,10 +161,13 @@ export function createScene(canvas, m) {
     ;(bodies[spec.parent] || scene).add(b)
     bodies.push(b)
   }
+  const shapes = new Map()
   if (context)
     for (const g of m.geoms) {
+      const shape = g.kind === 7 ? g.mesh : g.kind + ':' + g.size.join(',')
+      if (!shapes.has(shape)) shapes.set(shape, geometry(g, m))
       const mesh = new T.Mesh(
-        geometry(g, m),
+        shapes.get(shape),
         new T.MeshStandardMaterial({
           color: new T.Color(...g.rgb).convertSRGBToLinear(),
           roughness: 0.68,
@@ -159,6 +177,8 @@ export function createScene(canvas, m) {
       )
       mesh.position.fromArray(g.pos)
       mesh.quaternion.copy(quat(g.rot))
+      mesh.updateMatrix()
+      mesh.matrixAutoUpdate = false
       bodies[g.b].add(mesh)
     }
   const grid = new T.GridHelper(2.2, 22, 0xadbdcc, 0xd7e0e7)
@@ -228,10 +248,27 @@ export function createScene(canvas, m) {
   view()
   return {
     reduced: !context,
+    setPlayback(active) {
+      playing = active
+      if (playing) {
+        cancelAnimationFrame(repaint)
+        repaint = 0
+      } else invalidate()
+    },
+    adjustQuality(fps) {
+      slowFrames = fps < 42 ? slowFrames + 1 : 0
+      if (slowFrames >= 2 && pixelRatio > 0.76) {
+        pixelRatio = Math.max(0.75, pixelRatio * 0.8)
+        renderer.setPixelRatio(pixelRatio)
+        slowFrames = 0
+      }
+    },
     view,
     tracks,
     pose,
     dispose() {
+      cancelAnimationFrame(repaint)
+      controls.removeEventListener('change', invalidate)
       ro.disconnect()
       controls.dispose()
       release(scene)

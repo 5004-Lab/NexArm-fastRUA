@@ -19,7 +19,10 @@ const el = ref(27)
 const zoomScale = ref(1.0)
 const showShadow = ref(true)
 const mode = ref('phase')
-let dragging = false
+let dragging = false,
+  dragFrame = 0,
+  dxSum = 0,
+  dySum = 0
 let dragX = 0
 let dragY = 0
 
@@ -46,6 +49,14 @@ function onPointerMove(e) {
   const dy = e.clientY - dragY
   dragX = e.clientX
   dragY = e.clientY
+  dxSum += dx
+  dySum += dy
+  if (!dragFrame) dragFrame = requestAnimationFrame(rotate)
+}
+function rotate() {
+  const dx = dxSum,
+    dy = dySum
+  dxSum = dySum = dragFrame = 0
   let nextAz = az.value - dx * 0.48
   while (nextAz > 180) nextAz -= 360
   while (nextAz < -180) nextAz += 360
@@ -54,6 +65,10 @@ function onPointerMove(e) {
 }
 
 function onPointerUp() {
+  if (dragFrame) {
+    cancelAnimationFrame(dragFrame)
+    rotate()
+  }
   dragging = false
   window.removeEventListener('pointermove', onPointerMove)
   window.removeEventListener('pointerup', onPointerUp)
@@ -395,7 +410,7 @@ const renderedSeries = computed(() => {
       "
       @mousedown.prevent
       @pointerdown="onPointerDown"
-      @wheel="onWheel"
+      @wheel.prevent="onWheel"
     >
       <rect width="740" height="420" fill="#ffffff" />
       <!-- MATLAB 3D Coordinate Box Back Planes -->

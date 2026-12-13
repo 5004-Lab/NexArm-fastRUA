@@ -1,184 +1,251 @@
 <script setup>
-import overview from './figures/overview.png'
-import perception from './figures/perception.png'
-import discovery from './figures/discovery.png'
-import generation from './figures/generation.png'
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
+import { drawPlate, figures } from './figures/plates'
+import { evidence, inputFrames, release } from './figures/evidence'
 const props = defineProps({ topic: String })
-const data = {
-  framework: [
-    overview,
-    1,
-    '从运枪示范中学习连续动作',
-    'WELD-RUA',
-    [
-      ['辨识运枪节律', '多模态示范   →   64 点轨迹'],
-      ['构建操作经验图', '情境路径   ·   四态运动统计'],
-      ['预测局部动作', 'Fast-RUA   →   32 个未来点'],
-    ],
-  ],
-  perception: [
-    perception,
-    2,
-    '弧光干扰下的运枪节律辨识',
-    'PERCEPTION',
-    [
-      ['筛选操作时窗', '视频帧   ·   语音转写   ·   字幕'],
-      ['跟踪局部交互点', '首帧光流   →   P ∈ ℝ⁶⁴ˣ²'],
-      ['判别运枪手法', '手法类别   ·   四项时序特征'],
-    ],
-  ],
-  discovery: [
-    discovery,
-    3,
-    '情境驱动的操作经验建模',
-    'REPRESENTATION',
-    [
-      ['解析操作情境', '姿态   ·   工件几何   ·   过程相位'],
-      ['分解运动状态', '四态 HMM   →   驻留时间及转移次数'],
-      ['归纳操作经验', '示范节点   ·   语义路径   ·   运动属性'],
-    ],
-  ],
-  generation: [
-    generation,
-    4,
-    '图条件连续轨迹生成',
-    'GENERATION',
-    [
-      ['编码经验路径', '训练图   →   24 维运动向量'],
-      ['融合局部观测', 'Fast-RUA   ·   前缀点   ·   相位查询'],
-      ['解码未来位移', '趋势项   +   平滑项   +   逐点修正'],
-    ],
-  ],
-}
-const f = computed(() => data[props.topic])
-const colors = ['#0067a1', '#00796d', '#b84c17']
+const fig = computed(() => figures[props.topic])
+const study = shallowRef(),
+  frames = shallowRef([]),
+  warning = ref(''),
+  ready = ref(false)
 const zoom = ref(),
   plate = ref(),
-  error = ref('')
-async function exportPlate(type) {
+  error = ref(''),
+  saving = ref(false)
+const Chart = () => drawPlate(props.topic, study.value, frames.value)
+let version = 0
+async function load() {
+  const v = ++version
+  ready.value = false
+  warning.value = ''
   error.value = ''
   try {
-    const name = 'Weld-RUA-Fig-' + f.value[1]
-    const svg = plate.value.cloneNode(true)
-    const res = await fetch(f.value[0])
-    if (!res.ok) throw Error()
-    const file = await res.blob()
-    const base = await new Promise((resolve, reject) => {
-      const r = new FileReader()
-      r.onload = () => resolve(r.result)
-      r.onerror = reject
-      r.readAsDataURL(file)
-    })
-    svg.querySelector('image').setAttribute('href', base)
-    const blob = new Blob([new XMLSerializer().serializeToString(svg)], {
-      type: 'image/svg+xml;charset=utf-8',
-    })
-    const link = document.createElement('a')
-    const uri = URL.createObjectURL(blob)
-    try {
-      if (type === 'png') {
-        const img = new Image()
-        img.src = uri
-        await img.decode()
-        const c = document.createElement('canvas')
-        c.width = 3120
-        c.height = 1472
-        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height)
-        link.href = c.toDataURL('image/png')
-      } else link.href = uri
-      link.download = name + '.' + type
-      link.click()
-    } finally {
-      setTimeout(() => URL.revokeObjectURL(uri), 1200)
+    const s = await evidence()
+    if (v !== version) return
+    study.value = s
+    if (['framework', 'perception'].includes(props.topic)) {
+      const rows = await inputFrames(s.t)
+      if (v !== version) return
+      frames.value = rows
+      if (!rows.length) warning.value = '视频帧暂不可用，图中仅显示交互点位置。'
     }
-  } catch {
-    error.value = '图件导出失败，请重新加载。'
+    ready.value = true
+  } catch (e) {
+    if (v === version) warning.value = e.message
   }
 }
+watch(() => props.topic, load, { immediate: true })
+const notes = computed(
+  () =>
+    ({
+      overview:
+        '左侧为操作示意。右侧曲线取自教学片段 ' +
+        study.value.t.code +
+        '，横向位移由交互点轨迹投影得到。',
+      framework:
+        '左上为接头示意。模块一输出带时标的片段，模块二仅从训练片段构图，模块三在留出片段上预测。',
+      perception:
+        '圆圈标识图像中的跟踪点。双帧光流图为原理示意，曲线来自片段 ' +
+        study.value.t.code +
+        '。D 为图像对角线长度。',
+      discovery:
+        '左上为姿态示意。片段 ' +
+        study.value.t.code +
+        ' 的主要关系及状态统计。色带表示最大后验状态，矩阵行、列分别为转出和转入状态。意图为模型推断。',
+      generation:
+        '左上为图谱编码示意。运动属性取自训练片段 ' +
+        study.value.t.code +
+        '，右侧曲线取自验证片段 ' +
+        study.value.v.code +
+        '。虚线参照仅用于评价。',
+    })[props.topic],
+)
+async function exportPlate(type) {
+  if (saving.value) return
+  error.value = ''
+  saving.value = true
+  try {
+    const name = 'Weld-RUA-Fig-' + fig.value[0]
+    const svg = plate.value.querySelector('svg').cloneNode(true)
+    await Promise.all(
+      [...svg.querySelectorAll('image')].map(async (el) => {
+        const href = el.getAttribute('href')
+        if (href.startsWith('data:')) return
+        const r = await fetch(href)
+        if (!r.ok) throw Error()
+        const blob = await r.blob()
+        el.setAttribute(
+          'href',
+          await new Promise((resolve, reject) => {
+            const reader = new FileReader()
+            reader.onload = () => resolve(reader.result)
+            reader.onerror = reject
+            reader.readAsDataURL(blob)
+          }),
+        )
+      }),
+    )
+    const src = URL.createObjectURL(
+      new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml;charset=utf-8' }),
+    )
+    const a = document.createElement('a')
+    try {
+      a.href = src
+      if (type === 'png') {
+        const img = new Image()
+        img.src = src
+        await img.decode()
+        const c = document.createElement('canvas')
+        c.width = img.naturalWidth * 3
+        c.height = img.naturalHeight * 3
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height)
+        a.href = URL.createObjectURL(await new Promise((resolve) => c.toBlob(resolve)))
+      }
+      a.download = name + '.' + type
+      a.click()
+    } finally {
+      setTimeout(() => {
+        URL.revokeObjectURL(src)
+        URL.revokeObjectURL(a.href)
+      }, 2000)
+    }
+  } catch {
+    error.value = '图件导出失败，请重新载入。'
+  } finally {
+    saving.value = false
+  }
+}
+const magnification = ref(1)
 function enlarge() {
-  const copy = plate.value.cloneNode(true)
-  zoom.value.replaceChildren(copy)
+  magnification.value = 1
   zoom.value.showModal()
 }
 </script>
 <template>
-  <figure class="concept">
-    <button class="figure-button" @click="enlarge" :aria-label="'放大' + f[2]">
-      <svg
-        ref="plate"
-        width="1560"
-        height="736"
-        viewBox="0 0 1560 736"
-        role="img"
-        :aria-label="f[2]"
-        font-family="'Segoe UI','Microsoft YaHei','Noto Sans CJK SC',sans-serif"
-      >
-        <title>{{ f[2] }}</title>
-        <rect width="1560" height="736" fill="white" />
-        <rect x="26" y="21" width="9" height="43" fill="#0067a1" />
-        <text x="53" y="56" font-weight="700" font-size="38" fill="#102942">{{ f[2] }}</text>
-        <text
-          x="1532"
-          y="54"
-          font-weight="600"
-          font-size="23"
-          fill="#476077"
-          text-anchor="end"
-          letter-spacing="2"
-        >
-          {{ f[3] }}　/　0{{ f[1] }}
-        </text>
-        <image :href="f[0]" x="0" y="137" width="1560" height="520" />
-        <g v-for="([title, sig], i) in f[4]" :key="title" :transform="'translate(' + 520 * i + ',0)'">
-          <rect x="25" y="86" width="470" height="50" :fill="colors[i]" opacity=".085" rx="3" />
-          <text x="260" y="121" :fill="colors[i]" text-anchor="middle" font-weight="700" font-size="29">
-            ({{ 'abc'[i] }})　{{ title }}
-          </text>
-          <text x="260" y="700" fill="#19354c" text-anchor="middle" font-size="25">{{ sig }}</text>
-        </g>
-      </svg>
+  <figure class="concept" :data-figure="fig[0]">
+    <button
+      v-if="study"
+      class="figure-button"
+      ref="plate"
+      @click="enlarge"
+      :aria-label="'放大' + fig[2]"
+    >
+      <Chart />
     </button>
-    <figcaption>
-      <b>Fig. {{ f[1] }}.　</b>{{ f[2] }}（原理示意）　<button class="textbtn" @click="exportPlate('svg')">
-        SVG</button
-      >　<button class="textbtn" @click="exportPlate('png')">PNG</button
-      ><span role="status">{{ error }}</span>
+    <p v-else-if="!warning">读取示范及实验记录…</p>
+    <p v-if="warning" role="status">
+      {{ warning }} <button class="textbtn" @click="load">重载</button>
+    </p>
+    <figcaption v-if="study">
+      <div>
+        <b>图 {{ fig[0] }}　{{ fig[2] }}。</b>{{ notes }}
+      </div>
+      <div class="tools">
+        <button class="textbtn" @click="enlarge">放大</button
+        ><button
+          v-for="kind in ['svg', 'png']"
+          :disabled="!ready || saving"
+          class="textbtn"
+          @click="exportPlate(kind)"
+        >
+          {{ kind.toUpperCase() }}
+        </button>
+      </div>
     </figcaption>
-    <dialog ref="zoom" aria-label="方法图" @click="zoom.close()"></dialog>
+    <p v-if="error" role="status">{{ error }}</p>
+    <dialog ref="zoom" :aria-label="fig[2]" @click.self="zoom.close()">
+      <div class="dialog-tools">
+        <b>图 {{ fig[0] }}　{{ fig[2] }}</b
+        ><span>{{ release }}</span
+        ><button class="textbtn" @click="magnification = magnification === 1 ? 1.6 : 1">
+          {{ magnification === 1 ? '放大至 160%' : '适应窗口' }}</button
+        ><button class="textbtn" @click="zoom.close()">关闭</button>
+      </div>
+      <div class="page">
+        <div :style="{ width: magnification * 100 + '%' }"><Chart v-if="study" /></div>
+      </div>
+    </dialog>
   </figure>
 </template>
 <style scoped>
 .concept {
-  margin: 22px auto 25px;
+  margin: 26px auto 28px;
+  max-width: 1140px;
   text-align: center;
+  break-inside: avoid;
 }
 .figure-button {
   display: block;
-  border: none;
   padding: 0;
+  border: 0;
   width: 100%;
+  background: #fff;
   cursor: zoom-in;
-  background: white;
 }
-.concept :deep(svg) {
+.concept :deep(svg[role='img']) {
   width: 100%;
   height: auto;
   display: block;
 }
 .concept figcaption {
-  margin: 9px 0;
-  color: #1b3c54;
+  display: flex;
+  align-items: baseline;
+  gap: 18px;
+  justify-content: space-between;
+  color: #222a31;
+  margin-top: 11px;
+  text-align: left;
+  line-height: 1.65;
   font-size: 15px;
 }
+.tools,
+.dialog-tools {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  white-space: nowrap;
+}
+.dialog-tools {
+  position: sticky;
+  top: 0;
+  background: white;
+  padding: 10px 4px;
+  font-size: 16px;
+}
+.dialog-tools span {
+  margin-left: auto;
+  color: #516676;
+  font-size: 14px;
+}
 dialog {
-  padding: 6px;
+  padding: 6px 14px;
   border: 0;
-  width: min(96vw, 194vh);
+  width: min(96vw, 132vh);
   max-width: 96vw;
-  cursor: zoom-out;
+  max-height: 96vh;
+}
+.page {
+  overflow: auto;
+  max-height: 84vh;
 }
 dialog::backdrop {
-  background: #152b43b0;
+  background: #192d43bd;
+}
+@media print {
+  .tools {
+    display: none;
+  }
+}
+@media (max-width: 740px) {
+  .concept figcaption {
+    display: block;
+  }
+  .dialog-tools span {
+    display: none;
+  }
+  .dialog-tools {
+    white-space: normal;
+    flex-wrap: wrap;
+  }
 }
 </style>

@@ -80,7 +80,7 @@ const page = computed(() =>
     : datasetPage.value
       ? ['dataset', '数据集']
       : isExperiment.value
-        ? ['results', '实验结果']
+        ? ['results', '实验分析']
         : library.value
           ? [route.value, '视频资料']
           : chapter.value.steps[stepIndex.value],
@@ -352,7 +352,7 @@ onErrorCaptured((e) => {
         <button v-if="recent?.error" class="textbtn" @click="recent = null">关闭</button>
       </p>
       <template v-if="studio.overview">
-        <div class="step-head">
+        <div v-if="topic !== 'overview'" class="step-head">
           <h1>
             <span v-if="!library">{{ number }}</span
             >{{ heading }}

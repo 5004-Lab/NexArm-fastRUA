@@ -802,3 +802,55 @@ main.article {
 .article .concept figcaption::before {
   content: none;
 }
+
+.article .paper-intro .contributions {
+  list-style: none;
+  counter-reset: contribution;
+  margin: 0 0 1em;
+  padding: 0;
+}
+.paper-intro .contributions li {
+  counter-increment: contribution;
+  position: relative;
+  padding-left: 2.75em;
+  margin: 0.45em 0;
+}
+.paper-intro .contributions li::before {
+  position: absolute;
+  left: 0;
+  content: '（' counter(contribution) '）';
+}
+.paper-intro .refs li {
+  line-height: 1.6;
+  padding: 0.25em 0;
+}
+.paper-intro p a {
+  vertical-align: super;
+  line-height: 0;
+  font-size: 0.82em;
+}
+.article .prose table.research-table thead th {
+  background: white;
+  color: #141d26;
+  border-bottom: 1px solid #34424e;
+}
+.article .prose table.research-table tbody :is(td, th) {
+  background: white;
+}
+.article .prose table.research-table tbody tr:hover :is(td, th) {
+  background: #f3f8fc;
+}
+.article .prose table.research-table {
+  border-block: 1.6px solid #16202a;
+}
+@media print {
+  .prose figure,
+  .prose table,
+  .prose li {
+    break-inside: avoid;
+  }
+  .prose h2,
+  .prose h3 {
+    break-after: avoid;
+  }
+}

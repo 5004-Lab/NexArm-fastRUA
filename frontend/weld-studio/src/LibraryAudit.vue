@@ -62,7 +62,18 @@ async function refresh() {
       const overlap = (w, seq) => seq?.some((t) => t.start < w.end && t.end > w.start)
       const a = (w) => overlap(w, v.transcript),
         b = (w) => overlap(w, v.captions)
+      const seconds = {}
+      let stop = 0
+      for (const w of [...v.windows].sort((a, b) => a.start - b.start)) {
+        const start = Math.max(stop, w.start),
+          end = Math.min(x.duration, w.end)
+        if (!(w.start >= 0 && w.end <= x.duration + 0.05 && end > start)) continue
+        const k = w.activity || '不确定'
+        seconds[k] = (seconds[k] || 0) + end - start
+        stop = end
+      }
       Object.assign(x, {
+        seconds,
         windows: v.windows.length,
         vision: true,
         action: acts.length,
@@ -124,6 +135,14 @@ const groups = computed(() =>
     }
   }),
 )
+const modes = ['操作', '准备', '间歇', '讲解', '展示', '无关', '不确定']
+const activity = computed(() => ({
+  x: modes,
+  y: groups.value.map((g) => g.name),
+  values: groups.value.map((g) =>
+    modes.map((m) => g.rows.reduce((n, r) => n + (r.vision ? r.seconds?.[m] || 0 : 0), 0) / 60),
+  ),
+}))
 const pairs = computed(() => ({
   x: ['双通道', '仅语音', '仅字幕', '均无'],
   y: groups.value.map((g) => g.name),
@@ -172,6 +191,7 @@ const exportRows = () =>
       'asr_overlap',
       'ocr_overlap',
       'both',
+      ...modes.map((m) => m + '_s'),
     ],
     ...data.value.map((x) => [
       videoNo(x.id),
@@ -185,6 +205,7 @@ const exportRows = () =>
       x.spoken,
       x.captioned,
       x.both,
+      ...modes.map((m) => (x.vision ? x.seconds?.[m] || 0 : '')),
     ]),
   ])
 </script>
@@ -228,12 +249,23 @@ const exportRows = () =>
         >各视频先在帧内计算像素比例，再对抽样帧取均值。曲线按视频等权汇总。</template
       ></Pane
     >
+    <Pane
+      v-if="data.some((x) => x.vision && x.seconds)"
+      title="各类场景的累计时长"
+      name="activity-coverage"
+      graphic
+    >
+      <MatrixPlot :chart="activity" :decimals="2" label="时长 / min" />
+      <template #caption
+        >按场景识别标签汇总已完成解析的视频。各窗按实际秒数加权，重叠部分只计一次。两行分别属于独立的统计层次。“操作”覆盖
+        {{ fmt(activity.values[0][0], 2) }} min 教学录像及 {{ fmt(activity.values[1][0], 2) }} min
+        研究片段，入选轨迹还须通过表中列出的质量筛选。</template
+      >
+    </Pane>
     <h2>5.2　多模态证据对齐</h2>
     <p v-if="cleaning.unique">
       按文件 SHA-256 去重后保留
-      {{
-        cleaning.unique
-      }}
+      {{ cleaning.unique }}
       条独立视频。对语音和字幕分别统一字符及空白，校正越过片尾的时间区间，合并同一画面连续出现的相同字幕。保留不同通道的原始来源，清洗稿共
       {{ cleaning.keptText.toLocaleString() }} 条。
     </p>

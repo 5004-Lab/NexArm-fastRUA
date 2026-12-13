@@ -52,7 +52,7 @@ def geometry(dest):
     package(dest / "ur5e-view-v1.gz", dict(bodies=bodies, geoms=geoms, meshes=meshes, modes=modes))
 
 
-def prime(dest, live):
+def prime(dest, live, all_modes=False):
     runs = live / "policy-runs"
     path = runs / json.loads((runs / "latest.json").read_text())["id"]
     state = json.loads((path / "state.json").read_text())
@@ -69,10 +69,15 @@ def prime(dest, live):
         tracks = dict(pred=r["pred"], target=rows[code][32:], control=ctrl[code])
         for k,name in [('flow','ConditionalFlow'),('vlm','Qwen3VL_ZeroShot'),('transformer','Transformer')]:
             tracks[k] = next(o["pred"] for o in bench[name]["rows"] if o["code"] == code)
-        packet = sim.load_and_simulate(dict(code=code, observed=rows[code][:32], tracks=tracks, seam="groove_full"))
-        bundle[code] = dict(tracks=tracks, observed=rows[code][:32], packet=packet)
-        print("cached", code, flush=True)
-    package(dest / "ur5e-paths-v1.gz", bundle)
+        bundle[code] = dict(tracks=tracks, observed=rows[code][:32])
+    for seam in WELD_MODES if all_modes else ["groove_full"]:
+        results = {}
+        for code, entry in bundle.items():
+            packet = sim.load_and_simulate(dict(code=code, **entry, seam=seam))
+            results[code] = dict(**entry, packet=packet)
+        suffix = "" if seam == "groove_full" else "-" + seam
+        package(dest / ("ur5e-paths" + suffix + "-v1.gz"), results)
+        print("cached", path.name, seam, len(results), flush=True)
 
 
 if __name__ == "__main__":
@@ -80,4 +85,4 @@ if __name__ == "__main__":
     dest.mkdir(exist_ok=True, parents=True)
     geometry(dest)
     if len(sys.argv) > 2:
-        prime(dest, Path(sys.argv[2]))
+        prime(dest, Path(sys.argv[2]), "--all-modes" in sys.argv[3:])

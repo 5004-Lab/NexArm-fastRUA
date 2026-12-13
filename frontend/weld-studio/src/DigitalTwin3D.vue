@@ -54,14 +54,14 @@ let viewer,
   stamp = 0,
   cursor = 0,
   currentView = 'full'
+const joints = new Float64Array(6)
 function draw(d) {
   if (!path.value || !viewer) return
   const a = Math.floor(d),
     b = Math.min(a + 1, path.value.length - 1)
-  viewer.pose(
-    path.value[a].map((q, j) => q + (path.value[b][j] - q) * (d - a)),
-    d,
-  )
+  for (let j = 0; j < 6; j++)
+    joints[j] = path.value[a][j] + (path.value[b][j] - path.value[a][j]) * (d - a)
+  viewer.pose(joints, d)
   cursor = d
 }
 function tick(ms) {
@@ -73,9 +73,10 @@ function tick(ms) {
   draw(Math.min(elapsed / dt, path.value.length - 1))
   if (Math.round(cursor) !== index.value) frame.value = cursor
   if (stamp && ms - stamp > 800) {
-    fps.value = Math.round((1000 * nFrames) / (ms - stamp))
+    fps.value = Math.round((1000 * Math.max(1, nFrames - 1)) / (ms - stamp))
+    viewer.adjustQuality(fps.value)
     stamp = ms
-    nFrames = 0
+    nFrames = 1
   }
   if (!stamp) stamp = ms
   nFrames++
@@ -86,7 +87,9 @@ function resume() {
   clock = null
   stamp = 0
   nFrames = 0
-  if (playing.value && visible && !document.hidden) raf = requestAnimationFrame(tick)
+  const active = !!(playing.value && visible && !document.hidden && path.value && viewer)
+  viewer?.setPlayback(active)
+  if (active) raf = requestAnimationFrame(tick)
 }
 function seek(d) {
   playing.value = false
@@ -98,12 +101,12 @@ function view(key) {
   currentView = key
   viewer?.view(key)
 }
-function apply() {
+function apply(resetView = true) {
   if (!st.value || !viewer || !path.value) return
   viewer.tracks(st.value, method.value)
   frame.value = elapsed = 0
   draw(0)
-  view(currentView)
+  if (resetView) view(currentView)
   resume()
 }
 function save() {
@@ -128,13 +131,17 @@ async function sync() {
   cancel?.abort()
   const ctl = (cancel = new AbortController())
   cancelAnimationFrame(raf)
+  viewer?.setPlayback(false)
   st.value = null
   error.value = ''
   message.value = '读取三维模型…'
   const input = { observed: props.observed, tracks: tracks.value }
   const key = JSON.stringify([seam.value, props.code, input])
   try {
-    const [model, pool] = await Promise.all([sceneData('view'), sceneData('paths').catch(() => ({}))])
+    const [model, pool] = await Promise.all([
+      sceneData('view'),
+      sceneData(seam.value === 'groove_full' ? 'paths' : 'paths-' + seam.value).catch(() => ({})),
+    ])
     if (ctl.signal.aborted) return
     if (!viewer) viewer = createScene(canvas.value, model)
     reduced.value = viewer.reduced
@@ -142,7 +149,7 @@ async function sync() {
     let packet = cache.get(key)
     if (
       !packet &&
-      seam.value === 'groove_full' &&
+      entry?.packet?.weld_mode === seam.value &&
       entry &&
       JSON.stringify(entry.observed) === JSON.stringify(input.observed) &&
       Object.keys(input.tracks).every(
@@ -184,7 +191,7 @@ async function sync() {
 }
 let observer
 watch([seam, () => props.code, () => props.pred], sync)
-watch(method, apply)
+watch(method, () => apply(false))
 watch(playing, resume)
 onMounted(() => {
   observer = new IntersectionObserver(([entry]) => {
@@ -283,6 +290,12 @@ canvas {
 }
 canvas:active {
   cursor: grabbing;
+}
+.viewport span {
+  pointer-events: none;
+}
+:global(.wide) .viewport canvas {
+  height: calc(100vh - 272px);
 }
 .viewport span,
 .wait {

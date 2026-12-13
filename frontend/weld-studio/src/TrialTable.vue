@@ -17,6 +17,54 @@ const chart = computed(() => ({
 }))
 const metrics = [...measures, ['macro', '宏 ADE', '按原片等权的 ADE']]
 const best = (k) => Math.min(...models.value.map((m) => m[k]))
+const choice = ref('')
+const baseline = computed(
+  () =>
+    models.value.slice(1).find((m) => m.name === choice.value) ||
+    (props.ablation ? models.value.at(-1) : models.value[1]),
+)
+const spatial = computed(() => {
+  const { refs, model } = props.study
+  const b = baseline.value
+  if (!b || b === model) return []
+  const panels = refs.map((r, i) => {
+    const pivot = r.xy[31]
+    const project = ([x, y]) => [x - pivot[0], pivot[1] - y]
+    const next = (xs) => [pivot, ...xs].map(project)
+    return {
+      title: r.code,
+      xlabel: 'Δx / W',
+      ylabel: '−Δy / H',
+      marker: [0, 0],
+      equal: true,
+      lines: [
+        series('观测前缀', r.xy.slice(0, 32).map(project), 4),
+        series('光流参照', next(r.xy.slice(32)), 2, { dash: '', width: 2.7 }),
+        series(model.name, next(model.tracks[i]), 0, { dash: '12 4 2 4' }),
+        series(b.name, next(b.tracks[i]), 1, { dash: '3 4', width: 2.7 }),
+      ],
+    }
+  })
+  for (const axis of [0, 1]) {
+    const error = (m) =>
+      m.tracks[0].map((_, k) => [
+        k + 1,
+        avg(refs.map((r, i) => Math.abs(m.tracks[i][k][axis] - r.xy[k + 32][axis]))),
+      ])
+    panels.push({
+      title: axis ? '纵坐标绝对误差均值' : '横坐标绝对误差均值',
+      xlabel: '预测步 k',
+      ylabel: axis ? 'MAE / H' : 'MAE / W',
+      domain: [1, 32],
+      limits: [0, undefined],
+      lines: [
+        series(model.name, error(model), 0, { dash: '12 4 2 4' }),
+        series(b.name, error(b), 1, { dash: '3 4', width: 2.7 }),
+      ],
+    })
+  }
+  return panels
+})
 const traces = computed(() => {
   const selected = props.ablation
     ? models.value
@@ -132,6 +180,28 @@ const out = () =>
         [...models].sort((a, b) => a.macro - b.macro)[0].name
       }}取得最低宏 ADE。各列使用归一化图像坐标，Δv 的单位为归一化位移每步。
     </p>
+    <Pane
+      v-if="!ablation && spatial.length"
+      title="留出片段的运枪轨迹预测"
+      :name="'held-out-' + baseline.name"
+      graphic
+    >
+      <div class="agent-row">
+        <label
+          >参照方法
+          <select v-model="choice" aria-label="轨迹对照方法">
+            <option value="">末点保持</option>
+            <option v-for="m in models.slice(2)" :key="m.name" :value="m.name">{{ m.name }}</option>
+          </select>
+        </label>
+      </div>
+      <Plate :panels="spatial" :columns="3" />
+      <template #caption
+        >各窗以第 32 点为原点，纵轴向上。灰线为前缀，黑线为光流参照。{{
+          baseline.name === '末点保持' ? '末点保持在各窗均为原点。' : ''
+        }}末两图分别给出所有窗口在横、纵方向上的逐步平均绝对误差。W、H 为图像宽、高。</template
+      >
+    </Pane>
     <div class="agent-row">
       <label
         >热图指标
@@ -141,7 +211,7 @@ const out = () =>
       ><button class="textbtn" @click="out">导出逐窗指标 CSV</button>
     </div>
     <Pane title="逐窗误差分布" :name="(ablation ? 'ablation' : 'comparison') + key" graphic>
-      <MatrixPlot :chart="chart" :label="key.toUpperCase()" />
+      <MatrixPlot :chart="chart" :label="key.toUpperCase()" :decimals="ablation ? 5 : 4" />
       <template #caption
         >{{ measures.find((x) => x[0] === key)[2] }}。列按验证清单顺序排列。<span
           v-for="(v, i) in study.refs"
@@ -162,6 +232,10 @@ const out = () =>
     >
     <details>
       <summary>评价指标定义</summary>
+      <p>
+        <a href="https://ieeexplore.ieee.org/abstract/document/10974234">机器人示范轨迹比较</a
+        >采用动态时间规整和离散 Fréchet 距离。DTW 累加沿途的偏差，dF 反映最佳保序匹配中最大的局部偏差。
+      </p>
       <p>
         参照<a href="https://www.nature.com/articles/s41467-026-75091-9" target="_blank" rel="noopener"
           >轨迹预测评价</a

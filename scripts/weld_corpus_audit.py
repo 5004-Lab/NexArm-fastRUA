@@ -115,6 +115,16 @@ def audit(rec, dest, workers=8):
         windows = [w for w in v.get("windows") or []
                    if 0 <= w.get("start",-1) < w.get("end",0) <= duration + .05]
         acts = [w for w in windows if w.get("activity") == "操作"] if v.get("complete") else []
+        # Accumulate non-overlapping elapsed time. A partial video is not a full observation.
+        activity_seconds = collections.Counter()
+        stop = 0.
+        if v.get("complete"):
+            for window in sorted(windows, key=lambda w: w["start"]):
+                start = max(stop, window["start"])
+                end = min(duration, window["end"])
+                if end > start:
+                    activity_seconds[window.get("activity") or "不确定"] += end - start
+                    stop = end
         speech = tidy(a.get("transcript") or [],duration,"asr",stats)
         subtitles = tidy(b.get("captions") or [],duration,"ocr",stats)
         stats["duplicateVideos"] += int(duplicate)
@@ -132,6 +142,7 @@ def audit(rec, dest, workers=8):
         report.append(dict(id=c["id"], duration=round(c["end"]-c["start"], 3), frame=image,
                            speech=len(speech), captions=len(subtitles), windows=len(windows),
                            vision=bool(v.get("complete")), action=len(acts),
+                           seconds={k: round(n, 5) for k, n in activity_seconds.items()},
                            spoken=sum(overlaps(w, speech) for w in acts),
                            captioned=sum(overlaps(w, subtitles) for w in acts),
                            both=sum(overlaps(w, speech) and overlaps(w, subtitles) for w in acts)))

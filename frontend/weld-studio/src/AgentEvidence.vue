@@ -102,7 +102,7 @@ function exportPoints() {
   <p v-if="outside" class="notation">该原片不在本次研究批次中。下方显示已分析的研究样本。</p>
   <div class="agent-row">
     <label
-      >实证样本
+      >示范片段
       <select v-model="code" aria-label="样本编号">
         <option v-for="item in g.rows" :value="item.code">
           {{ item.code }} · {{ splits[item.split] }} · {{ item.decision.label }}
@@ -161,24 +161,15 @@ function exportPoints() {
       <div>
         <h3>示范窗口 {{ r.code }}</h3>
         <dl class="facts">
-          <dt>候选范围</dt>
-          <dd>{{ fmt(r.start) }} – {{ fmt(r.end) }} s</dd>
-          <dt>模型选段</dt>
-          <dd>
-            {{ fmt(r.times[0]) }} – {{ fmt(r.times[63]) }} s　{{
-              r.plan.tool === 'zoom' ? '局部放大' : '全幅时序'
-            }}
-          </dd>
-          <template v-if="topic !== 'trajectory'">
-            <dt>首帧查询</dt>
-            <dd>({{ fmt(r.plan.x / 1000, 3) }}, {{ fmt(r.plan.y / 1000, 3) }})　画幅坐标</dd>
-            <template v-if="r.plan.coarse"
-              ><dt>空间查询</dt>
-              <dd>
-                时序初值 ({{ fmt(r.plan.coarse[0] / 1000, 3) }},
-                {{ fmt(r.plan.coarse[1] / 1000, 3) }})　观测目标 · {{ r.plan.target }}
-              </dd></template
-            >
+          <dt>操作时段</dt>
+          <dd>{{ fmt(r.times[0]) }} – {{ fmt(r.times[63]) }} s</dd>
+          <template v-if="topic === 'recognition'">
+            <dt>观测对象</dt>
+            <dd>{{ r.plan.target || r.decision.condition }}</dd>
+            <dt>片段时长</dt>
+            <dd>{{ fmt(r.times[63] - r.times[0], 2) }} s</dd>
+            <dt>讲解片段</dt>
+            <dd>{{ r.quote?.text || '该时段无直接引用' }}</dd>
           </template>
           <template v-if="topic !== 'recognition' && topic !== 'trajectory'">
             <dt>手法</dt>
@@ -186,7 +177,7 @@ function exportPoints() {
               <strong>{{ r.decision.label }}</strong
               >　{{ r.decision.reason }}
             </dd>
-            <dt>模型引用</dt>
+            <dt>讲解证据</dt>
             <dd v-if="r.quote">
               <button class="textbtn" @click="seek(r.quote.start)">{{ fmt(r.quote.start) }} s</button
               >　{{ r.quote.text }}
@@ -216,24 +207,19 @@ function exportPoints() {
       </div>
     </div>
     <template v-if="topic === 'techniques' || topic === 'perception'">
-      <h3>跨模态行为特征分布</h3>
+      <h3>运枪手法特征</h3>
       <div v-if="r.motion?.signatures" class="study-scroll" style="margin-bottom: 10px">
         <table class="research-table">
-          <caption>
-            样本 ({{
-              r.code
-            }}) 运动特征协同辨识明细
-          </caption>
           <thead>
             <tr>
               <th>辨识类别</th>
               <th>置信度</th>
-              <th>主轴直进度 R_lin</th>
-              <th>横向摆幅 A_⊥</th>
+              <th>直线度</th>
+              <th>横向幅度 / D</th>
               <th>换向次数</th>
               <th>往复摆频 / Hz</th>
               <th>驻留占比</th>
-              <th>幅频节律簇</th>
+              <th>节律</th>
             </tr>
           </thead>
           <tbody>
@@ -287,7 +273,7 @@ function exportPoints() {
       </h3>
       <Pane
         v-if="g.kinetic && priorRow"
-        title="训练先验的运动嵌入"
+        title="经验路径的运动属性"
         graphic
         :name="priorRow[0] + '-vector'"
       >
@@ -339,25 +325,17 @@ function exportPoints() {
         <table class="research-table">
           <thead>
             <tr>
-              <th>信息层级</th>
-              <th>复合操作情境</th>
+              <th>依据</th>
+              <th>操作情境</th>
               <th v-if="r.concept.posture_ctx">情境分解（姿态 · 几何 · 相位）</th>
               <th>工艺边界推断</th>
-              <th>规范动作</th>
-              <th>操作意图</th>
+              <th>动作</th>
+              <th>意图假设</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <th>初判线索</th>
-              <td>{{ r.decision.condition }}</td>
-              <td v-if="r.concept.posture_ctx">{{ r.motion?.signatures?.rhythm || '—' }}</td>
-              <td>{{ r.decision.label }}</td>
-              <td>{{ r.decision.action }}</td>
-              <td>{{ r.decision.purpose }}</td>
-            </tr>
-            <tr>
-              <th>本体解释</th>
+              <th>{{ r.concept.basis }}</th>
               <td>
                 <b>{{ r.concept.scene }}</b>
               </td>
@@ -375,7 +353,7 @@ function exportPoints() {
           </tbody>
         </table>
       </div>
-      <p class="notation">解释依据　{{ r.concept.basis }}　{{ r.concept.rationale }}</p>
+      <blockquote v-if="r.quote">{{ r.quote.text }}　（{{ fmt(r.quote.start, 2) }} s）</blockquote>
     </template>
     <template v-if="['net', 'discovery'].includes(topic)">
       <ForceGraph
@@ -390,61 +368,39 @@ function exportPoints() {
       </div>
     </template>
     <template v-if="topic === 'net'">
-      <h3>分区规模</h3>
-      <div class="study-scroll">
-        <table class="research-table">
-          <thead>
-            <tr>
-              <th>图分区</th>
-              <th>节点数</th>
-              <th>有向边数</th>
-              <th>规范动作节点</th>
-              <th>在线注入策略</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="(name, key) in splits">
-              <th>{{ name }}</th>
-              <td>{{ g.nodes.filter((n) => n.split === key).length }}</td>
-              <td>{{ g.edges.filter((n) => n.split === key).length }}</td>
-              <td>{{ g.nodes.filter((n) => n.split === key && n.kind === '动作').length }}</td>
-              <td>{{ key === 'train' ? '是' : '否' }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </template>
-    <details v-if="topic === 'patterns'">
-      <summary>展开批次词表演化 · {{ splits[r.split] }}</summary>
-      <div class="study-scroll">
-        <table class="research-table">
-          <thead>
-            <tr>
-              <th>批次摘要</th>
-              <th>片段编号</th>
-              <th>累计情境</th>
-              <th>累计动作</th>
-              <th>累计意图</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="batch in revisions(g.rows, r.split)"
-              :key="batch.id"
-              :class="{ selected: r.revision === batch.id }"
-            >
-              <td>{{ batch.id.slice(0, 10) }}</td>
-              <td>
-                <button class="textbtn" v-for="v in batch.codes" @click="code = v">{{ v }}</button>
-              </td>
-              <td v-for="n in batch.sizes">{{ n }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </details>
+      <details>
+        <summary>分区规模</summary>
+        <div class="study-scroll">
+          <table class="research-table">
+            <thead>
+              <tr>
+                <th>图分区</th>
+                <th>节点数</th>
+                <th>有向边数</th>
+                <th>动作节点</th>
+                <th>在线注入策略</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(name, key) in splits">
+                <th>{{ name }}</th>
+                <td>{{ g.nodes.filter((n) => n.split === key).length }}</td>
+                <td>{{ g.edges.filter((n) => n.split === key).length }}</td>
+                <td>{{ g.nodes.filter((n) => n.split === key && n.kind === '动作').length }}</td>
+                <td>{{ key === 'train' ? '是' : '否' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </details></template
+    >
   </template>
-  <MotionAtlas v-if="r.motion" :g="g" :r="r" :topic="topic" />
+  <MotionAtlas
+    v-if="r.motion && !['recognition', 'dataset', 'encoding'].includes(topic)"
+    :g="g"
+    :r="r"
+    :topic="topic"
+  />
   <details v-if="topic === 'dataset'" open>
     <summary>全部样本 · {{ g.rows.length }}</summary>
     <div class="study-scroll">

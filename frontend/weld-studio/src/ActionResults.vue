@@ -231,10 +231,22 @@ function sample() {
             <button class="textbtn" @click="sample">查看该片段的判别证据</button>
           </div>
         </div>
-        <details>
-          <summary>案例图谱 · {{ caseGraph.nodes.length }} 个节点</summary>
+        <h3>示范中的运动规律</h3>
+        <p v-if="r.motion?.signatures">
+          在 {{ fmt(r.motion.duration, 2) }} s 内，交互点平均速率为每秒
+          {{
+            fmt(r.motion.speed.reduce((a, b) => a + b, 0) / r.motion.speed.length, 4)
+          }}
+          个图像对角线长度，横向幅度为
+          {{ fmt(r.motion.signatures.lateral_amp, 4) }} 个图像对角线长度，往复频率为
+          {{ fmt(r.motion.signatures.osc_freq_hz, 2) }} Hz，驻留占比为
+          {{
+            fmt(r.motion.signatures.dwell_ratio * 100, 1)
+          }}%。下图将这些观测所在片段关联到情境、动作及意图假设。
+        </p>
+        <div>
           <ForceGraph :graph="caseGraph" title="案例的经验关系" />
-        </details>
+        </div>
         <h3>后续动作预测</h3>
         <p>
           以图像和前 32 点为观测，预测后 32 点。该窗的图条件 ADE 为

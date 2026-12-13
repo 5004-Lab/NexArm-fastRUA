@@ -6,6 +6,7 @@ export const measures = [
   ['fde', 'FDE', '第 32 步欧氏距离'],
   ['rmse', 'RMSE', '逐步欧氏距离的均方根'],
   ['dtw', 'DTW / T', '累积欧氏代价最小的单调匹配路径，代价除以预测步数'],
+  ['frechet', 'dF', '离散 Fréchet 距离，在所有保序匹配路径中取最大配对距离的最小值'],
   ['delta', 'Δv', '相邻预测点增量相对参考增量的平均偏差，含前缀末点'],
   ['p95', 'P95', '窗口内第 95 百分位距离，取最近秩'],
 ]
@@ -24,13 +25,21 @@ export function score(points, ref) {
     ),
   )
   const d = Array(33).fill(Infinity)
+  const f = Array(33).fill(Infinity)
+  f[0] = 0
   d[0] = 0
   for (const p of points) {
+    let diag = f[0]
+    f[0] = Infinity
     let prev = d[0]
     d[0] = Infinity
     for (let j = 1; j <= 32; j++) {
       const old = d[j]
-      d[j] = dist(p, ref[j - 1]) + Math.min(old, d[j - 1], prev)
+      const cost = dist(p, ref[j - 1])
+      const above = f[j]
+      f[j] = Math.max(cost, Math.min(above, f[j - 1], diag))
+      diag = above
+      d[j] = cost + Math.min(old, d[j - 1], prev)
       prev = old
     }
   }
@@ -40,6 +49,7 @@ export function score(points, ref) {
     fde: e.at(-1),
     rmse: Math.sqrt(avg(e.map((x) => x * x))),
     dtw: d[32] / 32,
+    frechet: f[32],
     delta: avg(delta),
     p95: [...e].sort((a, b) => a - b)[30],
   }

@@ -55,13 +55,14 @@ const clock = computed(() => props.r.motion)
       <template #caption
         >对应点位移按画幅对角线 D 归一化。曲率取相邻方向转角除以局部平均段长，短段可放大噪声。</template
       ></Pane
-    >
-    <Pane title="四状态的后验占用" :name="r.code + '-post'" graphic>
+    > </template
+  ><template v-if="topic === 'patterns'"
+    ><Pane title="四状态的后验占用" :name="r.code + '-post'" graphic>
       <Plate :panels="profiles.slice(3)" :columns="2" :legend="false" />
       <template #caption>各时刻的四项后验和为 1。状态按模型索引编号。</template></Pane
     >
   </template>
-  <template v-if="['trajectory', 'detect', 'net', 'encoding'].includes(topic)">
+  <template v-if="['detect'].includes(topic)">
     <div class="pair">
       <Pane title="图像平面驻留分布" :name="r.code + '-dwell'" graphic>
         <MatrixPlot :chart="spatial(r)" label="网格驻留 / s" />
@@ -103,30 +104,31 @@ const clock = computed(() => props.r.motion)
         >每条轨迹始于原点，纵轴向上。各子图的横纵比例一致，坐标范围随类别变化。</template
       ></Pane
     >
-    <div class="pair">
-      <Pane title="手法标签变化" name="semantic-shift" graphic>
-        <MatrixPlot :chart="cross" label="行 · 视觉初判　列 · 跨模态判别 / 窗" integer />
-        <template #caption>记录两次语义判断的联合频数，未使用人工真值。</template></Pane
-      >
-      <Pane title="各操作类别的基元组成" name="technique-signatures" graphic>
-        <MatrixPlot :chart="occupation(g.rows)" label="各类别的基元时间占比" />
-        <template #caption>行末为片段数。按模型推断的类别分组，显示组内平均状态占用。</template></Pane
-      >
-    </div></template
+    <details>
+      <summary>手法分布矩阵</summary>
+      <div class="pair">
+        <Pane title="手法标签变化" name="semantic-shift" graphic>
+          <MatrixPlot :chart="cross" label="行 · 视觉初判　列 · 跨模态判别 / 窗" integer />
+          <template #caption>记录两次语义判断的联合频数，未使用人工真值。</template></Pane
+        >
+        <Pane title="各操作类别的基元组成" name="technique-signatures" graphic>
+          <MatrixPlot :chart="occupation(g.rows)" label="各类别的基元时间占比" />
+          <template #caption>行末为片段数。按模型推断的类别分组，显示组内平均状态占用。</template></Pane
+        >
+      </div>
+    </details></template
   >
-  <Pane
-    v-if="['patterns', 'techniques', 'detect'].includes(topic)"
-    title="跨示范特征空间"
-    name="latent-space"
-    graphic
-  >
-    <Plate :panels="population(g.rows)" />
-    <template #caption
-      >每点对应一段示范，颜色表示模型推断的类别。净位移为首末点距离，D 为画幅对角线。</template
-    ></Pane
-  >
-  <template v-if="['net', 'encoding', 'patterns'].includes(topic)">
-    <div class="pair">
+  <details v-if="topic === 'techniques'">
+    <summary>跨片段分布</summary>
+    <Pane title="跨示范特征空间" name="latent-space" graphic>
+      <Plate :panels="population(g.rows)" />
+      <template #caption
+        >每点对应一段示范，颜色表示模型推断的类别。净位移为首末点距离，D 为画幅对角线。</template
+      ></Pane
+    >
+  </details>
+  <template v-if="['net', 'patterns'].includes(topic)">
+    <div v-if="topic === 'patterns'" class="pair">
       <Pane title="单窗状态转移" :name="r.code + '-state'" graphic
         ><MatrixPlot :chart="transition([r])" label="起始状态（行）到后继状态（列）" /><template
           #caption
