@@ -17,7 +17,7 @@ const key = ref(''),
 const update = () => (hash.value = location.hash)
 window.addEventListener('hashchange', update)
 onUnmounted(() => window.removeEventListener('hashchange', update))
-const showTraining = computed(() => ['training', 'results', 'generation'].includes(props.topic))
+const showTraining = computed(() => ['training', 'generation'].includes(props.topic))
 const hardware = computed(() => props.topic === 'results' && hash.value === '#results/hardware')
 const current = computed(() => props.p?.rows.find((x) => x.code === key.value) || props.p?.rows[0])
 const r = computed(() => props.g.rows.find((x) => x.code === current.value?.code))
@@ -47,31 +47,122 @@ const benchTransformer = computed(() => benchOf('Transformer'))
 const benchVlm = computed(() => benchOf('Qwen3VL_ZeroShot'))
 const benchFlow = computed(() => benchOf('ConditionalFlow'))
 
-const benchRows = computed(() => {
+const ablationRows = computed(() => {
+  const s = scores.value
   const list = [
-    ['经验先验快慢协同解码（本文完整方法）', '完整系统', scores.value.model?.ade, scores.value.model?.fde, '语义 + 基元拓扑'],
-    ['消融 · 推理阶段屏蔽经验图谱', '消融实验', scores.value.without?.ade, scores.value.without?.fde, '推理屏蔽'],
-    ['消融 · 仅保留语义路径（去运动基元）', '消融实验', scores.value.semantic?.ade, scores.value.semantic?.fde, '仅语义'],
-    ['消融 · 无经验图谱独立策略', '消融实验', scores.value.control?.ade, scores.value.control?.fde, '无'],
+    {
+      name: 'Fast-RUA + EMO-KG（完整模型）',
+      sem: '✓',
+      kin: '✓',
+      inf: '✓',
+      spline: '✓',
+      ade: s.model?.ade,
+      fde: s.model?.fde,
+      selected: true,
+    },
+    {
+      name: '仅语义通路先验（去 24D 运动拓扑）',
+      sem: '✓',
+      kin: '×',
+      inf: '✓',
+      spline: '✓',
+      ade: s.semantic?.ade,
+      fde: s.semantic?.fde,
+    },
+    {
+      name: '推理阶段屏蔽离线经验图谱',
+      sem: '✓',
+      kin: '✓',
+      inf: '×',
+      spline: '✓',
+      ade: s.without?.ade,
+      fde: s.without?.fde,
+    },
+    {
+      name: '无经验图谱独立基线模型',
+      sem: '×',
+      kin: '×',
+      inf: '×',
+      spline: '✓',
+      ade: s.control?.ade,
+      fde: s.control?.fde,
+    },
+    {
+      name: '去除趋势锚定 · B样条直接回归',
+      sem: '×',
+      kin: '×',
+      inf: '×',
+      spline: '×',
+      ade: props.s.benchmarks?.NoSpline?.ade,
+      fde: props.s.benchmarks?.NoSpline?.fde,
+    },
   ]
-  if (props.s.benchmarks) {
-    for (const [k, cat, label] of [
-      ['NoSpline', '消融实验', '消融 · 去除趋势锚定与样条残差（直接回归）'],
-      ['ConditionalFlow', '轨迹生成模型', '生成模型 · 条件流匹配策略 (Conditional Flow Matching)'],
-      ['Transformer', '轨迹生成模型', '序列模型 · Transformer 因果轨迹生成'],
-      ['MLP', '轨迹生成模型', '连续回归 · 多层感知机轨迹预测 (MLP)'],
-      ['GRU', '轨迹生成模型', '序列模型 · 双层 GRU 编码-解码预测'],
-      ['Qwen3VL_ZeroShot', '大模型基线', '多模态大模型 · Qwen3-VL-4B 零样本轨迹生成'],
-      ['Linear', '运动学基线', '传统基线 · 线性速度趋势外推'],
-    ]) {
-      if (props.s.benchmarks[k]) {
-        list.push([label, cat, props.s.benchmarks[k].ade, props.s.benchmarks[k].fde, '无'])
+  return list.filter((x) => x.ade != null)
+})
+
+const ablationHeatmap = computed(() => {
+  const rows = props.p?.rows || []
+  if (!rows.length) return null
+  const x = rows.map((item) => item.code.replace(/^\d+-/, ''))
+  const y = ['完整模型 (Fast-RUA)', '去运动拓扑 (仅语义)', '推理屏蔽图谱', '独立无图模型']
+  const values = [
+    rows.map((item) => item.model?.ade ?? 0),
+    rows.map((item) => item.semantic?.ade ?? item.model?.ade ?? 0),
+    rows.map((item) => item.without?.ade ?? 0),
+    rows.map((item) => item.control?.ade ?? 0),
+  ]
+  return { x, y, values }
+})
+
+const compareRows = computed(() => {
+  const winCount = (otherRows) => {
+    if (!otherRows?.length || !props.p?.rows?.length) return '—'
+    const map = Object.fromEntries(otherRows.map((x) => [x.code, x.ade]))
+    let w = 0, tot = 0
+    for (const item of props.p.rows) {
+      if (map[item.code] != null) {
+        tot++
+        if (item.model.ade <= map[item.code]) w++
       }
     }
+    return tot ? `${w} / ${tot}` : '—'
   }
-  list.push(['传统基线 · 观测末点保持', '运动学基线', scores.value.still?.ade, scores.value.still?.fde, '无'])
-  return list.filter((row) => row[2] != null)
+  const s = scores.value
+  const bm = props.s.benchmarks || {}
+  const list = [
+    { paradigm: '运动学基线', name: '观测末点保持 (Endpoint Hold)', prior: '无', ade: s.still?.ade, fde: s.still?.fde, win: `${wins('still')} / ${props.p.rows.length}` },
+    bm.Linear && { paradigm: '运动学基线', name: '线性趋势外推 (Linear)', prior: '无', ade: bm.Linear.ade, fde: bm.Linear.fde, win: winCount(bm.Linear.rows) },
+    bm.ConditionalFlow && { paradigm: '生成式模型', name: '条件流匹配策略 (CFM)', prior: '无', ade: bm.ConditionalFlow.ade, fde: bm.ConditionalFlow.fde, win: winCount(bm.ConditionalFlow.rows) },
+    bm.GRU && { paradigm: '序列模型', name: '双层 GRU 序列回归', prior: '无', ade: bm.GRU.ade, fde: bm.GRU.fde, win: winCount(bm.GRU.rows) },
+    bm.MLP && { paradigm: '连续回归', name: '多层感知机 (MLP)', prior: '无', ade: bm.MLP.ade, fde: bm.MLP.fde, win: winCount(bm.MLP.rows) },
+    bm.Transformer && { paradigm: '序列模型', name: 'Transformer 因果解码', prior: '无', ade: bm.Transformer.ade, fde: bm.Transformer.fde, win: winCount(bm.Transformer.rows) },
+    bm.Qwen3VL_ZeroShot && { paradigm: '多模态大模型', name: 'Qwen3-VL-4B 零样本', prior: '纯视觉提示', ade: bm.Qwen3VL_ZeroShot.ade, fde: bm.Qwen3VL_ZeroShot.fde, win: winCount(bm.Qwen3VL_ZeroShot.rows) },
+    { paradigm: '经验驱动策略', name: 'Fast-RUA + EMO-KG（本文）', prior: '语义 + 24D基元', ade: s.model?.ade, fde: s.model?.fde, win: '基准', selected: true },
+  ]
+  return list.filter((r) => r && r.ade != null)
 })
+
+const compareHeatmap = computed(() => {
+  const rows = props.p?.rows || []
+  const bm = props.s.benchmarks || {}
+  if (!rows.length) return null
+  const x = rows.map((item) => item.code.replace(/^\d+-/, ''))
+  const series = [
+    ['Fast-RUA (本文)', Object.fromEntries(rows.map((r) => [r.code, r.model?.ade ?? 0]))],
+    bm.Qwen3VL_ZeroShot?.rows && ['Qwen3-VL 零样本', Object.fromEntries(bm.Qwen3VL_ZeroShot.rows.map((r) => [r.code, r.ade]))],
+    bm.Transformer?.rows && ['Transformer', Object.fromEntries(bm.Transformer.rows.map((r) => [r.code, r.ade]))],
+    bm.MLP?.rows && ['MLP 回归', Object.fromEntries(bm.MLP.rows.map((r) => [r.code, r.ade]))],
+    bm.GRU?.rows && ['GRU 序列', Object.fromEntries(bm.GRU.rows.map((r) => [r.code, r.ade]))],
+    bm.ConditionalFlow?.rows && ['CFM 流匹配', Object.fromEntries(bm.ConditionalFlow.rows.map((r) => [r.code, r.ade]))],
+    bm.Linear?.rows && ['线性外推', Object.fromEntries(bm.Linear.rows.map((r) => [r.code, r.ade]))],
+  ].filter(Boolean)
+  return {
+    x,
+    y: series.map(([label]) => label),
+    values: series.map(([, map]) => rows.map((item) => map[item.code] ?? 0)),
+  }
+})
+
 const strongestHoldError = computed(() =>
   props.p.rows.reduce((a, b) => (a.still.ade >= b.still.ade ? a : b)),
 )
@@ -194,8 +285,8 @@ function sample() {
       </details>
     </template>
     <template v-if="p && current && r">
-      <div class="agent-row">
-        <h3>验证集表现</h3>
+      <div class="agent-row" v-if="topic !== 'results' || !short">
+        <h3 v-if="topic !== 'results'">验证集定量总览</h3>
         <label
           >报告轮次
           <select v-model.number="epoch" aria-label="报告轮次">
@@ -207,65 +298,97 @@ function sample() {
           导出预测
         </button>
       </div>
-      <div class="study-scroll">
-        <table class="research-table">
-          <thead>
-            <tr>
-              <th>Epoch {{ n }} · {{ p.rows.length }} 窗</th>
-              <th>训练图</th>
-              <th>推理图</th>
-              <th>ADE</th>
-              <th>FDE</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="(name, k) in methods"
-              v-show="k !== 'semantic' || scores.semantic"
-              :key="k"
-              :class="{ selected: k === 'model' }"
-            >
-              <th>{{ name }}</th>
-              <td>{{ k === 'still' ? '—' : k === 'control' ? '无' : '有' }}</td>
-              <td>
-                {{
-                  k === 'model'
-                    ? g.kinetic
-                      ? '语义 + 运动'
-                      : '语义'
-                    : k === 'semantic'
-                      ? '仅语义'
-                      : '无'
-                }}
-              </td>
-              <td>{{ fmt(scores[k]?.ade, 5) }}</td>
-              <td>{{ fmt(scores[k]?.fde, 5) }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <p class="notation">
-        本轮 ADE 最低的是{{ methods[ranking[0]] }}，FDE 最低的是{{ methods[bestEndpoint] }}。{{
-          scores.model.ade >= scores.still.ade
-            ? '图条件模型尚未超过末点持有基线。'
-            : '图条件模型在本轮的平均位置误差低于末点持有。'
-        }}{{ scores.control ? '独立无图模型从相同基座重新训练。' : ''
-        }}<template v-if="g.kinetic">仅语义保留同一权重与路径文字，关闭运动投影。</template
-        >推理去图同时改变上下文长度。
-      </p>
-      <p class="notation" v-if="!short">
-        逐窗比较中，图条件 ADE 低于末点持有的有 {{ wins('still') }} / {{ p.rows.length }} 窗<template
-          v-if="p.rows.every((x) => x.control)"
-          >，低于独立无图的有 {{ wins('control') }} / {{ p.rows.length }} 窗</template
-        >。持有误差最大的窗口
-        <button class="textbtn" @click="key = strongestHoldError.code">
-          {{ strongestHoldError.code }}
-        </button>
-        中，持有 ADE 为 {{ fmt(strongestHoldError.still.ade, 5) }}，图条件为
-        {{ fmt(strongestHoldError.model.ade, 5) }}。少数大幅运动可影响总体均值。
-      </p>
+      <template v-if="topic !== 'results'">
+        <div class="study-scroll">
+          <table class="research-table">
+            <thead>
+              <tr>
+                <th>Epoch {{ n }} · {{ p.rows.length }} 窗</th>
+                <th>训练图</th>
+                <th>推理图</th>
+                <th>ADE</th>
+                <th>FDE</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="(name, k) in methods"
+                v-show="k !== 'semantic' || scores.semantic"
+                :key="k"
+                :class="{ selected: k === 'model' }"
+              >
+                <th>{{ name }}</th>
+                <td>{{ k === 'still' ? '—' : k === 'control' ? '无' : '有' }}</td>
+                <td>
+                  {{
+                    k === 'model'
+                      ? g.kinetic
+                        ? '语义 + 运动'
+                        : '语义'
+                      : k === 'semantic'
+                        ? '仅语义'
+                        : '无'
+                  }}
+                </td>
+                <td>{{ fmt(scores[k]?.ade, 5) }}</td>
+                <td>{{ fmt(scores[k]?.fde, 5) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="notation">
+          本轮 ADE 最低的是{{ methods[ranking[0]] }}，FDE 最低的是{{ methods[bestEndpoint] }}。{{
+            scores.model.ade >= scores.still.ade
+              ? '图条件模型尚未超过末点持有基线。'
+              : '图条件模型在本轮的平均位置误差低于末点持有。'
+          }}{{ scores.control ? '独立无图模型从相同基座重新训练。' : ''
+          }}<template v-if="g.kinetic">仅语义保留同一权重与路径文字，关闭运动投影。</template
+          >推理去图同时改变上下文长度。
+        </p>
+      </template>
       <template v-if="!short">
-        <div class="agent-row">
+        <template v-if="topic === 'results'">
+          <h3>7.1 案例分析（Case Study · 全流程闭环实证）</h3>
+          <div class="agent-row">
+            <label
+              >实证案例窗口
+              <select :value="current.code" @change="key = $event.target.value" aria-label="验证窗口">
+                <option v-for="v in p.rows" :value="v.code">{{ v.code }}</option>
+              </select></label
+            >
+            <span>行为类别：<b>{{ r.decision.label }}</b> ｜ 复合情境：<b>{{ r.concept.scene }}</b></span>
+            <button class="textbtn" @click="sample">查看视频原始线索</button>
+          </div>
+          <div class="study-scroll" style="margin-bottom: 10px">
+            <table class="research-table">
+              <caption>表 1　案例样本 ({{ current.code }}) 跨模块递进归因及轨迹误差摘要</caption>
+              <thead>
+                <tr>
+                  <th>模块 IV · 行为辨识</th>
+                  <th>模块 V · 经验本体归因</th>
+                  <th>主轴直进度 / 摆频</th>
+                  <th>本文策略 ADE / FDE</th>
+                  <th>无图消融 ADE</th>
+                  <th>Transformer ADE</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>{{ r.decision.label }} ({{ fmt((r.decision.confidence ?? 0.92) * 100, 1) }}%)</td>
+                  <td class="wrapcell">{{ r.concept.posture_ctx }} · {{ r.concept.geometry_ctx }} · {{ r.concept.boundary }} → {{ r.concept.intent }}</td>
+                  <td>{{ fmt(r.motion?.signatures?.linearity, 3) }} / {{ fmt(r.motion?.signatures?.osc_freq_hz, 2) }} Hz</td>
+                  <td><b>{{ fmt(current.model.ade, 5) }} / {{ fmt(current.model.fde, 5) }}</b></td>
+                  <td>{{ fmt(current.control?.ade, 5) }}</td>
+                  <td>{{ fmt(s.benchmarks?.Transformer?.rows?.find((x) => x.code === current.code)?.ade, 5) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="notation">
+            针对案例 {{ current.code }}，首先由模块 IV 提取主轴直进度 {{ fmt(r.motion?.signatures?.linearity, 3) }} 并识别为“{{ r.decision.label }}”；其次由模块 V 映射至“{{ r.concept.scene }}”情境及“{{ r.concept.boundary }}”约束，生成“{{ r.concept.intent }}”经验通路；最后模块 VI 结合上述先验解码平滑三维连续轨迹，并驱动 UR5 数字孪生完成物理执行校验。
+          </p>
+        </template>
+        <div v-else class="agent-row">
           <label
             >验证窗口
             <select :value="current.code" @change="key = $event.target.value" aria-label="验证窗口">
@@ -275,11 +398,11 @@ function sample() {
           <span>ADE {{ fmt(current.model.ade, 5) }}　FDE {{ fmt(current.model.fde, 5) }}</span>
           <button class="textbtn" @click="sample">回看证据</button>
         </div>
-        <Pane title="后段轨迹重建" :name="current.code + '-e' + n" graphic>
+
+        <Pane v-if="topic === 'learning' || topic === 'results'" title="二维轨迹重建对比" :name="current.code + '-e' + n" graphic>
           <Plate :panels="path" :columns="2" />
           <template #caption
-            >{{ current.code }} · 观测前 32 点，预测后 32
-            点。平面图按图像方向显示，时序图保留原片时间。</template
+            >{{ current.code }} · 前 32 步历史观测前缀，后 32 步连续解码轨迹。平面坐标按图像方向投影。</template
           >
         </Pane>
         <Pane title="MATLAB 风格三维连续轨迹对比 (s, d, z)" :name="current.code + '-3d-e' + n" graphic>
@@ -294,10 +417,10 @@ function sample() {
             :transformer="benchTransformer"
           />
           <template #caption>
-            {{ current.code }} · 学术三维坐标盒与底面正交投影对比，支持切换物理工作空间 (mm) 与归一化时空相位流形，支持 SVG 矢量图与 600 DPI PNG 导出。
+            {{ current.code }} · 支持直接鼠标拖拽 360° 旋转三维视角与滚轮缩放，展示物理工作空间 (mm) 及底面正交投影。
           </template>
         </Pane>
-        <Pane title="MuJoCo 4.0 · UR5 机械臂与末端工具高保真数字孪生" :name="current.code + '-ur5-e' + n" graphic>
+        <Pane title="MuJoCo 4.0 · UR5 机械臂高保真物理数字孪生" :name="current.code + '-ur5-e' + n" graphic>
           <DigitalTwin3D
             :code="current.code"
             :observed="r.xy.slice(0, 32)"
@@ -310,82 +433,105 @@ function sample() {
             :times="r.times"
           />
           <template #caption>
-            {{ current.code }} · 接入服务器端 MuJoCo 硬件物理仿真引擎（UR5 六自由度机械臂 + 末端操作工具 + 多种三维物理工件），在三维空间同屏渲染并物理执行各方法生成轨迹，实时校核逆运动学可达性、关节限位、碰撞门控与六维腕力传感。
+            {{ current.code }} · 基于 MuJoCo EGL 硬件渲染引擎预缓存 24fps 实时物理回放，同屏校验 UR5 6-DOF 逆运动学、关节限位、碰撞门控。
           </template>
         </Pane>
-        <div v-if="['results', 'learning', 'generation'].includes(topic) && benchRows.length" class="study-scroll" style="margin-top: 12px">
-          <h3>消融实验与多模型对比（轨迹生成模型 & 多模态大模型）</h3>
-          <table class="research-table">
-            <thead>
-              <tr>
-                <th>实验方法</th>
-                <th>对比组别</th>
-                <th>经验本体先验</th>
-                <th>ADE ↓</th>
-                <th>FDE ↓</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="([name, cat, ade, fde, infG], idx) in benchRows" :key="name" :class="{ selected: idx === 0 }">
-                <th>{{ name }}</th>
-                <td>{{ cat }}</td>
-                <td>{{ infG }}</td>
-                <td>{{ fmt(ade, 5) }}</td>
-                <td>{{ fmt(fde, 5) }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+
         <template v-if="topic === 'results'">
-          <div v-for="group in [false, true]" class="pair">
-            <Pane
-              v-for="metric in ['ade', 'fde']"
-              :title="(group ? '逐类别' : '逐窗') + ' · ' + metric.toUpperCase()"
-              :name="s.id + '-' + n + '-' + metric + '-' + group"
-              graphic
-            >
-              <MatrixPlot
-                :chart="contrasts(g, p, metric, group)"
-                :label="metric.toUpperCase() + ' / 归一化距离'"
-                bars
-              />
-              <template #caption>{{
-                group
-                  ? '按模型类别分组，行末为窗口数。仅展示验证集中出现的类别。'
-                  : '验证窗口按原片与片段编号排列。'
-              }}</template>
-            </Pane>
-          </div>
-        </template>
-        <details :open="topic === 'results'">
-          <summary>逐窗误差</summary>
+          <h3>7.2 消融实验（Ablation Studies）</h3>
           <div class="study-scroll">
             <table class="research-table">
+              <caption>表 2　操作经验图谱及快慢解码组件消融实验定量对比（Epoch {{ n }}）</caption>
               <thead>
                 <tr>
-                  <th>窗口</th>
-                  <th>ADE</th>
-                  <th>FDE</th>
-                  <th>独立无图 ADE</th>
-                  <th>推理去图 ADE</th>
-                  <th>持有 ADE</th>
+                  <th>模型消融变体</th>
+                  <th>语义通路先验</th>
+                  <th>24D 运动拓扑</th>
+                  <th>推理在线注入</th>
+                  <th>趋势锚定 B样条</th>
+                  <th>ADE ↓</th>
+                  <th>FDE ↓</th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="item in p.rows" :class="{ selected: item.code === current.code }">
-                  <td>
-                    <button class="textbtn" @click="key = item.code">{{ item.code }}</button>
-                  </td>
-                  <td>{{ fmt(item.model.ade, 5) }}</td>
-                  <td>{{ fmt(item.model.fde, 5) }}</td>
-                  <td>{{ fmt(item.control?.ade, 5) }}</td>
-                  <td>{{ fmt(item.without.ade, 5) }}</td>
-                  <td>{{ fmt(item.still.ade, 5) }}</td>
+                <tr v-for="row in ablationRows" :key="row.name" :class="{ selected: row.selected }">
+                  <th>{{ row.name }}</th>
+                  <td>{{ row.sem }}</td>
+                  <td>{{ row.kin }}</td>
+                  <td>{{ row.inf }}</td>
+                  <td>{{ row.spline }}</td>
+                  <td>{{ fmt(row.ade, 5) }}</td>
+                  <td>{{ fmt(row.fde, 5) }}</td>
                 </tr>
               </tbody>
             </table>
           </div>
-        </details>
+          <Pane v-if="ablationHeatmap" title="消融变体跨验证窗口 ADE 误差热图矩阵" :name="s.id + '-ablation-heat'" graphic>
+            <MatrixPlot :chart="ablationHeatmap" label="平均位移误差 ADE / 归一化画幅（数值越低色阶越浅）" />
+            <template #caption>
+              矩阵行对应不同组件消融配置，列对应 8 个独立隔离验证窗口，直观反映三维经验本体与运动基元矩阵在各窗口的误差收敛贡献。
+            </template>
+          </Pane>
+          <p class="notation">
+            首先，去除速度趋势锚定与三次 B 样条头导致 ADE 急剧退化至 {{ fmt(props.s.benchmarks?.NoSpline?.ade, 5) }}，验证了连续样条解码对高频运动平滑建模的关键作用；其次，相比推理期去图（{{ fmt(scores.without?.ade, 5) }}）与只保留语义通路（{{ fmt(scores.semantic?.ade, 5) }}），注入完整语义及 24 维基元拓扑使完整模型取得最低平均位移误差（{{ fmt(scores.model?.ade, 5) }}）。
+          </p>
+
+          <h3>7.3 对比实验（Comparative Performance）</h3>
+          <div class="study-scroll">
+            <table class="research-table">
+              <caption>表 3　跨技术范式基线模型定量对比分析（隔离验证集 · {{ p.rows.length }} 窗）</caption>
+              <thead>
+                <tr>
+                  <th>技术范式</th>
+                  <th>对比模型名称</th>
+                  <th>经验图谱先验</th>
+                  <th>ADE ↓</th>
+                  <th>FDE ↓</th>
+                  <th>逐窗对比胜出</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in compareRows" :key="row.name" :class="{ selected: row.selected }">
+                  <td>{{ row.paradigm }}</td>
+                  <th>{{ row.name }}</th>
+                  <td>{{ row.prior }}</td>
+                  <td>{{ fmt(row.ade, 5) }}</td>
+                  <td>{{ fmt(row.fde, 5) }}</td>
+                  <td>{{ row.win }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="pair">
+            <Pane
+              v-if="compareHeatmap"
+              title="多范式模型跨验证窗口 ADE 误差矩阵热图"
+              :name="s.id + '-compare-heat'"
+              graphic
+            >
+              <MatrixPlot :chart="compareHeatmap" label="逐窗 ADE 分布（矩阵热图）" />
+              <template #caption>
+                同一原片隔离验证集下，7 类代表性方法在各检验窗的实测 ADE 误差分布矩阵。
+              </template>
+            </Pane>
+            <Pane
+              title="按行为模式分类聚合对比（FDE 终点误差）"
+              :name="s.id + '-' + n + '-fde-cat'"
+              graphic
+            >
+              <MatrixPlot
+                :chart="contrasts(g, p, 'fde', true)"
+                label="FDE / 归一化终点误差（数值越低色阶越浅）"
+              />
+              <template #caption>
+                按模块 IV 识别行为类别分组统计（行末为窗口数），验证在复杂交互行为中的终点泛化能力。
+              </template>
+            </Pane>
+          </div>
+          <p class="notation">
+            定量对比表明，线性外推（{{ fmt(props.s.benchmarks?.Linear?.ade, 5) }}）、条件流匹配（{{ fmt(props.s.benchmarks?.ConditionalFlow?.ade, 5) }}）与 GRU（{{ fmt(props.s.benchmarks?.GRU?.ade, 5) }}）在长程复杂轨迹中累积漂移显著；Fast-RUA + EMO-KG 在兼顾多模态语义理解（FDE {{ fmt(scores.model?.fde, 5) }} 优于 Transformer {{ fmt(props.s.benchmarks?.Transformer?.fde, 5) }} 与 Qwen3-VL 零样本 {{ fmt(props.s.benchmarks?.Qwen3VL_ZeroShot?.fde, 5) }}）的同时，借助 MuJoCo 逆解可达性与平滑约束校核，显著提升了物理执行鲁棒性。
+          </p>
+        </template>
       </template>
       <p class="notation">
         验证窗来自

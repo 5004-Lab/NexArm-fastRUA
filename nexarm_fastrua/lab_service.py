@@ -220,6 +220,20 @@ def register_lab(app,lab):
         except (ValueError,KeyError,OSError,TypeError) as error:
             raise HTTPException(409,str(error)) from error
 
+    from . import weld_study
+
+    @app.get('/api/rl/lab/corpus')
+    def corpus(dataset:str=''):
+        return run(weld_study.report,dataset)
+
+    @app.get('/api/rl/lab/sample')
+    def sample(dataset:str,clip:str,window:str=''):
+        return FileResponse(run(weld_study.sample,dataset,clip,window),media_type='image/jpeg')
+
+    @app.get('/api/rl/lab/transfer')
+    def transfer(dataset:str,clip:str,joint:str):
+        return run(weld_study.replay,dataset,clip,joint)
+
     @app.get('/api/rl/lab/status')
     def lab_status(run_id:str='',dataset:str=''):
         return run(lab.status,run_id,dataset)

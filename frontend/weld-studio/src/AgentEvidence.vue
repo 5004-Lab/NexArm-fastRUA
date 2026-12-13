@@ -169,32 +169,46 @@ function exportPoints() {
               r.plan.tool === 'zoom' ? '局部放大' : '全幅时序'
             }}
           </dd>
-          <dt>首帧查询</dt>
-          <dd>({{ fmt(r.plan.x / 1000, 3) }}, {{ fmt(r.plan.y / 1000, 3) }})　画幅坐标</dd>
-          <template v-if="r.plan.coarse"
-            ><dt>空间查询</dt>
+          <template v-if="topic !== 'trajectory'">
+            <dt>首帧查询</dt>
+            <dd>({{ fmt(r.plan.x / 1000, 3) }}, {{ fmt(r.plan.y / 1000, 3) }})　画幅坐标</dd>
+            <template v-if="r.plan.coarse"
+              ><dt>空间查询</dt>
+              <dd>
+                时序初值 ({{ fmt(r.plan.coarse[0] / 1000, 3) }},
+                {{ fmt(r.plan.coarse[1] / 1000, 3) }})　观测目标 · {{ r.plan.target }}
+              </dd></template
+            >
+          </template>
+          <template v-if="topic !== 'recognition' && topic !== 'trajectory'">
+            <dt>视觉初判</dt>
             <dd>
-              时序初值 ({{ fmt(r.plan.coarse[0] / 1000, 3) }},
-              {{ fmt(r.plan.coarse[1] / 1000, 3) }})　观测目标 · {{ r.plan.target }}
-            </dd></template
-          >
-          <dt>视觉初判</dt>
-          <dd>
-            <strong>{{ r.plan.first }}</strong
-            >　{{ r.plan.why }}
-          </dd>
-          <dt>证据判别</dt>
-          <dd>
-            <strong>{{ r.decision.label }}</strong
-            >　{{ r.decision.reason }}
-          </dd>
-          <dt>模型引用</dt>
-          <dd v-if="r.quote">
-            <button class="textbtn" @click="seek(r.quote.start)">{{ fmt(r.quote.start) }} s</button>　{{
-              r.quote.text
-            }}
-          </dd>
-          <dd v-else>无引用语句</dd>
+              <strong>{{ r.plan.first }}</strong
+              >　{{ r.plan.why }}
+            </dd>
+            <dt>证据判别</dt>
+            <dd>
+              <strong>{{ r.decision.label }}</strong
+              >　{{ r.decision.reason }}
+            </dd>
+            <dt>模型引用</dt>
+            <dd v-if="r.quote">
+              <button class="textbtn" @click="seek(r.quote.start)">{{ fmt(r.quote.start) }} s</button>　{{
+                r.quote.text
+              }}
+            </dd>
+            <dd v-else>无引用语句</dd>
+          </template>
+          <template v-else-if="topic === 'trajectory' && r.motion?.signatures">
+            <dt>动力学签章</dt>
+            <dd>
+              直进度 {{ fmt(r.motion.signatures.linearity, 3) }} ｜ 横向摆幅 {{ fmt(r.motion.signatures.lateral_amp, 4) }} ｜ 摆频 {{ fmt(r.motion.signatures.osc_freq_hz, 2) }} Hz
+            </dd>
+            <dt>节律特征</dt>
+            <dd>
+              折返 {{ r.motion.signatures.reversals }} 次 ｜ 驻留 {{ fmt(r.motion.signatures.dwell_ratio * 100, 1) }}% ｜ {{ r.motion.signatures.rhythm }}
+            </dd>
+          </template>
         </dl>
         <div class="agent-row">
           <button class="textbtn" @click="seek(r.times[0])">选段起点</button
@@ -204,21 +218,21 @@ function exportPoints() {
         </div>
       </div>
     </div>
-    <template v-if="['techniques', 'perception', 'recognition'].includes(topic)">
-      <h3>操作行为多特征协同识别结果</h3>
+    <template v-if="topic === 'techniques' || topic === 'perception'">
+      <h3>跨模态行为特征分布</h3>
       <div v-if="r.motion?.signatures" class="study-scroll" style="margin-bottom: 10px">
         <table class="research-table">
-          <caption>当前样本 ({{ r.code }}) 视觉-运动学协同识别特征与置信度</caption>
+          <caption>样本 ({{ r.code }}) 动力学签章协同辨识明细</caption>
           <thead>
             <tr>
-              <th>识别类别</th>
-              <th>识别置信度</th>
+              <th>辨识类别</th>
+              <th>置信度</th>
               <th>主轴直进度 R_lin</th>
-              <th>横向正交摆幅 A_⊥</th>
-              <th>换向折返次数</th>
+              <th>横向摆幅 A_⊥</th>
+              <th>换向次数</th>
               <th>往复摆频 / Hz</th>
-              <th>低速驻留占比</th>
-              <th>定量幅频节律簇</th>
+              <th>驻留占比</th>
+              <th>幅频节律簇</th>
             </tr>
           </thead>
           <tbody>
@@ -239,7 +253,7 @@ function exportPoints() {
         <table class="research-table">
           <thead>
             <tr>
-              <th>判别轮次</th>
+              <th>判别阶段</th>
               <th v-for="k in labels">{{ k }}</th>
             </tr>
           </thead>
@@ -249,18 +263,14 @@ function exportPoints() {
               <td v-for="k in labels">{{ count((d) => d.plan.first, k) }}</td>
             </tr>
             <tr>
-              <th>跨模态判别</th>
+              <th>跨模态终判</th>
               <td v-for="k in labels">{{ count((d) => d.decision.label, k) }}</td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p class="notation">
-        {{ g.rows.filter((x) => x.plan.a === 0 && x.plan.b === 7).length }} /
-        {{ g.rows.length }} 个候选窗保留完整时段。尚缺逐帧人工边界，无法量化时段边界误差。
-      </p>
     </template>
-    <template v-if="['dataset', 'recognition', 'techniques'].includes(topic)">
+    <template v-if="topic === 'dataset'">
       <div class="agent-row">
         <b>片段文稿</b><label><input type="checkbox" v-model="stamp" /> 保留时间戳</label
         ><button class="textbtn" @click="exportText">导出 TXT</button>
@@ -272,7 +282,7 @@ function exportPoints() {
         placeholder="此候选窗没有语音或字幕记录"
       ></textarea>
     </template>
-    <Pane v-if="topic !== 'recognition'" title="图像位置及速度分量" :name="r.code + '-signal'" graphic
+    <Pane v-if="['trajectory', 'perception', 'dataset'].includes(topic)" title="交互点位移轨迹及速度分量" :name="r.code + '-signal'" graphic
       ><Plate
         :panels="movement(r)"
         :columns="2"
@@ -280,7 +290,7 @@ function exportPoints() {
         interactive
         @seek="seek($event.x)"
       /><template #caption
-        >{{ r.code }} · 首帧对应点，纵轴正方向向下，速度由相邻时刻计算。</template
+        >{{ r.code }} · 首帧对应起始交互点，纵轴正向向下，瞬时速率由相邻帧差分计算。</template
       ></Pane
     >
   </template>
@@ -338,65 +348,96 @@ function exportPoints() {
         {{ g.kinetic ? '每条路径还注入对应的 24 维运动投影。' : '历史实验只使用语义路径。' }}
       </p>
     </template>
-    <h3>交互语义 · {{ r.code }}</h3>
-    <div class="study-scroll">
-      <table class="research-table">
-        <thead>
-          <tr>
-            <th>来源</th>
-            <th>复合情境</th>
-            <th v-if="r.concept.posture_ctx">三维情境分解（姿态 · 几何 · 相位）</th>
-            <th>规范动作</th>
-            <th>操作意图</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <th>初始观测线索</th>
-            <td>{{ r.decision.condition }}</td>
-            <td v-if="r.concept.posture_ctx">{{ r.motion?.signatures?.rhythm || '—' }}</td>
-            <td>{{ r.decision.action }}</td>
-            <td>{{ r.decision.purpose }}</td>
-          </tr>
-          <tr>
-            <th>经验本体解释</th>
-            <td><b>{{ r.concept.scene }}</b></td>
-            <td v-if="r.concept.posture_ctx">
-              {{ r.concept.posture_ctx }} ｜ {{ r.concept.geometry_ctx }} ｜ {{ r.concept.phase_ctx }}
-            </td>
-            <td><b>{{ r.concept.move }}</b></td>
-            <td><b>{{ r.concept.intent }}</b></td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-    <dl class="facts">
-      <dt>引用原句</dt>
-      <dd>{{ r.quote ? fmt(r.quote.start) + ' s　' + r.quote.text : '无原句' }}</dd>
-      <dt>模型归因</dt>
-      <dd>{{ r.concept.basis }}　{{ r.concept.rationale }}</dd>
-      <dt>分区版本</dt>
-      <dd>
-        {{ splits[r.split] }} · {{ r.revision.slice(0, 16) }}　<a href="#techniques/analysis"
-          >查看视频</a
-        >
-      </dd>
-    </dl>
-    <p class="notation" v-if="g.kinetic">物理约束归因　{{ r.concept.boundary || '未知' }}</p>
-    <p class="notation">操作情境、物理约束与意图由经验本体归纳生成，运动基元由训练集动力学标定。</p>
+    <template v-if="['detect', 'discovery'].includes(topic)">
+      <h3>三维情境语义分解 · {{ r.code }}</h3>
+      <div class="study-scroll">
+        <table class="research-table">
+          <thead>
+            <tr>
+              <th>信息层级</th>
+              <th>复合操作情境</th>
+              <th v-if="r.concept.posture_ctx">三维正交分解（姿态 · 几何 · 相位）</th>
+              <th>物理耦合约束</th>
+              <th>规范动作</th>
+              <th>操作意图</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th>初判线索</th>
+              <td>{{ r.decision.condition }}</td>
+              <td v-if="r.concept.posture_ctx">{{ r.motion?.signatures?.rhythm || '—' }}</td>
+              <td>{{ r.decision.label }}</td>
+              <td>{{ r.decision.action }}</td>
+              <td>{{ r.decision.purpose }}</td>
+            </tr>
+            <tr>
+              <th>本体解释</th>
+              <td><b>{{ r.concept.scene }}</b></td>
+              <td v-if="r.concept.posture_ctx">
+                {{ r.concept.posture_ctx }} ｜ {{ r.concept.geometry_ctx }} ｜ {{ r.concept.phase_ctx }}
+              </td>
+              <td>{{ r.concept.boundary || '标准物理约束' }}</td>
+              <td><b>{{ r.concept.move }}</b></td>
+              <td><b>{{ r.concept.intent }}</b></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="notation">
+        归因依据：{{ r.concept.basis }}　{{ r.concept.rationale }}
+      </p>
+    </template>
+    <template v-if="['net', 'discovery', 'detect'].includes(topic)">
+      <ForceGraph
+        :key="r.code"
+        :graph="local"
+        :title="'操作经验知识图谱（力导向布局）· ' + r.code"
+        @choose="(n) => (links = n.codes)"
+      />
+      <div class="agent-row" v-if="links.length">
+        <strong>关联证据片段</strong
+        ><button v-for="c in links" @click="code = c" class="textbtn">{{ c }}</button>
+      </div>
+    </template>
     <Pane
-      v-if="['net', 'detect', 'patterns', 'discovery'].includes(topic) && (g.ontology || g.kinetic?.primitives)"
-      title="操作经验知识图谱本体与运动基元定义"
+      v-if="['net', 'discovery'].includes(topic) && (g.ontology || g.kinetic?.primitives)"
+      title="层次化操作经验知识图谱本体架构"
       :name="g.id + '-ontology'"
       graphic
     >
       <OntologySchema :ontology="g.ontology" :primitives="g.kinetic?.primitives" />
       <template #caption>
-        图谱本体包含 7 类实体节点与 8 类有向解释边，将模块一识别的行为映射至 5 类操作情境、5 类物理约束及 4 类物理标定运动基元（S₁–S₄）。
+        图谱本体涵盖 5 层 11 类语义节点、8 类有向解释边及 4 类物理标定运动基元（S₁–S₄）。
       </template>
     </Pane>
-    <template v-if="topic === 'patterns'">
-      <h3>批次词表演化 · {{ splits[r.split] }}</h3>
+    <template v-if="topic === 'net'">
+      <h3>图谱分区统计</h3>
+      <div class="study-scroll">
+        <table class="research-table">
+          <thead>
+            <tr>
+              <th>图分区</th>
+              <th>节点数</th>
+              <th>有向边数</th>
+              <th>规范动作节点</th>
+              <th>在线注入策略</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(name, key) in splits">
+              <th>{{ name }}</th>
+              <td>{{ g.nodes.filter((n) => n.split === key).length }}</td>
+              <td>{{ g.edges.filter((n) => n.split === key).length }}</td>
+              <td>{{ g.nodes.filter((n) => n.split === key && n.kind === '动作').length }}</td>
+              <td>{{ key === 'train' ? '是' : '否' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </template>
+    <details v-if="topic === 'patterns'">
+      <summary>展开批次词表演化 · {{ splits[r.split] }}</summary>
       <div class="study-scroll">
         <table class="research-table">
           <thead>
@@ -423,63 +464,7 @@ function exportPoints() {
           </tbody>
         </table>
       </div>
-      <p class="notation">每批读取上一批的分区词表。表中计数为截至该批的不同名称数，含“未知”。</p>
-      <h3>动作词表复用 · {{ splits[r.split] }}</h3>
-      <div class="study-scroll">
-        <table class="research-table">
-          <thead>
-            <tr>
-              <th>规范名</th>
-              <th>出现次数</th>
-              <th>对应证据</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="n in g.nodes.filter((n) => n.kind === '动作' && n.split === r.split)">
-              <th>{{ n.name }}</th>
-              <td>{{ n.codes.length }}</td>
-              <td>
-                <button v-for="c in n.codes" class="textbtn" @click="code = c">{{ c }}</button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </template>
-    <template v-if="['net', 'discovery', 'detect'].includes(topic)">
-      <ForceGraph
-        :key="r.code"
-        :graph="local"
-        :title="'经验图谱 · ' + r.code"
-        @choose="(n) => (links = n.codes)"
-      />
-      <div class="agent-row" v-if="links.length">
-        <strong>该实体的证据窗</strong
-        ><button v-for="c in links" @click="code = c" class="textbtn">{{ c }}</button>
-      </div>
-      <div class="study-scroll">
-        <table class="research-table">
-          <thead>
-            <tr>
-              <th>图分区</th>
-              <th>节点</th>
-              <th>片段关系</th>
-              <th>动作实体</th>
-              <th>用于策略</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="(name, key) in splits">
-              <th>{{ name }}</th>
-              <td>{{ g.nodes.filter((n) => n.split === key).length }}</td>
-              <td>{{ g.edges.filter((n) => n.split === key).length }}</td>
-              <td>{{ g.nodes.filter((n) => n.split === key && n.kind === '动作').length }}</td>
-              <td>{{ key === 'train' ? '是' : '否' }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </template>
+    </details>
   </template>
   <MotionAtlas v-if="r.motion" :g="g" :r="r" :topic="topic" />
   <details :open="topic === 'dataset'">

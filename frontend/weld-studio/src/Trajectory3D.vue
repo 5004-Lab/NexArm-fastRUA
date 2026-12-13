@@ -15,12 +15,53 @@ const props = defineProps({
 
 const az = ref(-38)
 const el = ref(27)
+const zoomScale = ref(1.0)
 const showShadow = ref(true)
 const mode = ref('physical') // 'physical' (mm 3D space) or 'manifold' (normalized X, Y, tau)
+let dragging = false
+let dragX = 0
+let dragY = 0
 
 function preset(a, e) {
   az.value = a
   el.value = e
+  zoomScale.value = 1.0
+}
+
+function onPointerDown(e) {
+  e.preventDefault()
+  dragging = true
+  dragX = e.clientX
+  dragY = e.clientY
+  window.addEventListener('pointermove', onPointerMove)
+  window.addEventListener('pointerup', onPointerUp)
+  window.addEventListener('pointercancel', onPointerUp)
+}
+
+function onPointerMove(e) {
+  if (!dragging) return
+  const dx = e.clientX - dragX
+  const dy = e.clientY - dragY
+  dragX = e.clientX
+  dragY = e.clientY
+  let nextAz = az.value - dx * 0.48
+  while (nextAz > 180) nextAz -= 360
+  while (nextAz < -180) nextAz += 360
+  az.value = Math.round(nextAz)
+  el.value = Math.round(Math.max(4, Math.min(88, el.value + dy * 0.36)))
+}
+
+function onPointerUp() {
+  dragging = false
+  window.removeEventListener('pointermove', onPointerMove)
+  window.removeEventListener('pointerup', onPointerUp)
+  window.removeEventListener('pointercancel', onPointerUp)
+}
+
+function onWheel(e) {
+  e.preventDefault()
+  const factor = e.deltaY > 0 ? 0.94 : 1.06
+  zoomScale.value = Math.max(0.7, Math.min(1.65, Number((zoomScale.value * factor).toFixed(3))))
 }
 
 // Convert normalized 2D + phase into physical seam-frame 3D coordinates (mm) or normalized manifold
@@ -164,17 +205,19 @@ function project(pt) {
   const u = nx * ca - ny * sa
   const depth = nx * sa + ny * ca
   const v = nz * ce - depth * se
-  return [355 + u * 155, 212 - v * 126, depth]
+  const sc = zoomScale.value
+  return [345 + u * 142 * sc, 212 - v * 114 * sc, depth]
 }
 
-// Back wall selection like MATLAB plot3 box
+// Back wall selection matching MATLAB plot3 box:
+// +depth sits closer to the viewer (lower on screen), -depth sits farthest away.
 const backWalls = computed(() => {
   const ax = axes.value
   const ra = (az.value * Math.PI) / 180
-  const backX = Math.sin(ra) >= 0 ? ax.x.hi : ax.x.lo
-  const backY = Math.cos(ra) >= 0 ? ax.y.hi : ax.y.lo
-  const frontX = backX === ax.x.hi ? ax.x.lo : ax.x.hi
-  const frontY = backY === ax.y.hi ? ax.y.lo : ax.y.hi
+  const frontX = Math.sin(ra) >= 0 ? ax.x.hi : ax.x.lo
+  const frontY = Math.cos(ra) >= 0 ? ax.y.hi : ax.y.lo
+  const backX = frontX === ax.x.hi ? ax.x.lo : ax.x.hi
+  const backY = frontY === ax.y.hi ? ax.y.lo : ax.y.hi
   const z0 = ax.z.lo, z1 = ax.z.hi
 
   const poly = (pts) => pts.map(project).map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ')
@@ -184,44 +227,61 @@ const backWalls = computed(() => {
   }
 
   const gridLines = []
-  // Floor XY grid
   for (const tx of ax.x.ticks) gridLines.push(seg([tx, ax.y.lo, z0], [tx, ax.y.hi, z0]))
   for (const ty of ax.y.ticks) gridLines.push(seg([ax.x.lo, ty, z0], [ax.x.hi, ty, z0]))
-  // Back XZ wall grid
   for (const tx of ax.x.ticks) gridLines.push(seg([tx, backY, z0], [tx, backY, z1]))
   for (const tz of ax.z.ticks) gridLines.push(seg([ax.x.lo, backY, tz], [ax.x.hi, backY, tz]))
-  // Back YZ wall grid
   for (const ty of ax.y.ticks) gridLines.push(seg([backX, ty, z0], [backX, ty, z1]))
   for (const tz of ax.z.ticks) gridLines.push(seg([backX, ax.y.lo, tz], [backX, ax.y.hi, tz]))
 
-  // Outer MATLAB axis spines + tick marks
-  const ticks = []
+  // Choose leftmost outer vertical edge for Z spine so Z labels never intersect plot interior
+  const cA = project([frontX, backY, z0])
+  const cB = project([backX, frontY, z0])
+  const zCornerX = cA[0] <= cB[0] ? frontX : backX
+  const zCornerY = cA[0] <= cB[0] ? backY : frontY
+  const boxCenter = project([(ax.x.lo + ax.x.hi) / 2, (ax.y.lo + ax.y.hi) / 2, z0])
+
+  const outOffset = (p, dist = 10) => {
+    const dx = p[0] - boxCenter[0]
+    const dy = Math.max(8, p[1] - boxCenter[1])
+    const len = Math.hypot(dx, dy) || 1
+    return [(dx / len) * dist, (dy / len) * dist]
+  }
+
+  const rawTicks = []
   const digits = mode.value === 'physical' ? 1 : 2
   for (const tx of ax.x.ticks) {
     const p = project([tx, frontY, z0])
-    const pOut = project([tx, frontY + (frontY - backY) * 0.04, z0])
-    ticks.push({ x1: p[0], y1: p[1], x2: pOut[0], y2: pOut[1], lx: pOut[0], ly: pOut[1] + 11, text: fmt(tx, digits), anchor: 'middle' })
+    const [ox, oy] = outOffset(p, 7)
+    rawTicks.push({ x1: p[0], y1: p[1], x2: p[0] + ox * 0.7, y2: p[1] + oy * 0.7, lx: p[0] + ox * 2.2, ly: p[1] + oy * 2.2 + 4, text: fmt(tx, digits), anchor: ox >= 4 ? 'start' : ox <= -4 ? 'end' : 'middle' })
   }
   for (const ty of ax.y.ticks) {
     const p = project([frontX, ty, z0])
-    const pOut = project([frontX + (frontX - backX) * 0.04, ty, z0])
-    ticks.push({ x1: p[0], y1: p[1], x2: pOut[0], y2: pOut[1], lx: pOut[0] + (pOut[0] >= p[0] ? 4 : -4), ly: pOut[1] + 10, text: fmt(ty, digits), anchor: pOut[0] >= p[0] ? 'start' : 'end' })
+    const [ox, oy] = outOffset(p, 7)
+    rawTicks.push({ x1: p[0], y1: p[1], x2: p[0] + ox * 0.7, y2: p[1] + oy * 0.7, lx: p[0] + ox * 2.2, ly: p[1] + oy * 2.2 + 4, text: fmt(ty, digits), anchor: ox >= 4 ? 'start' : ox <= -4 ? 'end' : 'middle' })
   }
   for (const tz of ax.z.ticks) {
-    const p = project([frontX, backY, tz])
-    const pOut = project([frontX + (frontX - backX) * 0.04, backY, tz])
-    ticks.push({ x1: p[0], y1: p[1], x2: pOut[0], y2: pOut[1], lx: pOut[0] - 5, ly: pOut[1] + 3, text: fmt(tz, digits), anchor: 'end' })
+    const p = project([zCornerX, zCornerY, tz])
+    rawTicks.push({ x1: p[0], y1: p[1], x2: p[0] - 5, y2: p[1], lx: p[0] - 8, ly: p[1] + 3.5, text: fmt(tz, digits), anchor: 'end' })
+  }
+  // Filter tick labels that sit too close (< 22px) to an already placed tick label
+  const ticks = []
+  for (const tk of rawTicks) {
+    const clash = ticks.some((prev) => Math.hypot(prev.lx - tk.lx, prev.ly - tk.ly) < 22)
+    ticks.push(clash ? { ...tk, text: '' } : tk)
   }
 
   const spines = [
     seg([ax.x.lo, frontY, z0], [ax.x.hi, frontY, z0]),
     seg([frontX, ax.y.lo, z0], [frontX, ax.y.hi, z0]),
-    seg([frontX, backY, z0], [frontX, backY, z1]),
+    seg([zCornerX, zCornerY, z0], [zCornerX, zCornerY, z1]),
   ]
 
-  const xMid = project([(ax.x.lo + ax.x.hi) / 2, frontY + (frontY - backY) * 0.17, z0])
-  const yMid = project([frontX + (frontX - backX) * 0.18, (ax.y.lo + ax.y.hi) / 2, z0])
-  const zMid = project([frontX + (frontX - backX) * 0.16, backY, (z0 + z1) / 2])
+  const xMid = project([(ax.x.lo + ax.x.hi) / 2, frontY, z0])
+  const [xox, xoy] = outOffset(xMid, 32)
+  const yMid = project([frontX, (ax.y.lo + ax.y.hi) / 2, z0])
+  const [yox, yoy] = outOffset(yMid, 32)
+  const zTop = project([zCornerX, zCornerY, z1])
 
   return {
     floor: poly([[ax.x.lo, ax.y.lo, z0], [ax.x.hi, ax.y.lo, z0], [ax.x.hi, ax.y.hi, z0], [ax.x.lo, ax.y.hi, z0]]),
@@ -231,9 +291,9 @@ const backWalls = computed(() => {
     spines,
     ticks,
     titles: [
-      { x: xMid[0], y: xMid[1] + 14, text: mode.value === 'physical' ? '主推进轴 s / mm' : '归一化横轴 X / W' },
-      { x: yMid[0], y: yMid[1] + 14, text: mode.value === 'physical' ? '横向摆幅轴 d / mm' : '归一化纵轴 Y / H' },
-      { x: zMid[0] - 18, y: zMid[1], text: mode.value === 'physical' ? '工具高度 z / mm' : '连续相位 τ' },
+      { x: xMid[0] + xox * 1.15, y: Math.min(408, xMid[1] + xoy * 1.15 + 12), text: mode.value === 'physical' ? '主推进轴 s / mm' : '归一化横轴 X / W' },
+      { x: yMid[0] + yox * 1.15, y: Math.min(408, yMid[1] + yoy * 1.15 + 12), text: mode.value === 'physical' ? '横向摆幅轴 d / mm' : '归一化纵轴 Y / H' },
+      { x: Math.max(54, zTop[0] - 4), y: Math.max(22, zTop[1] - 14), text: mode.value === 'physical' ? '工具高度 z / mm' : '连续相位 τ' },
     ],
     zFloor: z0,
   }
@@ -265,20 +325,22 @@ const renderedSeries = computed(() => {
           <option value="manifold">归一化时空相位流形 (X, Y, τ)</option>
         </select>
       </label>
-      <button class="textbtn" @click="preset(-38, 27)">MATLAB 默认三维视角</button>
-      <button class="textbtn" @click="preset(0, 88)">X-Y 俯视图</button>
+      <button class="textbtn" @click="preset(-38, 27)">MATLAB 默认视角</button>
+      <button class="textbtn" @click="preset(0, 88)">X-Y 俯视</button>
       <button class="textbtn" @click="preset(-90, 8)">摆幅-高度剖面</button>
-      <label style="font-size: 12px"><input type="checkbox" v-model="showShadow" /> 底面正交投影</label>
-      <label style="font-size: 12px">Az {{ az }}° <input v-model.number="az" type="range" min="-175" max="175" /></label>
-      <label style="font-size: 12px">El {{ el }}° <input v-model.number="el" type="range" min="4" max="88" /></label>
+      <label style="font-size: 12px"><input type="checkbox" v-model="showShadow" /> 底面投影</label>
+      <span style="font-size: 11.5px; color: #475569">拖拽画布可 3D 旋转 · 滚轮缩放 ({{ az }}°, {{ el }}°)</span>
     </div>
 
     <svg
-      viewBox="0 0 740 415"
+      viewBox="0 0 740 420"
       xmlns="http://www.w3.org/2000/svg"
-      style="width: 100%; max-width: 780px; background: #ffffff; border: 1px solid #c9d3dd"
+      style="width: 100%; max-width: 780px; background: #ffffff; border: 1px solid #c9d3dd; cursor: grab; touch-action: none; user-select: none"
+      @mousedown.prevent
+      @pointerdown="onPointerDown"
+      @wheel="onWheel"
     >
-      <rect width="740" height="415" fill="#ffffff" />
+      <rect width="740" height="420" fill="#ffffff" />
       <!-- MATLAB 3D Coordinate Box Back Planes -->
       <polygon :points="backWalls.wallXZ" fill="#f9fbfd" stroke="#c8d0d8" stroke-width="0.8" />
       <polygon :points="backWalls.wallYZ" fill="#f5f8fb" stroke="#c8d0d8" stroke-width="0.8" />

@@ -63,19 +63,19 @@ const eq = computed(() =>
       <template v-if="id === 'overview'">
         <p class="abstract">
           <b>摘要</b
-          >　面向具身操作的连续示范学习同时包含可观测动作形态、隐式交互情境与操作经验规律。本文构建了一个<b>操作经验驱动的具身智能体系统</b>：离线阶段，模块一首先从非结构化多模态示范中识别行为类别与连续动力学特征；模块二进一步通过形式化操作经验知识图谱本体（含标准化情境、物理约束、物理标定运动基元与操作意图）对识别结果进行解释与结构化沉淀；在线阶段，模块三采用快慢协同连续策略架构，将冻结的经验图谱注入深层注意力，并以速度趋势锚定三次 B 样条残差，实时解码平滑连续轨迹。
+          >　具身连续示范学习面临非结构化感知困难、操作经验隐性化以及离线推理延迟三大瓶颈。针对上述挑战，本文构建了一套<b>操作经验驱动的具身智能体系统</b>：首先，面向强噪声条件下的操作解析需求，提出显式操作行为视觉线索提取框架，从多模态示范中定量提取连续轨迹、动力学特征并辨识规范行为类别；其次，为弥合观测行为与物理机理间的鸿沟，构建情境感知操作经验知识图谱（EMO-KG），沿姿态力场、界面几何、过程相位三维分解情境，结合物理标定运动基元结构化沉淀隐性经验；最后，在线阶段采取经验引导的快慢协同连续策略解码架构，在冻结离线图谱的基础上联合速度趋势锚定及三次 B 样条残差输出高频平滑轨迹。多模型消融实验、跨范式定量对比验证了所提方法的优越性。
         </p>
         <div class="pair-boundary">
           <div>
-            <b>离线经验提炼　IV · V</b><span>Offline Recognition & Ontology Consolidation</span>示范集 →
-            行为识别 (IV) → 经验本体图谱 Gₜᵣ (V)
+            <b>离线阶段 · 线索提取及本体构建 (IV–V)</b><span>Offline Extraction & Context-Aware Ontology</span>多模态示范 →
+            视觉动力学解析 (IV) → 操作经验图谱 Gₜᵣ (V)
           </div>
           <div>
-            <b>在线快慢协同生成　VI</b><span>Online Experience-Guided Continuous Decoding</span>Gₜᵣ +
-            实时观测与历史轨迹 → 快慢残差样条解码 → 连续轨迹 Ŷ
+            <b>在线阶段 · 经验协同连续解码 (VI)</b><span>Online Experience-Guided Fast-Slow Decoding</span>Gₜᵣ +
+            实时视觉观测 → 残差样条策略解码 → 连续轨迹 Ŷ
           </div>
         </div>
-        <h3>科学问题与方法选择</h3>
+        <h3>科学问题及研究创新</h3>
         <div class="study-scroll">
           <table class="research-table process">
             <thead>

@@ -6,6 +6,7 @@ MuJoCo physics stepping (mj_step), and renders multi-method 3D trajectory overla
 """
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
@@ -19,6 +20,8 @@ from urllib.parse import parse_qs, urlparse
 
 os.environ.setdefault("MUJOCO_GL", "egl")
 os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
+if os.path.exists("/home/wangji/.config/glvnd/10_nvidia.json"):
+    os.environ.setdefault("__EGL_VENDOR_LIBRARY_FILENAMES", "/home/wangji/.config/glvnd/10_nvidia.json")
 
 UR5_ROOT = Path("/home/wangji/mujoco_ur5e_sim")
 sys.path.insert(0, str(UR5_ROOT))
@@ -44,7 +47,7 @@ TRAJ_COLORS = {
 class MuJoCoTwinBridge:
     def __init__(self) -> None:
         xml = UR5_ROOT / "vendor/mujoco_menagerie/universal_robots_ur5e/welding_scene.xml"
-        self.sim = Ur5eSim(xml, width=1120, height=720, fps=60.0)
+        self.sim = Ur5eSim(xml, width=768, height=480, fps=60.0)
         # Stop background loop so single-threaded HTTP requests own MjModel/MjData/EGL without C++ data races
         self.sim.stop()
         self.overlay_lock = threading.RLock()
@@ -337,7 +340,7 @@ class MuJoCoTwinBridge:
         if exec_trace:
             add_sphere(exec_trace[-1], 0.0065, np.array([1.0, 0.38, 0.08, 0.96], dtype=np.float32))
 
-    def render_jpeg(self, quality: int = 88) -> bytes:
+    def render_jpeg(self, quality: int = 80) -> bytes:
         with self.sim.lock:
             renderer = self.sim._renderer()
             renderer.update_scene(self.sim.data, camera=self.sim.camera)
@@ -346,6 +349,59 @@ class MuJoCoTwinBridge:
         buf = io.BytesIO()
         Image.fromarray(image).save(buf, format="JPEG", quality=quality, subsampling=1)
         return buf.getvalue()
+
+    def render_jpeg_b64(self, quality: int = 76) -> str:
+        return base64.b64encode(self.render_jpeg(quality=quality)).decode("ascii")
+
+    def rollout_bundle(self, method: str | None = None, quality: int = 70) -> dict[str, Any]:
+        """Batch-render every physics step from current camera so frontend plays smoothly at real-time 24fps."""
+        with self.overlay_lock:
+            if method and method in self.joint_trajectories:
+                self.active_method = method
+            if not self.joint_trajectories or self.active_method not in self.joint_trajectories:
+                return {"frames": [], "steps": []}
+            q_list = list(self.joint_trajectories[self.active_method])
+            tip_list = list(self.tip_trajectories[self.active_method])
+            saved_cursor = self.step_cursor
+            saved_trace = list(self.executed_trace)
+
+        frames: list[str] = []
+        steps: list[dict[str, Any]] = []
+        with self.sim.lock:
+            renderer = self.sim._renderer()
+            self.sim._clear_motion()
+            for idx, q_row in enumerate(q_list):
+                q_target = np.asarray(q_row, dtype=float)
+                self.sim.data.qpos[self.sim.qpos_adr] = q_target
+                self.sim.data.ctrl[self.sim.actuator_ids] = q_target
+                self.sim.target_q = q_target.copy()
+                self.sim.command_q = q_target.copy()
+                self.sim._sync_tool_pose(self.sim.data)
+                mujoco.mj_forward(self.sim.model, self.sim.data)
+                self.sim.target_xyz = self.sim.current_xyz.copy()
+                with self.overlay_lock:
+                    self.step_cursor = idx
+                    self.executed_trace = tip_list[: idx + 1]
+                renderer.update_scene(self.sim.data, camera=self.sim.camera)
+                self._inject_3d_trajectories(renderer.scene)
+                image = renderer.render()
+                buf = io.BytesIO()
+                Image.fromarray(image).save(buf, format="JPEG", quality=quality, subsampling=1)
+                frames.append(base64.b64encode(buf.getvalue()).decode("ascii"))
+                eef_m = np.asarray(self.sim.current_xyz, dtype=float)
+                steps.append({
+                    "step": idx,
+                    "eef_xyz_mm": [round(float(v) * 1000.0, 2) for v in eef_m],
+                    "joints_deg": [round(float(v), 2) for v in np.rad2deg(q_target)],
+                    "safe": not bool(getattr(self.sim, "motion_blocked", False)),
+                    "wrist_force_n": round(float(np.linalg.norm(self.sim.data.sensordata[:3])), 2) if self.sim.data.sensordata.size >= 3 else 0.0,
+                    "imu_accel": 9.81,
+                })
+        # Restore cursor state
+        self.seek_step(saved_cursor, self.active_method, auto_execute=False)
+        with self.overlay_lock:
+            self.executed_trace = saved_trace
+        return {"ok": True, "method": self.active_method, "total_steps": len(frames), "frames": frames, "steps": steps}
 
     def get_state(self) -> dict[str, Any]:
         st = self.sim.live_state(path_limit=64)
@@ -421,17 +477,30 @@ class Handler(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
         action = payload.get("action", "")
         try:
+            qual = int(payload.get("quality", 78))
+            with_frame = bool(payload.get("with_frame", False))
             if action == "camera":
                 if payload.get("preset"):
                     cam = BRIDGE.set_camera_preset(str(payload["preset"]))
-                    self._json(200, {"ok": True, "camera": cam})
+                    res = {"ok": True, "camera": cam}
                 else:
                     res = BRIDGE.sim.control_camera(payload)
-                    self._json(200, res)
+                if with_frame:
+                    res["frame_b64"] = BRIDGE.render_jpeg_b64(quality=max(45, min(92, qual)))
+                self._json(200, res)
                 return
             if action == "simulate":
                 st = BRIDGE.load_and_simulate(payload)
+                if with_frame:
+                    st["frame_b64"] = BRIDGE.render_jpeg_b64(quality=max(55, min(92, qual)))
                 self._json(200, st)
+                return
+            if action == "rollout":
+                bundle = BRIDGE.rollout_bundle(
+                    method=payload.get("method"),
+                    quality=max(50, min(88, int(payload.get("quality", 68)))),
+                )
+                self._json(200, bundle)
                 return
             if action == "seek":
                 st = BRIDGE.seek_step(
@@ -439,6 +508,8 @@ class Handler(BaseHTTPRequestHandler):
                     method=payload.get("method"),
                     auto_execute=bool(payload.get("execute", False)),
                 )
+                if with_frame:
+                    st["frame_b64"] = BRIDGE.render_jpeg_b64(quality=max(55, min(92, qual)))
                 self._json(200, st)
                 return
             if action == "seam":

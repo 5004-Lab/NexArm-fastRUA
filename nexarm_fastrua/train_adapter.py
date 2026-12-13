@@ -15,6 +15,12 @@ def train(folder,job):
     dataset=at(SETS,job['dataset'])
     manifest=read(dataset/'manifest.json')
     dpo=job['method']=='dpo'
+    forecast=manifest.get('format')=='arc-forecast-v1'
+    if forecast:
+        from .weld_corpus import CODES, digest
+        corpus=read(dataset/'corpus.json')
+        job['scope']='arc-forecast-v1'
+        job['corpus_sha256']=digest(dataset/'corpus.json')
 
     def status(phase,**values):
         job.update(phase=phase,updated=time.time(),**values)
@@ -32,7 +38,12 @@ def train(folder,job):
         raise RuntimeError('可用显存不足 12 GiB，未卸载任何在线模型。请另选空闲训练时段。')
     torch.manual_seed(42)
     rng=random.Random(42)
-    status('加载 4B 基座模型',free_mib=free//2**20)
+    status('加载 4B 基座模型',free_mib=free//2**20,device=torch.cuda.get_device_name())
+    if forecast:
+        expected=next(i['Sha256'] for i in read(MODEL/'.verified.json')['files'] if i['Path']=='model.safetensors')
+        if digest(MODEL/'model.safetensors')!=expected:
+            raise ValueError('训练基座文件不匹配')
+        job['base_sha256']=expected
     processor=AutoProcessor.from_pretrained(MODEL,local_files_only=True)
     base=AutoModelForImageTextToText.from_pretrained(MODEL,local_files_only=True,
         dtype=torch.bfloat16,device_map='cuda',attn_implementation='sdpa')
@@ -46,7 +57,8 @@ def train(folder,job):
     for name,param in model.named_parameters():
         if '.visual.' in name or '.vision_tower.' in name:
             param.requires_grad_(False)
-    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant':False})
+    if not forecast:
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant':False})
     params=[p for p in model.parameters() if p.requires_grad]
     optimizer=torch.optim.AdamW(params,lr=job['lr'])
     status('读取训练与验证集',trainable=sum(p.numel() for p in params))
@@ -59,6 +71,21 @@ def train(folder,job):
         return [r for r in map(json.loads,data.splitlines()) if not dpo or r.get('rejected')]
 
     training,validation=rows('train'),rows('val')
+    if forecast:
+        groups=lambda batch:{r['meta']['group'] for r in batch}
+        if not validation or groups(training)&groups(validation) or any(not r['meta']['original'] for r in validation):
+            raise ValueError('留出集未按来源隔离')
+        tokens=[processor.tokenizer.encode(c,add_special_tokens=False) for c in CODES]
+        if any(len(t)!=1 for t in tokens):
+            raise ValueError('类别应对应单个词元')
+        code_ids=[t[0] for t in tokens]
+        job['validation_groups']=sorted(groups(validation))
+        job['train_groups']=sorted(groups(training))
+        for row in training+validation:
+            for name in row['images']:
+                image=(dataset/name).resolve()
+                if not image.is_relative_to((dataset/'images').resolve()) or digest(image)!=corpus['image_hashes'][name]:
+                    raise ValueError('示范帧校验失败')
     if not training:
         raise ValueError('无有效训练样本')
     total=len(training)*job['epochs']
@@ -121,7 +148,36 @@ def train(folder,job):
         with (folder/'metrics.jsonl').open('a',encoding='utf-8') as stream:
             stream.write(line(dict(at=time.time(),**values))+'\n')
 
+    @torch.no_grad()
+    def assess(epoch,index):
+        model.eval()
+        predictions=[]
+        for row in validation:
+            inputs,n=prepare(row)
+            ids=inputs['input_ids']
+            logits=model(**inputs,use_cache=False,logits_to_keep=ids.shape[1]-n+1).logits[0,:-1].float()
+            loss=float(F.cross_entropy(logits,ids[0,n:]))
+            scores=logits[0,code_ids]
+            truth=row['messages'][-1]['content']
+            if int(ids[0,n])!=code_ids[CODES.index(truth)]:
+                raise ValueError('标签未对齐')
+            pred=CODES[int(scores.argmax())]
+            predictions.append(dict(id=row['id'],group=row['meta']['group'],truth=truth,pred=pred,
+                correct=pred==truth,loss=loss,prob=scores.softmax(-1).tolist()))
+        size=len(predictions)
+        values=dict(epoch=epoch,step=index,val_loss=sum(r['loss'] for r in predictions)/size,
+                    accuracy=sum(r['correct'] for r in predictions)/size,
+                    persistence=sum(r['truth']=='E' for r in predictions)/size,
+                    samples=size,predictions=predictions)
+        if not math.isfinite(values['val_loss']):
+            raise ValueError('留出损失异常')
+        log(**values)
+        status('独立来源评估结束',val_loss=values['val_loss'],accuracy=values['accuracy'])
+
     index=0
+    if forecast:
+        status('冻结基座 · 评估未见来源')
+        assess(0,index)
     for epoch in range(1,job['epochs']+1):
         rng.shuffle(training)
         model.train()
@@ -138,7 +194,10 @@ def train(folder,job):
                         grad_norm=float(norm),margin=margin,peak_mib=torch.cuda.max_memory_allocated()//2**20)
             log(**values)
             status('偏好优化' if dpo else '监督微调',**values)
-        if validation:
+        if forecast:
+            status('微调后 · 评估未见来源')
+            assess(epoch,index)
+        elif validation:
             status('留出集评估')
             model.eval()
             with torch.no_grad():
@@ -155,6 +214,8 @@ def train(folder,job):
             if path.is_file():
                 archive.write(path,path.name)
         archive.write(dataset/'manifest.json','manifest.json')
+        if forecast:
+            archive.write(dataset/'corpus.json','corpus.json')
         archive.write(folder/'metrics.jsonl','metrics.jsonl')
         archive.writestr('run.json',line({**job,'state':'completed','phase':'已完成'}))
     status('已完成',state='completed',finished=time.time())

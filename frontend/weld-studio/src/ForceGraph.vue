@@ -5,7 +5,7 @@ import { zoom, zoomIdentity } from 'd3-zoom'
 import { drag } from 'd3-drag'
 import { ref, watch, nextTick, onMounted, onBeforeUnmount, shallowRef, computed, useId } from 'vue'
 import Pane from './Pane.vue'
-const props = defineProps({ graph: Object, title: { type: String, default: '操作经验知识图谱' } })
+const props = defineProps({ graph: Object, title: { type: String, default: '操作经验知识图谱（力导向布局）' } })
 const emit = defineEmits(['choose'])
 const id = 'force' + useId().replace(/\W/g, '')
 const canvas = ref(),

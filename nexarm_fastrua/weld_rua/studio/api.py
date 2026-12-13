@@ -2,11 +2,44 @@
 
 from __future__ import annotations
 
+import http.client
 import secrets
 import shutil
 import tempfile
+import threading
 from pathlib import Path
 from typing import Literal
+
+_MUJOCO_LOCK = threading.Lock()
+_MUJOCO_CONN: http.client.HTTPConnection | None = None
+
+
+def _mujoco_request(method: str, path: str, body: bytes | None = None, timeout: int = 25) -> bytes:
+    """Thread-safe persistent loopback HTTP proxy to the single-threaded MuJoCo EGL daemon."""
+    global _MUJOCO_CONN
+    headers = {"Content-Type": "application/json"} if body is not None else {}
+    with _MUJOCO_LOCK:
+        for attempt in range(2):
+            try:
+                if _MUJOCO_CONN is None or _MUJOCO_CONN.sock is None:
+                    _MUJOCO_CONN = http.client.HTTPConnection("127.0.0.1", 5008, timeout=timeout)
+                _MUJOCO_CONN.timeout = timeout
+                _MUJOCO_CONN.request(method, path, body=body, headers=headers)
+                resp = _MUJOCO_CONN.getresponse()
+                data = resp.read()
+                if resp.status >= 400:
+                    raise ValueError(data.decode("utf-8", errors="ignore")[:200])
+                return data
+            except Exception:
+                if _MUJOCO_CONN is not None:
+                    try:
+                        _MUJOCO_CONN.close()
+                    except Exception:
+                        pass
+                    _MUJOCO_CONN = None
+                if attempt == 1:
+                    raise
+    return b""
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import (
@@ -159,21 +192,15 @@ class Studio:
             )
         if page == "mujoco-state":
             import json as _json
-            import urllib.request as _req
-
-            opener = _req.build_opener(_req.ProxyHandler({}))
             try:
-                with opener.open("http://127.0.0.1:5008/state", timeout=6) as resp:
-                    return h.reply(_json.loads(resp.read().decode("utf-8")))
+                raw = _mujoco_request("GET", "/state", timeout=6)
+                return h.reply(_json.loads(raw.decode("utf-8")))
             except Exception as exc:
                 return h.reply({"offline": True, "error": str(exc)})
         if page == "mujoco-frame":
-            import urllib.request as _req
-
-            opener = _req.build_opener(_req.ProxyHandler({}))
-            qual = q.get("q", "88")
-            with opener.open(f"http://127.0.0.1:5008/frame.jpg?q={qual}", timeout=20) as resp:
-                return Response(content=resp.read(), media_type="image/jpeg")
+            qual = q.get("q", "80")
+            raw = _mujoco_request("GET", f"/frame.jpg?q={qual}", timeout=20)
+            return Response(content=raw, media_type="image/jpeg")
         if page == "video-loop":
             from .video_runs import get, frame
 
@@ -656,25 +683,12 @@ def create_app(
         @app.post(prefix + "mujoco")
         def mujoco_command(body: dict):
             import json as _json
-            import urllib.error as _err
-            import urllib.request as _req
-
-            opener = _req.build_opener(_req.ProxyHandler({}))
             raw = _json.dumps(body, ensure_ascii=False).encode("utf-8")
-            req_obj = _req.Request(
-                "http://127.0.0.1:5008/",
-                data=raw,
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
             try:
-                with opener.open(req_obj, timeout=15) as resp:
-                    return resources.reply(_json.loads(resp.read().decode("utf-8")))
-            except _err.HTTPError as exc:
-                detail = exc.read().decode("utf-8", errors="ignore")
-                raise ValueError(f"MuJoCo 仿真服务异常: {detail[:160]}") from exc
+                reply = _mujoco_request("POST", "/", raw, timeout=25)
+                return resources.reply(_json.loads(reply.decode("utf-8")))
             except Exception as exc:
-                raise ValueError(f"MuJoCo 仿真服务未连接: {exc}") from exc
+                raise ValueError(f"MuJoCo 仿真服务异常: {exc}") from exc
 
         @app.post(prefix + "focus")
         def focus(body: Operation):

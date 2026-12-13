@@ -24,7 +24,7 @@
   <!-- workbench-nav -->
   <main class="rl-page">
     <nav class="lab-tabs" aria-label="实验流程">
-      <a href="#tasks">任务设计</a><a href="#weld">焊接仿真</a><a href="#mix">混合训练</a><a href="#skill">焊工示范</a><a href="#rollouts">仿真采样</a><a href="#data">数据构建</a><a href="#train">微调与后训练</a><a href="#benchmark">下游评测</a>
+      <a href="#tasks">任务设计</a><a href="#weld">焊接仿真</a><a href="#mix">混合训练</a><a href="#skill">焊工示范</a><a href="#corpus">视频学习</a><a href="#rollouts">仿真采样</a><a href="#data">数据构建</a><a href="#train">微调与后训练</a><a href="#benchmark">下游评测</a>
     </nav>
     <div id="lab-alert" class="rl-error" role="alert" hidden></div>
     <section class="wl" data-pane="mix" hidden>
@@ -124,9 +124,69 @@
         </article>
       </div>
     </section>
+    <section class="wl" data-pane="corpus" hidden id="wc">
+      <header class="rl-panel rl-heading"><h1>焊工视频学习</h1><span class="w-tag">纯仿真</span><span id="c-head"></span><a href="#train">微调控制台</a></header>
+      <div id="c-error" role="status" hidden></div>
+      <div id="c-body" hidden>
+        <div class="wc-flow" id="c-flow"></div>
+        <div class="wc-columns">
+          <article class="rl-panel"><header class="rl-heading"><h2>示范采集</h2><select id="c-filter" aria-label="示范分组"><option value="">全部入选</option><option value="train">训练来源</option><option value="val">留出来源</option></select></header>
+            <div class="wl-pad"><select id="c-clip" aria-label="操作片段"></select>
+              <select id="c-window" aria-label="原始与增强窗口"></select>
+              <div class="wl-row"><label class="wl-sync"><input type="checkbox" id="c-sync">按三维进度看原片</label><output id="c-sec"></output></div>
+              <img id="c-picture" alt="当前示范窗口的三个历史时刻">
+              <canvas id="c-film" width="256" height="144" hidden aria-label="原片按进度抽帧"></canvas>
+              <small id="c-aug"></small>
+              <small id="c-source"></small>
+              <div class="wl-leg" id="c-legend"></div><div class="wl-plot" id="c-line"></div>
+              <small id="c-caption"></small>
+            </div>
+          </article>
+          <article class="rl-panel wl-stage">
+            <header class="rl-heading"><h2>三维迁移</h2><div class="wl-row"><select id="c-joint" aria-label="仿真焊缝"><option value="diagonal">板面对角焊</option><option value="vertical">内角立焊</option><option value="ring">管板环焊</option></select><button data-fit>重置</button><button data-zoom>放大</button></div></header>
+            <div class="wl-space"><div id="c-3d"></div><div class="wl-caption" id="c-note"></div></div>
+            <div class="wl-pad"><div class="wl-row"><button id="c-play">播放</button><input type="range" id="c-step" min="0" aria-label="仿真进度"><output id="c-time"></output></div><small id="c-pair"></small></div>
+          </article>
+          <article class="rl-panel"><header class="rl-heading"><h2>Fast-RUA · LoRA</h2><a href="#train">训练详情</a></header>
+            <div class="wl-pad"><div class="wl-row" id="c-status"></div><progress id="c-progress" value="0" max="1"></progress>
+              <div class="wl-plot" id="c-loss"></div><small id="c-run"></small>
+              <b>下一步预测 · 独立来源</b><div id="c-compare"></div>
+              <small>仅输入历史三帧和五个二维观测点。九个类别表示前进节奏和横向修正，恒速基线始终预测匀速直行。</small>
+              <div id="c-files" class="wl-row"></div>
+            </div>
+          </article>
+        </div>
+        <div class="wc-bottom">
+          <article class="rl-panel"><header class="rl-heading"><h2>采集与筛选</h2><span id="c-audit"></span></header>
+            <div class="wc-scroll"><table><thead><tr><th>来源与授权</th><th>归组</th><th>片段</th><th>样本</th><th>筛选记录</th></tr></thead><tbody id="c-rows"></tbody></table></div>
+          </article>
+          <article class="rl-panel"><header class="rl-heading"><h2>泛化实验</h2><a href="#mix">混合策略对比</a></header>
+            <div class="wl-pad"><b>未见视频 · 预测命中</b><table><thead><tr><th>来源</th><th>样本</th><th>基座</th><th>微调</th></tr></thead><tbody id="c-groups"></tbody></table>
+              <small id="c-diff"></small>
+              <b>留出片段 · 仿真跟踪 RMSE（mm）</b>
+              <table><thead><tr><th>几何</th><th>配对数</th><th>固定 PD</th><th>混合阻尼</th></tr></thead><tbody id="c-geometry"></tbody></table>
+              <small id="c-explain"></small>
+            </div>
+          </article>
+        </div>
+        <details class="rl-panel wl-pad"><summary>补采线索 · 未取得训练授权，未计入样本</summary>
+          <div class="wl-row">
+            <a target="_blank" rel="noopener" href="https://www.youtube.com/watch?v=ixHX5JLmQcA">方管 45° 角焊</a>
+            <a target="_blank" rel="noopener" href="https://www.youtube.com/watch?v=nt5NfVK1Bbo">MIG 立向上焊</a>
+            <a target="_blank" rel="noopener" href="https://www.youtube.com/watch?v=bbdQ6TQFR80">焊条立焊</a>
+            <a target="_blank" rel="noopener" href="https://www.weldingtipsandtricks.com/pipe-welding-videos.html">管道焊接系列</a>
+            <a target="_blank" rel="noopener" href="https://www.youtube.com/watch?v=Z56Y4yrEQCg">5G 管焊</a>
+            <a target="_blank" rel="noopener" href="https://www.youtube.com/watch?v=uN38vrjMvOs">6G 管焊</a>
+          </div>
+          <small>板面对角、立焊、管板环焊为仿真几何。方管斜接与板面对角线不同，视频中的焊位和焊工编号仍需核实。</small>
+        </details>
+        <small>原视频时间窗经裁切、缩放和投影变换，仅作研究。作者与许可见来源链接。美国国防部公开影像的使用不代表其认可本项目。未核实的焊工身份不计入人数。</small>
+      </div>
+    </section>
     <section data-pane="weld" id="weld-panel" hidden>
       <header class="w-bar">
         <h1>焊缝跟踪实验</h1><span class="w-tag">纯仿真 · 无引弧</span>
+          <a href="#corpus" class="wc-enter">视频采集、微调与泛化实验 →</a>
         <span class="w-info">几何轨迹 + 残差强化学习</span>
         <label>实验记录 <select id="w-history"><option value="">新实验</option></select></label>
         <button id="w-new">新建</button>

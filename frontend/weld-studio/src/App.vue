@@ -21,9 +21,9 @@ const introductions = ['perception', 'discovery', 'generation']
 const chapterNumbers = ['IV', 'V', 'VI']
 
 const modules = [
-  ['离线识别', 'recognition', 'trajectory', 'techniques'],
-  ['经验本体', 'detect', 'patterns', 'net'],
-  ['快慢生成', 'encoding', 'training', 'learning'],
+  ['显式提取', 'recognition', 'trajectory', 'techniques'],
+  ['经验图谱', 'detect', 'patterns', 'net'],
+  ['快慢解码', 'encoding', 'training', 'learning'],
 ].map(([short, ...ids], i) => ({
   short,
   title: sections[introductions[i]][0],

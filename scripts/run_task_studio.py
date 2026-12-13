@@ -1,5 +1,6 @@
-"""Loopback-only task and dataset studio. No robot, inference or GPU access."""
+"""Isolated simulation studio. Loopback by default, explicit IP allowlist on LAN."""
 import argparse
+from ipaddress import IPv4Address
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -43,7 +44,8 @@ class Studio(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def allowed(self):
-        return self.headers.get('Host') in (f'127.0.0.1:{self.server.server_port}',f'localhost:{self.server.server_port}')
+        return (self.client_address[0] in self.server.clients
+                and self.headers.get('Host') in self.server.hosts)
 
     def do_GET(self):
         if not self.allowed():
@@ -54,7 +56,8 @@ class Studio(BaseHTTPRequestHandler):
         if path in ('/','/fastrua/rl/'):
             html=(WEB/'rl.html').read_text(encoding='utf-8')
             html=html.replace('<!-- workbench-brand -->',brand().replace('/#control','#tasks'))
-            return self.respond(html.replace('<body>','<body data-local>').encode(),mime='text/html')
+            flags=' data-trainer' if not self.server.lab.local else ''
+            return self.respond(html.replace('<body>',f'<body data-local{flags}>').encode(),mime='text/html')
         if path in STATIC:
             mime={'css':'text/css','webm':'video/webm','json':'application/json'}.get(path.split('.')[-1],'text/javascript')
             return self.respond((WEB/STATIC[path]).read_bytes(),mime=mime)
@@ -62,6 +65,17 @@ class Studio(BaseHTTPRequestHandler):
             return self.respond({'key':self.server.key})
         if path=='/fastrua/api/catalog':
             return self.respond({'tasks':TASKS,'suites':SIM_TASKS})
+        if path in (LAB+'corpus',LAB+'sample',LAB+'transfer'):
+            from nexarm_fastrua import weld_study
+            try:
+                if path==LAB+'corpus':
+                    return self.respond(weld_study.report(params.get('dataset')))
+                if path==LAB+'sample':
+                    image=weld_study.sample(params['dataset'],params['clip'],params.get('window',''))
+                    return self.respond(image.read_bytes(),mime='image/jpeg')
+                return self.respond(weld_study.replay(params['dataset'],params['clip'],params['joint']))
+            except (ValueError,OSError,KeyError):
+                return self.respond({'error':'该版本没有可用的示范或回放'},404)
         if path==LAB+'status':
             return self.respond(self.server.lab.status(params.get('run_id'),params.get('dataset')))
         if path.startswith((WELD+'mix/',WELD+'skill/')) and path!=WELD+'mix/file':
@@ -86,7 +100,7 @@ class Studio(BaseHTTPRequestHandler):
                 return self.respond(self.server.weld.episode(params['id'],int(params['index'])))
             except (ValueError,OSError,KeyError):
                 return self.respond({'error':'仿真回合不存在'},404)
-        if path in (WELD+'file',WELD+'mix/file') or (path==LAB+'file' and params.get('kind') in ('dataset','train','val')):
+        if path in (WELD+'file',WELD+'mix/file') or (path==LAB+'file' and params.get('kind') in ('dataset','train','val','metrics','weights')):
             try:
                 lab=self.server.mixed if path==WELD+'mix/file' else self.server.weld
                 file=(lab.file(params.get('id'),params.get('kind')) if path.startswith(WELD)
@@ -130,6 +144,10 @@ class Studio(BaseHTTPRequestHandler):
                 return self.respond(weld.stop(data.get('id')))
             if self.path=='/fastrua/api/real/plan':
                 return self.respond({'plan':parse_task(data.get('task'))})
+            if self.path==LAB+'train' and not self.server.lab.local:
+                return self.respond(self.server.lab.train(data))
+            if self.path==LAB+'stop' and not self.server.lab.local:
+                return self.respond(self.server.lab.stop(data.get('id')))
             if self.path==LAB+'build' and data.get('source') in ('templates','reviewed','welding'):
                 return self.respond(self.server.lab.create(data))
             self.respond({'error':'此操作需要服务器'},404)
@@ -142,12 +160,22 @@ class Studio(BaseHTTPRequestHandler):
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--port',type=int,default=8794)
+    parser.add_argument('--training',action='store_true',help='Enable isolated, offline LoRA training')
+    parser.add_argument('--bind',type=IPv4Address,default=IPv4Address('127.0.0.1'))
+    parser.add_argument('--allow-client',type=IPv4Address,action='append',default=[])
     args=parser.parse_args()
-    with ThreadingHTTPServer(('127.0.0.1',args.port),Studio) as server:
+    if args.bind.is_unspecified or (not args.bind.is_loopback and
+            (not args.bind.is_private or not args.allow_client)):
+        parser.error('LAN mode requires a private interface IP and --allow-client IP')
+    with ThreadingHTTPServer((str(args.bind),args.port),Studio) as server:
+        server.clients={'127.0.0.1',str(args.bind),*map(str,args.allow_client)}
+        server.hosts={f'{args.bind}:{server.server_port}'}
+        if args.bind.is_loopback:
+            server.hosts.add(f'localhost:{server.server_port}')
         server.key=secrets.token_urlsafe(32)
-        server.lab=TrainingLab(local=True)
+        server.lab=TrainingLab(local=not args.training)
         server.weld=WeldLab()
         server.mixed=MixedLab()
         server.skills=Skills()
-        print(f'http://127.0.0.1:{server.server_port}/fastrua/rl/',flush=True)
+        print(f'http://{args.bind}:{server.server_port}/fastrua/rl/',flush=True)
         server.serve_forever()

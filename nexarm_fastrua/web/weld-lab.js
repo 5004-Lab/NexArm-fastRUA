@@ -84,6 +84,7 @@ function player(area,button,slider,clock) {
     const k=Math.max(0,Math.min(active.tcp.length-1,n));bar.value=k;
     graphic?.frame(k);
     if(area===H)syncPhase((k+1)/72);
+    if(area===C)syncSource(k/Math.max(1,+bar.max));
     area(clock).textContent=fmt((k+1)*period,1)+' s · '+fmt(active.mm[k],2)+' mm';
   };
   function track(t,extra,step){
@@ -570,3 +571,183 @@ const route=async()=>{
 };
 window.addEventListener('hashchange',route);
 if(document.readyState==='complete')route();else window.addEventListener('load',route,{once:true});
+
+// Multi-source welding study. Never send motion commands.
+const C=id=>$('c-'+id), clab='/fastrua/api/rl/lab/';
+const cp=player(C,'play','step','time');
+let corpus,cserial=0,cTimer,crun;
+function link(label,url){
+  const a=node('a',label);
+  a.href=url;
+  if(url.startsWith('https://')){a.target='_blank';a.rel='noopener noreferrer';}
+  return a;
+}
+function appendRow(target,cells){
+  const tr=node('tr');
+  for(const value of cells){
+    const td=node('td');td.append(value);tr.append(td);
+  }
+  C(target).append(tr);
+}
+function audit(){
+  const {sources,clips,stats,transfer,rejects}=corpus;
+  const n=new Set(clips.map(c=>c.source)).size;
+  C('head').textContent='版本 '+corpus.id+' · '+fmt(sources.reduce((s,v)=>s+v.duration,0)/60,1)+' min 素材';
+  C('flow').replaceChildren();
+  for(const [title,val,detail] of [
+    ['01　采集',sources.length+' 段',n+' 段入选 · 其余保留原因'],
+    ['02　提取',clips.length+' 个片段',stats.groups+' 组来源 · 二维投影'],
+    ['03　Aug',stats.train-stats.originals+' 个新增','轨迹变换 · 变速 · 观测扰动'],
+    ['04　监督微调',stats.train+' 条',stats.originals+' 个原始窗口 · 仅训练集增强'],
+    ['05　独立评估',stats.val+' 条',stats.val_groups+' 组留出来源 · 无增强']]){
+    const card=node('div');card.append(node('small',title),node('b',val),node('small',detail));C('flow').append(card);
+  }
+  C('audit').textContent=rejects.length+' 个片段未通过筛选';
+  C('rows').replaceChildren();
+  for(const s of [...sources].sort((a,b)=>b.rows-a.rows)){
+    const title=node('div');
+    title.append(link(s.title,s.source),node('small',s.author+' · '+s.license));
+    const issues=rejects.filter(r=>r.id.startsWith(s.id+'-'));
+    let note=s.process;
+    if(issues.length){
+      note=node('details');note.append(node('summary',s.process+' · '+issues.length+' 段剔除'));
+      for(const bad of issues)note.append(node('small',bad.id+' · '+bad.reason));
+    }
+    appendRow('rows',[title,s.rows?(s.split==='val'?'留出':'训练'):'未入选',s.accepted,s.rows,note]);
+  }
+  C('geometry').replaceChildren();
+  if(!transfer){C('explain').textContent='尚无几何迁移记录';return;}
+  for(const j of ['diagonal','vertical','ring']){
+    const items=transfer.results.filter(r=>r.split==='val'&&r.joint===j);
+    const mean=k=>items.length?fmt(items.reduce((s,r)=>s+r.rmse[k],0)/items.length):'—';
+    appendRow('geometry',[titles[j],items.length*transfer.pairs,mean(0),mean(1)]);
+  }
+  C('explain').textContent='每个片段使用相同的 32 组扰动。三维参考由视频投影拟合后映射到模拟工件，跟踪由固定 PD 和已训练的混合阻尼策略完成。'+
+    '两项实验独立。'+new Set(transfer.skipped.map(r=>r.clip)).size+' 个片段超出工件范围，未计入跟踪统计。';
+}
+let predictions=[],sourceImage,sourceClip,sourcePhase=0;
+function syncSource(phase){
+  sourcePhase=phase;
+  const enabled=C('sync').checked&&sourceImage?.naturalWidth;
+  C('film').hidden=!enabled;C('picture').hidden=!!enabled;
+  C('sec').textContent='';
+  if(!enabled)return;
+  const k=Math.round(phase*35);
+  C('film').getContext('2d').drawImage(sourceImage,k%6*256,Math.floor(k/6)*144,256,144,0,0,256,144);
+  const [a,b]=sourceClip.range;
+  C('sec').textContent='原片约 '+fmt(a+(b-a)*k/35,2)+' s · 36 帧';
+}
+C('sync').onchange=()=>syncSource(sourcePhase);
+const describeCode=code=>code?['减速','稳速','加速'][Math.floor((code.charCodeAt(0)-65)/3)]+' / '+
+  ['横向负','直行','横向正'][(code.charCodeAt(0)-65)%3]:'—';
+function inspectWindow(){
+  const clip=corpus.clips.find(c=>c.id===C('clip').value);
+  const w=clip?.examples.find(e=>e.id===C('window').value);
+  if(!w)return;
+  const params={dataset:corpus.id,clip:clip.id,window:w.id};
+  const next=clab+'sample?'+query(params);
+  if(C('picture').getAttribute('src')!==next)C('picture').src=next;
+  const a=w.aug;
+  const details=w.original?'原始窗口':'旋转 '+fmt(a.rotation,1)+'° · 尺度 ×'+fmt(a.scale,2)+' · 时间指数 '+fmt(a.time_power,2)+' · 噪声 σ '+fmt(a.noise,2)+' px';
+  const answers=predictions.map((m,i)=>(i?'微调':'基座')+' '+describeCode(m.predictions.find(v=>v.id===w.id)?.pred));
+  C('aug').textContent=details+'。标签 '+describeCode(w.truth)+(clip.split==='val'&&answers.length?'。'+answers.join('，'):'');
+}
+C('window').onchange=()=>{C('sync').checked=false;syncSource(sourcePhase);inspectWindow();};
+async function displayClip(){
+  const ticket=++cserial,clip=corpus.clips.find(c=>c.id===C('clip').value);
+  cp.pause();C('3d').style.visibility='hidden';C('play').disabled=C('step').disabled=true;
+  if(!clip)return;
+  const s=corpus.sources.find(s=>s.id===clip.source),joint=C('joint').value;
+  const params={dataset:corpus.id,clip:clip.id};
+  sourceClip=clip;sourceImage=null;
+  const hasPreview=corpus.previews?.includes(clip.id)&&corpus.transfer?.results.some(r=>r.clip===clip.id);
+  C('sync').disabled=!hasPreview;
+  if(!hasPreview)C('sync').checked=false;
+  syncSource(0);
+  if(hasPreview){
+    const pic=new Image();
+    pic.onload=()=>{if(ticket===cserial){sourceImage=pic;syncSource(sourcePhase);}};
+    pic.src=clab+'sample?'+query({...params,window:'timeline'});
+  }
+  fill(C('window'),clip.examples.map(w=>option(w.id,(w.original?'原始':'Aug '+w.id.split('-').at(-1))+' · '+fmt(w.offset,2)+'–'+fmt(w.offset+w.times.at(-1),2)+' s')));
+  inspectWindow();
+  C('source').replaceChildren(link(s.title,s.source),node('br'),s.author+' · '+s.license+' · '+clip.range.join('–')+' s');
+  legend(C('legend'),['观测投影','平滑参考'],['#7c8ba1','#007e73']);
+  plot(C('line'),[clip.raw,clip.path].map(arr=>arr.map(p=>p[1]*100)),0,100,'横向偏移 / %','片段进度 / %',['#7c8ba1','#007e73']);
+  C('caption').textContent=clip.tracked+' 个观测点 · 投影位移 '+fmt(clip.travel,1)+' px · '+clip.rows+' 条样本。横向偏移按起终点距离归一化。';
+  C('note').textContent='加载配对轨迹…';C('time').textContent=C('pair').textContent='';
+  const t=corpus.transfer;
+  if(!t?.results.some(r=>r.clip===clip.id&&r.joint===joint)){
+    C('note').textContent=t?.skipped.find(r=>r.clip===clip.id&&r.joint===joint)?.reason||'无回放记录';return;
+  }
+  const view=await request(clab+'transfer?'+query({...params,joint}),undefined,20000);
+  if(ticket!==cserial)return;
+  C('3d').style.visibility='visible';
+  await cp.load(view.scene);
+  if(ticket!==cserial)return;
+  const [pd,damped]=view.tracks;
+  cp.track({...damped,color:'#df6419'},[{tcp:pd.tcp,color:'#8459b1'}],42);
+  C('play').disabled=C('step').disabled=false;
+  C('note').textContent='绿 · 焊缝　蓝 · 映射参考　紫 · PD　橙 · 混合阻尼';
+  C('pair').textContent='32 组跟踪误差　PD '+fmt(pd.rmse)+' mm · 混合阻尼 '+fmt(damped.rmse)+' mm。几何与枪轴来自仿真。';
+}
+function chooseClip(){
+  const items=corpus.clips.filter(c=>!C('filter').value||c.split===C('filter').value);
+  fill(C('clip'),items.map(c=>option(c.id,(c.split==='val'?'留出':'训练')+' · '+c.id+' · '+corpus.sources.find(s=>s.id===c.source).process)));
+  const first=items.find(c=>c.source==='w14')||items.find(c=>corpus.transfer?.results.some(r=>r.clip===c.id));
+  if(first)C('clip').value=first.id;
+  return displayClip();
+}
+C('filter').onchange=safely(C,chooseClip);
+C('clip').onchange=C('joint').onchange=safely(C,displayClip);
+function compare(data){
+  const r=data.run;
+  C('files').replaceChildren(link('数据集 ZIP',clab+'file?kind=dataset&id='+corpus.id));
+  C('status').replaceChildren(node('b',r?.phase||'等待训练'),node('span',(r?.step||0)+' / '+(r?.total||'—')+' 步'));
+  C('progress').max=r?.total||1;C('progress').value=r?.step||0;
+  C('groups').replaceChildren();C('compare').replaceChildren();
+  if(!r)return;
+  C('files').append(link('指标 JSONL',clab+'file?kind=metrics&id='+r.id));
+  if(r.state==='completed')C('files').append(link('LoRA 权重',clab+'file?kind=weights&id='+r.id));
+  C('run').textContent=[r.device,r.model,'r = '+r.rank,'学习率 '+r.lr,r.error].filter(Boolean).join(' · ');
+  const losses=data.metrics.map(m=>m.loss).filter(Number.isFinite);
+  const avg=losses.map((_,i)=>{const v=losses.slice(Math.max(i-9,0),i+1);return v.reduce((s,n)=>s+n)/v.length;});
+  plot(C('loss'),[losses,avg],1,losses.length,'训练损失 · 10 步均值','优化步',['#c3d2e1','#006aa3']);
+  const evals=data.metrics.filter(m=>m.predictions),base=evals[0],after=evals.length>1?evals.at(-1):null;
+  if(!base)return;
+  predictions=after?[base,after]:[base];
+  inspectWindow();
+  for(const [label,v] of [['恒速',base.persistence],['基座',base.accuracy],['微调',after?.accuracy]]){
+    const bar=node('div'),track=node('span'),fill=node('i');fill.style.width=((v||0)*100)+'%';track.append(fill);
+    bar.append(label,track,node('b',Number.isFinite(v)?fmt(v*100,1)+'%':'—'));C('compare').append(bar);
+  }
+  const improved=[];
+  for(const group of r.validation_groups){
+    const scores=m=>m?.predictions.filter(v=>v.group===group)||[];
+    const count=m=>m?scores(m).filter(v=>v.correct).length:'—';
+    const process=corpus.sources.find(s=>s.group===group&&s.accepted)?.process||group;
+    appendRow('groups',[group+' · '+process.split(' · ').slice(0,2).join(' · '),scores(base).length,count(base),count(after)]);
+    if(after&&count(after)>count(base))improved.push(group);
+  }
+  C('diff').textContent=after?'命中增加的来源组为 '+(improved.join('、')||'无')+'。同一片段的窗口有重叠，样本数不能当作独立焊工数。':'训练中，等待独立评估。';
+}
+async function refreshCorpus(){
+  clearTimeout(cTimer);
+  if(location.hash!=='#corpus')return;
+  if(!corpus?.id){
+    corpus=await request(clab+'corpus',undefined,25000);
+    if(!corpus.id){message(C('error'),'暂无视频语料版本，请先批量提取示范。');return;}
+    C('body').hidden=false;audit();await chooseClip();
+  }
+  let data=await request(clab+'status',undefined,20000);
+  crun=data.jobs.find(j=>j.dataset===corpus.id);
+  if(crun&&data.run?.id!==crun.id)data=await request(clab+'status?run_id='+crun.id);
+  compare(crun?data:{});
+  if(location.hash==='#corpus')cTimer=setTimeout(safely(C,refreshCorpus),data.active?3000:18000);
+}
+function corpusRoute(){
+  cp.pause();clearTimeout(cTimer);
+  if(location.hash==='#corpus')safely(C,refreshCorpus)();
+}
+window.addEventListener('hashchange',corpusRoute);
+if(document.readyState==='complete')corpusRoute();else window.addEventListener('load',corpusRoute,{once:true});

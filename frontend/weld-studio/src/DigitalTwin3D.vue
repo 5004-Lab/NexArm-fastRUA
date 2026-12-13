@@ -16,16 +16,21 @@ const props = defineProps({
 const seam = ref('groove_full')
 const activeMethod = ref('pred')
 const state = shallowRef(null)
-const frameTick = ref(Date.now())
+const liveFrameSrc = ref('')
+const rolloutCache = shallowRef(null) // { method, frames: string[], steps: object[] }
+const buffering = ref(false)
 const busy = ref(false)
 const playing = ref(false)
 const step = ref(16)
 const err = ref('')
-let playTimer = null
+let rafId = null
+let lastTickMs = 0
 let dragging = false
 let lastX = 0
 let lastY = 0
-let camThrottle = false
+let pendingDx = 0
+let pendingDy = 0
+let camInFlight = false
 
 const methodLabels = {
   pred: '经验先验快慢协同策略（本文）',
@@ -36,12 +41,44 @@ const methodLabels = {
   transformer: '序列模型 · Transformer 轨迹生成',
 }
 
-const frameSrc = computed(() => url('mujoco-frame', { q: 88, t: frameTick.value }))
+const frameSrc = computed(() => liveFrameSrc.value || url('mujoco-frame', { q: 78 }))
+let warmPromise = null
+let warmMethod = ''
+
+function applyFrame(res) {
+  if (res?.frame_b64) {
+    liveFrameSrc.value = 'data:image/jpeg;base64,' + res.frame_b64
+  }
+}
+
+async function warmRollout(method = activeMethod.value) {
+  if (!studio.overview?.key) return null
+  if (warmPromise && warmMethod === method) return warmPromise
+  buffering.value = true
+  warmMethod = method
+  warmPromise = (async () => {
+    try {
+      const bundle = await request('mujoco', {}, { action: 'rollout', method, quality: 62 })
+      if (bundle?.frames?.length && method === activeMethod.value) {
+        rolloutCache.value = { method, frames: bundle.frames, steps: bundle.steps || [] }
+      }
+      return rolloutCache.value
+    } catch {
+      return null
+    } finally {
+      buffering.value = false
+      warmPromise = null
+      warmMethod = ''
+    }
+  })()
+  return warmPromise
+}
 
 async function syncSimulation(execute = false) {
   if (!props.observed?.length || !props.pred?.length || !studio.overview?.key) return
   busy.value = true
   err.value = ''
+  rolloutCache.value = null
   try {
     const tracks = {
       target: props.target,
@@ -60,10 +97,14 @@ async function syncSimulation(execute = false) {
       tracks,
       step: step.value,
       execute,
+      with_frame: true,
+      quality: 78,
     })
     state.value = res
     step.value = res.step ?? step.value
-    frameTick.value = Date.now()
+    applyFrame(res)
+    // Pre-cache all 48 frames in background for zero-lag real-time playback
+    warmRollout(activeMethod.value)
   } catch (e) {
     err.value = e.message
   } finally {
@@ -71,7 +112,20 @@ async function syncSimulation(execute = false) {
   }
 }
 
+function applyCachedStep(idx) {
+  const c = rolloutCache.value
+  if (!c || c.method !== activeMethod.value || !c.frames[idx]) return false
+  step.value = idx
+  liveFrameSrc.value = 'data:image/jpeg;base64,' + c.frames[idx]
+  const st = c.steps?.[idx]
+  if (st && state.value) {
+    state.value = { ...state.value, ...st }
+  }
+  return true
+}
+
 async function seekStep(idx, execute = false) {
+  if (applyCachedStep(idx)) return
   step.value = idx
   if (!studio.overview?.key) return
   try {
@@ -80,9 +134,11 @@ async function seekStep(idx, execute = false) {
       step: idx,
       method: activeMethod.value,
       execute,
+      with_frame: true,
+      quality: 76,
     })
     state.value = res
-    frameTick.value = Date.now()
+    applyFrame(res)
   } catch (e) {
     err.value = e.message
   }
@@ -90,85 +146,143 @@ async function seekStep(idx, execute = false) {
 
 async function cameraPreset(preset) {
   if (!studio.overview?.key) return
+  rolloutCache.value = null
   try {
-    await request('mujoco', {}, { action: 'camera', preset })
-    frameTick.value = Date.now()
+    const res = await request('mujoco', {}, { action: 'camera', preset, with_frame: true, quality: 80 })
+    applyFrame(res)
+    warmRollout(activeMethod.value)
   } catch (e) {
     err.value = e.message
   }
 }
 
-function togglePlay() {
-  if (playing.value) {
-    playing.value = false
-    clearInterval(playTimer)
-    playTimer = null
-    return
+function stopPlayback() {
+  playing.value = false
+  if (rafId) {
+    cancelAnimationFrame(rafId)
+    rafId = null
   }
-  const maxStep = (state.value?.total_steps || 48) - 1
-  if (step.value >= maxStep) step.value = 0
-  playing.value = true
-  playTimer = setInterval(async () => {
-    const total = (state.value?.total_steps || 48) - 1
+}
+
+function stepPlaybackLoop(ts) {
+  if (!playing.value) return
+  if (ts - lastTickMs >= 42) { // ~24 FPS real-time physical playback
+    lastTickMs = ts
+    const total = (rolloutCache.value?.frames?.length || state.value?.total_steps || 48) - 1
     if (step.value >= total) {
-      playing.value = false
-      clearInterval(playTimer)
-      playTimer = null
+      stopPlayback()
       return
     }
-    await seekStep(step.value + 1, false)
-  }, 150)
+    applyCachedStep(step.value + 1)
+  }
+  rafId = requestAnimationFrame(stepPlaybackLoop)
+}
+
+async function togglePlay() {
+  if (playing.value) {
+    stopPlayback()
+    return
+  }
+  if (!rolloutCache.value || rolloutCache.value.method !== activeMethod.value) {
+    await warmRollout(activeMethod.value)
+  }
+  const total = (rolloutCache.value?.frames?.length || state.value?.total_steps || 48) - 1
+  if (step.value >= total) step.value = 0
+  playing.value = true
+  lastTickMs = performance.now()
+  rafId = requestAnimationFrame(stepPlaybackLoop)
+}
+
+async function flushCameraDrag() {
+  if (camInFlight || (Math.abs(pendingDx) < 1 && Math.abs(pendingDy) < 1)) return
+  camInFlight = true
+  const dx = pendingDx
+  const dy = pendingDy
+  pendingDx = 0
+  pendingDy = 0
+  try {
+    const res = await request('mujoco', {}, {
+      action: 'camera',
+      dx,
+      dy,
+      with_frame: true,
+      quality: 62,
+    })
+    applyFrame(res)
+  } catch {
+    // ignore transient drag error
+  } finally {
+    camInFlight = false
+    if (Math.abs(pendingDx) >= 1 || Math.abs(pendingDy) >= 1) {
+      flushCameraDrag()
+    }
+  }
 }
 
 function onPointerDown(e) {
+  e.preventDefault()
+  if (playing.value) stopPlayback()
   dragging = true
   lastX = e.clientX
   lastY = e.clientY
-  e.currentTarget.setPointerCapture(e.pointerId)
+  window.addEventListener('pointermove', onPointerMove)
+  window.addEventListener('pointerup', onPointerUp)
+  window.addEventListener('pointercancel', onPointerUp)
 }
 
-async function onPointerMove(e) {
-  if (!dragging || camThrottle) return
+function onPointerMove(e) {
+  if (!dragging) return
   const dx = e.clientX - lastX
   const dy = e.clientY - lastY
-  if (Math.abs(dx) + Math.abs(dy) < 3) return
+  if (Math.abs(dx) + Math.abs(dy) < 2) return
   lastX = e.clientX
   lastY = e.clientY
-  camThrottle = true
-  try {
-    await request('mujoco', {}, { action: 'camera', dx, dy })
-    frameTick.value = Date.now()
-  } catch {
-    // ignore transient drag errors
-  } finally {
-    camThrottle = false
-  }
+  rolloutCache.value = null
+  pendingDx += dx
+  pendingDy += dy
+  flushCameraDrag()
 }
 
-function onPointerUp() {
+async function onPointerUp() {
+  if (!dragging) return
   dragging = false
+  window.removeEventListener('pointermove', onPointerMove)
+  window.removeEventListener('pointerup', onPointerUp)
+  window.removeEventListener('pointercancel', onPointerUp)
+  if (studio.overview?.key && !rolloutCache.value) {
+    try {
+      const res = await request('mujoco', {}, { action: 'seek', step: step.value, method: activeMethod.value, with_frame: true, quality: 82 })
+      applyFrame(res)
+    } catch {
+      // ignore
+    }
+  }
 }
 
 async function onWheel(e) {
   e.preventDefault()
-  if (camThrottle) return
-  camThrottle = true
+  if (camInFlight) return
+  camInFlight = true
+  rolloutCache.value = null
   try {
-    await request('mujoco', {}, { action: 'camera', zoom: e.deltaY * 0.35 })
-    frameTick.value = Date.now()
+    const res = await request('mujoco', {}, { action: 'camera', zoom: e.deltaY * 0.35, with_frame: true, quality: 72 })
+    applyFrame(res)
   } finally {
-    camThrottle = false
+    camInFlight = false
   }
 }
 
 watch(() => [props.code, seam.value, studio.overview?.key], () => {
-  if (playing.value) togglePlay()
+  stopPlayback()
   step.value = 16
   syncSimulation(false)
 })
 
-watch(activeMethod, () => {
-  seekStep(step.value, false)
+watch(activeMethod, async () => {
+  stopPlayback()
+  rolloutCache.value = null
+  await seekStep(step.value, false)
+  warmRollout(activeMethod.value)
 })
 
 onMounted(() => {
@@ -176,7 +290,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  if (playTimer) clearInterval(playTimer)
+  stopPlayback()
 })
 
 const metricRows = computed(() => {
@@ -192,7 +306,7 @@ const metricRows = computed(() => {
   <div class="mujoco-twin">
     <div class="agent-row" style="margin-bottom: 8px">
       <button class="primary" @click="togglePlay" :disabled="busy">
-        {{ playing ? '暂停物理仿真' : '播放 MuJoCo 物理轨迹执行' }}
+        {{ playing ? '暂停物理仿真' : buffering ? '缓冲物理轨迹中…' : '播放 MuJoCo 物理轨迹执行' }}
       </button>
       <label style="font-size: 12.5px">
         物理工件场景
@@ -239,10 +353,8 @@ const metricRows = computed(() => {
 
     <div
       class="mujoco-viewport"
+      @mousedown.prevent
       @pointerdown="onPointerDown"
-      @pointermove="onPointerMove"
-      @pointerup="onPointerUp"
-      @pointercancel="onPointerUp"
       @wheel="onWheel"
     >
       <img

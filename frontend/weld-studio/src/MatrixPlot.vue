@@ -2,7 +2,14 @@
 import { computed } from 'vue'
 import { colour, graduations } from './paper.js'
 const props = defineProps({ chart: Object, integer: Boolean, bars: Boolean, label: String })
-const cell = computed(() => (props.chart.x.length > 5 ? 67 : 86))
+const leftPad = computed(() => {
+  const maxLen = Math.max(6, ...props.chart.y.map((s) => String(s).length))
+  return Math.min(275, Math.max(125, maxLen * 13 + 22))
+})
+const cell = computed(() => {
+  const maxCol = Math.max(4, ...props.chart.x.map((s) => String(s).length))
+  return Math.max(props.chart.x.length > 5 ? 67 : 86, maxCol * 11 + 18)
+})
 const max = computed(() => Math.max(...props.chart.values.flat(), Number.EPSILON))
 const axis = computed(() =>
   graduations(
@@ -32,16 +39,16 @@ const color = (v) => {
     <svg
       role="img"
       :aria-label="label"
-      :viewBox="'0 0 ' + (grid + 145) + ' ' + (h + 102)"
+      :viewBox="'0 0 ' + (grid + leftPad + 28) + ' ' + (h + 102)"
       :style="{
-        minWidth: bars ? '540px' : '340px',
+        minWidth: bars ? '560px' : '420px',
         width: '100%',
-        maxHeight: bars ? '530px' : '344px',
-        font: '14px Arial, Microsoft YaHei, sans-serif',
+        maxHeight: bars ? '540px' : '380px',
+        font: '13.5px Arial, Microsoft YaHei, sans-serif',
         background: 'white',
       }"
     >
-      <g transform="translate(123,46)" fill="#1b2e40">
+      <g :transform="'translate(' + leftPad + ',46)'" fill="#1b2e40">
         <template v-if="bars">
           <g
             v-for="(k, j) in chart.x"

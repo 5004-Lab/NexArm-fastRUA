@@ -50,7 +50,7 @@
   }
   function route() {
     pane=location.hash.slice(1) || (location.search.includes('id=')?'rollouts':'tasks');
-    if (!['tasks','rollouts','data','train','benchmark','weld','mix','skill'].includes(pane)) pane='tasks';
+    if (!['tasks','rollouts','data','train','benchmark','weld','mix','skill','corpus'].includes(pane)) pane='tasks';
     if (local && pane==='rollouts') pane='tasks';
     document.querySelectorAll('[data-pane]').forEach(el=>el.hidden=el.dataset.pane!==pane);
     document.querySelectorAll('.lab-tabs a').forEach(el=>{
@@ -137,8 +137,9 @@
       $('data-suite').add(new Option(title,id));
     }
     if (local) {
-      $('gpu').textContent='本地工作台 · 指令数据与焊缝仿真';
-      $('training').textContent='连接 5090 后可查看设备与训练状态';
+      const trainer=document.body.hasAttribute('data-trainer');
+      $('gpu').textContent=trainer?'训练服务器 · Fast-RUA 4B':'本地工作台 · 指令数据与焊缝仿真';
+      $('training').textContent=trainer?'独立训练服务 · 仅仿真':'连接 5090 后可查看设备与训练状态';
       $('source').querySelector('[value="simulation"]').disabled=true;
     } else {
       const {runs}=await request('/fastrua/api/real/runs');
