@@ -163,3 +163,57 @@ def test_localize_tracks_the_seed_not_a_distant_white_highlight():
     np.testing.assert_allclose(center, [60, 70], atol=1)
     assert spread > 0.8
     assert localize(img, (190, 150)) is None
+
+
+@pytest.mark.parametrize("period,angle,reverse",[(1.2,.3,True),(2.,1.5,False),(2.5,2.7,True)])
+def test_closed_triangles_without_speech(period,angle,reverse):
+    t=np.arange(0,10,1/15)
+    phase=t%period/period
+    corners=np.array([[0,-21],[23,15],[-19,12],[0,-21]])
+    xy=np.stack([np.interp(phase,[0,.33,.67,1],x) for x in corners.T],axis=1)
+    if reverse:
+        xy=xy[::-1]
+    rotate=np.array([[np.cos(angle),np.sin(angle)],[-np.sin(angle),np.cos(angle)]])
+    pts=np.column_stack([t,(xy+np.column_stack([t*3,0*t]))@rotate+[170,140]])
+    (part,)=technique.analyze((640,360),pts,{})
+    assert part["label"]==part["evidence"]["shape"]=="triangle"
+    tri=part["evidence"]["triangle"]
+    assert len(set(tri["corners"]))==3
+    assert tri["period"]==pytest.approx(period,abs=.1)
+    assert part["features"]["frequency"]==pytest.approx(1/period,abs=.03)
+    assert part["features"]["advance"]==pytest.approx(3,abs=.5)
+    encode(part)
+
+
+def test_circles_and_spoken_triangle_are_not_triangular_paths():
+    t=np.arange(0,10,1/15)
+    circle=np.column_stack([t,25*np.cos(t*3)+t,25*np.sin(t*3)])
+    cue={"captions":[{"text":"三角运条手法","start":2,"end":4}]}
+    assert technique.text_cues(cue)[0]["label"]=="triangle"
+    assert not technique.text_cues({"captions":[{"text":"不要用三角形运条","start":0,"end":1}]})
+    for path in (circle,observations(),observations("crescent"),observations("straight")):
+        part=technique.analyze((640,360),path,cue)[0]
+        assert part["label"]=="unknown"
+        assert "triangle" not in part["evidence"]
+
+
+def test_local_advance_retains_measured_interval_and_rejects_static_noise():
+    from nexarm_fastrua.weld_rua.studio.motion_shapes import local_advance
+
+    t=np.arange(0,8,1/15)
+    points=np.column_stack([t*6,0*t])
+    points[t<1.4,1]=20
+    points[t>7,1]=25
+    _, span=local_advance(t,points,.5)
+    assert .59<=span["fraction"]<1
+    assert span["start"]>0 and span["end"]<t[-1]
+    assert local_advance(t,np.ones_like(points),.5) is None
+
+
+def test_multiframe_registration_rejects_an_inconsistent_match():
+    from nexarm_fastrua.weld_rua.studio.motion_track import solve_camera_path
+
+    path=np.arange(30)[:,None]*np.array([1.,-.5])
+    edges=[(i,i-lag,*(path[i]-path[i-lag])) for lag in (1,3,6) for i in range(lag,len(path))]
+    edges[11]=(12,11,17.,-12.)
+    np.testing.assert_allclose(solve_camera_path(len(path),edges),path,atol=.25)

@@ -10,13 +10,15 @@ import numpy as np
 from scipy.ndimage import gaussian_filter1d, median_filter
 
 from .motion_cycles import estimate, fundamental
+from .motion_shapes import local_advance, triangle
 
-BASE_VERSION = "torch-motion-1"
-VERSION = "torch-motion-2"
+BASE_VERSION = "torch-motion-2"
+VERSION = "torch-motion-3"
 LABELS = {
     "straight": "直线形",
     "zigzag": "锯齿形",
     "crescent": "月牙形",
+    "triangle": "三角运条",
     "other": "其他手法",
     "inactive": "弧光不足",
     "unknown": "未判定",
@@ -96,7 +98,8 @@ def text_cues(scene):
         "straight": r"直线(?!往复|往返|度)",
         "zigzag": r"锯齿|锯尺|之字形",
         "crescent": r"月牙|弯月",
-        "other": r"三角形?[运摆]|三角[形型]|圆圈形|直线往[复返]",
+        "triangle": r"三角(?:[形型]?[运摆]|[形型](?:手法|走法|走枪)|走法|法|走枪|手法)",
+        "other": r"圆圈形|直线往[复返]",
     }
     cues = []
     for channel in ("captions", "transcript"):
@@ -150,6 +153,22 @@ def context(cues, a, b):
 
 
 def geometry(t, xy, noise, adjacent=None):
+    loop = triangle(t, xy, noise)
+    if loop:
+        axis, periods, evidence = loop
+        return (
+            axis,
+            [],
+            periods,
+            {
+                "shape": "triangle",
+                "periodic": True,
+                "triangle": evidence,
+                "bow": None,
+                "period_cv": None,
+                "consistency": None,
+            },
+        )
     u = t - t.mean()
     slope = u @ xy / (u @ u)
     longitudinal = slope / max(1e-8, np.linalg.norm(slope))
@@ -297,6 +316,8 @@ def decide(metrics, cue):
     if name in ("ambiguous", "other"):
         return "unknown", "讲解存在歧义或涉及其他手法"
     if kind != "unknown":
+        if kind == "triangle" and (name is None or name == kind):
+            return kind, "三角闭环与讲解一致" if name else "重复三角闭环，轨迹独立判别"
         if not name:
             return kind, "轨迹形态推断"
         if kind == name:
@@ -356,6 +377,24 @@ def describe(samples, cues, adjacent=None, inherited=None):
     if not cue and inherited:
         cue = {**inherited, "continuous_shot": True}
     label, reason = decide(metrics, cue)
+    if (
+        label == "unknown"
+        and metrics["shape"] == "unknown"
+        and (cue or {}).get("label") == "straight"
+        and metrics.get("repeat_score", 0) < 1.2
+    ):
+        advance = local_advance(grid, smooth, noise)
+        if advance:
+            axis, segment = advance
+            metrics.update(
+                advance_segment=segment,
+                periodic=False,
+                bow=None,
+                period_cv=None,
+                consistency=None,
+            )
+            turns, periods = [], []
+            label, reason = "straight", "局部稳定推进，讲解明确为直线"
     s, l = ((smooth - smooth[0]) @ np.array([axis, [-axis[1], axis[0]]]).T).T
     v = np.gradient(s, grid)
     speed = np.hypot(v, np.gradient(l, grid))
@@ -371,7 +410,9 @@ def describe(samples, cues, adjacent=None, inherited=None):
             stops.append([grid[left], grid[right - 1]])
     cycles = [[grid[a], grid[b], amp, hz] for a, b, amp, hz in periods]
     features = {
-        "advance": (s[-1] - s[0]) / np.ptp(grid),
+        "advance": metrics.get("triangle", {}).get(
+            "phase_advance_px_s", (s[-1] - s[0]) / np.ptp(grid)
+        ),
         "amplitude": np.median([p[2] for p in cycles]) if cycles else None,
         "frequency": np.median([p[3] for p in cycles]) if cycles else None,
         "dwell": sum(b - a for a, b in stops),
@@ -505,7 +546,8 @@ def refine(size, windows, data, scene, compare=True):
                 prior = prev["cue"]
                 if (
                     prior
-                    and prior["label"] in ("zigzag", "crescent", "straight", "other")
+                    and prior["label"]
+                    in ("zigzag", "crescent", "straight", "triangle", "other")
                     and a[0, 0] - prior["end"] <= 60
                     and prev["label"] == prior["label"]
                 ):
@@ -531,13 +573,7 @@ def refine(size, windows, data, scene, compare=True):
                 },
             }
         elif (item["cue"] or {}).get("label") == "other":
-            triangle = "三角" in item["cue"]["text"]
-            item.update(
-                label="other",
-                reason="讲解提及三角运条，未纳入三类候选"
-                if triangle
-                else "讲解指向三类以外的手法",
-            )
+            item.update(label="other", reason="讲解指向四类以外的手法")
         if (
             item["label"] == "unknown"
             and (item["cue"] or {}).get("label") == "straight"
@@ -558,11 +594,30 @@ def refine(size, windows, data, scene, compare=True):
             item["baseline"]["observations"] = len(w["observed"])
             item["baseline"]["shape"] = w["evidence"]["shape"]
             item["baseline_xy"] = [p[:3] for p in w["observed"]]
+        if item["evidence"].get("advance_segment"):
+            item["support_interval"] = [
+                item["evidence"]["advance_segment"][k] for k in ("start", "end")
+            ]
         if w.get("view"):
             item["view"] = w["view"]
             if w["view"].get("activity") in ("展示", "讲解", "无关") and item["trace"]:
                 item["evidence"]["scene_disagreement"] = True
-                if not item["cue"] or item["evidence"]["shape"] != item["cue"]["label"]:
+                continuation = bool(
+                    i
+                    and valid[i - 1]
+                    and _joins(data[i - 1], a, min(size))
+                    and item["evidence"].get("advance_segment")
+                    and out[-1]["label"] == "straight"
+                    and out[-1]["evidence"]["shape"] == "straight"
+                    and stats.get("halo_support", 0) > 0.65
+                    and stats.get("area_variation", 0) > 0.08
+                )
+                if continuation:
+                    item["evidence"]["continuous_advance"] = True
+                    item["reason"] = "同镜头内局部直线推进，讲解支持"
+                elif (
+                    not item["cue"] or item["evidence"]["shape"] != item["cue"]["label"]
+                ):
                     item.update(label="unknown", reason="画面解读与运动证据不一致")
         out.append(item)
     return out
@@ -666,9 +721,19 @@ def run(rec, uid, update=lambda **kw: None):
         windows = analyze(size, points, text)
     if windows:
         update(stage="refine", step=0, total=round(total))
+        # Use the original seed positions where available, even if the
+        # previous analysis rejected an entire window as a reflection.
+        guides = [
+            {
+                "start": w["start"],
+                "end": w["end"],
+                "observed": w.get("baseline_xy") or w["observed"],
+            }
+            for w in windows
+        ]
         data = remeasure(
             video,
-            windows,
+            guides,
             lambda t: update(stage="refine", step=int(t), total=round(total), second=t),
         )
         if not any(len(a) for a in data):
@@ -701,6 +766,7 @@ def run(rec, uid, update=lambda **kw: None):
                     "features",
                     "timing",
                     "baseline",
+                    "support_interval",
                 )
                 if k in s
             }

@@ -5,6 +5,8 @@ import numpy as np
 
 from .tracking import frames
 
+FLOW_TOLERANCE_PX = 1.4
+
 
 def localize(frame, seed):
     """Recenter on the connected hot core and measure *local* halo support.
@@ -56,15 +58,32 @@ def localize(frame, seed):
     )
 
 
-def camera_motion(prev, gray, center):
-    """Estimate camera displacement at the arc, excluding foreground and captions."""
+def camera_motion(prev, gray, center, *, local=True):
+    """Estimate image motion near the workpiece, away from the hot core.
+
+    Under parallax, points on the operator and distant background can move
+    quite differently from the workpiece. Prefer a well-supported local fit.
+    """
     h, w = prev.shape
     radius = min(h, w)
     mask = np.zeros_like(prev)
-    mask[int(0.10 * h) : int(0.87 * h), int(0.05 * w) : int(0.95 * w)] = 255
-    cv2.circle(mask, tuple(np.rint(center).astype(int)), round(radius * 0.16), 0, -1)
+    mask[
+        int(0.10 * h) : int((0.96 if local else 0.87) * h),
+        int(0.05 * w) : int(0.95 * w),
+    ] = 255
+    if local:
+        yy, xx = np.ogrid[:h, :w]
+        mask[(xx - center[0]) ** 2 + (yy - center[1]) ** 2 > (0.55 * radius) ** 2] = 0
+    cv2.circle(
+        mask,
+        tuple(np.rint(center).astype(int)),
+        round(radius * (0.13 if local else 0.16)),
+        0,
+        -1,
+    )
     mask[prev > 215] = 0
-    p = cv2.goodFeaturesToTrack(prev, 130, 0.012, 7, mask=mask)
+    params = (200, 0.006, 5) if local else (130, 0.012, 7)
+    p = cv2.goodFeaturesToTrack(prev, *params, mask=mask)
     if p is None or len(p) < 10:
         return
     q, found, err = cv2.calcOpticalFlowPyrLK(
@@ -76,16 +95,16 @@ def camera_motion(prev, gray, center):
     ok = (
         (found[:, 0] > 0)
         & (found2[:, 0] > 0)
-        & (err[:, 0] < 24)
+        & (err[:, 0] < (30 if local else 24))
         & (np.linalg.norm((p - back)[:, 0], axis=1) < 1.0)
     )
     if ok.sum() < 8:
         return
     a, b = p[ok, 0], q[ok, 0]
     mat, inliers = cv2.estimateAffinePartial2D(
-        a, b, method=cv2.RANSAC, ransacReprojThreshold=1.4
+        a, b, method=cv2.RANSAC, ransacReprojThreshold=FLOW_TOLERANCE_PX
     )
-    if mat is None or inliers.sum() < max(7, 0.48 * len(a)):
+    if mat is None or inliers.sum() < max(7, (0.36 if local else 0.48) * len(a)):
         return
     if np.linalg.norm(mat[:, :2] - np.eye(2)) > 0.12:
         return
@@ -94,6 +113,51 @@ def camera_motion(prev, gray, center):
     shift = mat @ np.r_[center, 1] - center
     if np.linalg.norm(shift) < 0.07 * radius:
         return shift
+
+
+def solve_camera_path(count, edges):
+    """Robustly reconcile short- and longer-baseline camera displacement.
+
+    D[i] - D[j] approximates the measured optical flow from j to i. Anchor
+    frame 0 and iteratively downweight mutually inconsistent registrations.
+    """
+    deltas = np.array(edges)
+    mat = np.zeros((len(edges), count))
+    rows = np.arange(len(edges))
+    mat[rows, deltas[:, 0].astype(int)] = 1
+    mat[rows, deltas[:, 1].astype(int)] = -1
+    mat = mat[:, 1:]
+    flow = deltas[:, 2:]
+    weights = np.ones((len(edges), 1))
+    for _ in range(5):
+        shift = np.linalg.lstsq(mat * weights, flow * weights, rcond=None)[0]
+        residual = np.linalg.norm(mat @ shift - flow, axis=1)
+        weights = 1 / np.sqrt(1 + (residual[:, None] / 1.2) ** 2)
+    return np.vstack((np.zeros(2), shift))
+
+
+def stabilize(rows, images):
+    """A bounded local motion graph for one continuous camera shot."""
+    a = np.array(rows).reshape(-1, 10)
+    if len(a) < 10 or a[:, 5].mean() < 0.7 or np.max(np.diff(a[:, 0])) > 0.24:
+        return a
+    increments = np.diff(a[:, 1:3] - a[:, 3:5], axis=0)
+    # Subpixel drift is already within registration uncertainty. A second
+    # registration at large gaps can fit moving hands rather than the plate.
+    if np.percentile(np.linalg.norm(increments, axis=1), 90) <= FLOW_TOLERANCE_PX:
+        return a
+    edges = [(i, i - 1, *delta) for i, delta in enumerate(increments, 1)]
+    for gap in (3, 6):
+        for i in range(gap, len(a)):
+            j = i - gap
+            if a[i, 0] - a[j, 0] > 0.65:
+                continue
+            delta = camera_motion(images[j], images[i], a[j, 1:3])
+            if delta is not None:
+                edges.append((i, j, *delta))
+    if len(edges) >= 1.5 * len(a):
+        a[:, 3:5] = a[:, 1:3] - solve_camera_path(len(a), edges)
+    return a
 
 
 def remeasure(path, windows, progress=lambda t: None):
@@ -108,6 +172,7 @@ def remeasure(path, windows, progress=lambda t: None):
     if not windows:
         return []
     previous = point = None
+    images = []
     shift = np.zeros(2)
     second = -1
     for t, img in frames(path):
@@ -115,6 +180,8 @@ def remeasure(path, windows, progress=lambda t: None):
             second = int(t)
             progress(t)
         while i < len(windows) and t > windows[i]["end"] + 0.001:
+            output[i] = stabilize(output[i], images)
+            images.clear()
             i += 1
             previous = None
             shift[:] = 0
@@ -138,8 +205,13 @@ def remeasure(path, windows, progress=lambda t: None):
             and np.mean(gray[::8, ::8] > 50) > 0.24
         ):
             delta = camera_motion(previous, gray, point)
+            if delta is None:
+                delta = camera_motion(previous, gray, point, local=False)
         if delta is not None:
             shift += delta
         output[i].append((t, *xy, *(xy - shift), float(delta is not None), *quality))
+        images.append(gray)
         point, previous = xy, gray
-    return [np.array(x).reshape(-1, 10) for x in output]
+    if i < len(windows):
+        output[i] = stabilize(output[i], images)
+    return [np.asarray(x).reshape(-1, 10) for x in output]

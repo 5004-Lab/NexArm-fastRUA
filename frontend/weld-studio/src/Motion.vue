@@ -26,7 +26,7 @@ const counts = computed(() =>
     Object.keys(labels.value).map((k) => [k, rows.value.filter((s) => s.label === k).length]),
   ),
 )
-const target = (label) => ['straight', 'zigzag', 'crescent'].includes(label)
+const target = (label) => ['straight', 'zigzag', 'crescent', 'triangle'].includes(label)
 const comparison = computed(() => {
   const recorded = rows.value.filter((s) => s.baseline)
   const n = recorded.length
@@ -169,6 +169,7 @@ function ready() {
 }
 watch(part, (s) => {
   pause()
+  if (overlayMode.value === 'phase' && !s?.evidence?.triangle) overlayMode.value = 'local'
   if (s) seek(s.start)
 })
 watch(speed, (v) => {
@@ -176,6 +177,33 @@ watch(speed, (v) => {
 })
 onBeforeUnmount(pause)
 const ink = '#d95319'
+const loop = computed(() => part.value?.evidence?.triangle)
+const advance = computed(() => part.value?.evidence?.advance_segment)
+const advanceSamples = computed(() =>
+  advance.value
+    ? part.value.trace.filter(
+        (p) => p[0] >= advance.value.start - 0.0001 && p[0] <= advance.value.end + 0.0001,
+      )
+    : [],
+)
+const phasePlate = computed(() => {
+  const tri = loop.value
+  if (!tri) return []
+  const path = tri.phase_xy.map(([x, y]) => [x, -y])
+  const vertices = tri.corners.map((i) => path[i])
+  return [
+    {
+      xlabel: '相对水平位移 / px',
+      ylabel: '相对纵向位移 (−y) / px',
+      equal: true,
+      lines: [
+        series('周期中位轨迹', [...path, path[0]]),
+        series('内接三角形', [...vertices, vertices[0]], 3, { dash: '6 4', width: 1.8 }),
+        series('转角', vertices, 1, { onlyDots: true, r: 3.4 }),
+      ],
+    },
+  ]
+})
 const line = computed(() => {
   if (!part.value?.trace.length) return []
   const { observed: pts, trace: t, turns, evidence: e } = part.value
@@ -199,6 +227,9 @@ const line = computed(() => {
       ]
     : [
         series('运枪轨迹', t.map(xy)),
+        ...(advanceSamples.value.length
+          ? [series('判别区间', advanceSamples.value.map(xy), 1, { dash: '', width: 3.2 })]
+          : []),
         ...(turns.length
           ? [
               series(
@@ -223,6 +254,7 @@ const line = computed(() => {
 })
 function traceSeek({ index: i, line: j }) {
   const s = part.value
+  if (overlayMode.value === 'local' && advance.value && j === 1) return seek(advanceSamples.value[i][0])
   if (overlayMode.value === 'image' && s.baseline_xy && j === (s.evidence.corrected ? 2 : 1))
     return seek(s.baseline_xy[i][0])
   seek(overlayMode.value === 'image' ? s.observed[i][0] : j === 1 ? s.turns[i] : s.trace[i][0])
@@ -278,7 +310,8 @@ const color = {
   straight: '#0072bd',
   zigzag: '#007866',
   crescent: '#a34313',
-  other: '#77478d',
+  triangle: '#77478d',
+  other: '#43614d',
   inactive: '#6e6259',
   unknown: '#5e7080',
 }
@@ -318,7 +351,18 @@ function inspect(s) {
 }
 function downloadComparison() {
   csv('motion-comparison', [
-    ['id', 'window', 'start_s', 'end_s', 'baseline', 'label', 'baseline_reason', 'reason'],
+    [
+      'id',
+      'window',
+      'start_s',
+      'end_s',
+      'baseline',
+      'label',
+      'baseline_reason',
+      'reason',
+      'local_start_s',
+      'local_end_s',
+    ],
     ...rows.value.map((s) => [
       s.id,
       s.i + 1,
@@ -328,6 +372,8 @@ function downloadComparison() {
       s.label,
       s.baseline?.reason,
       s.reason,
+      s.support_interval?.[0],
+      s.support_interval?.[1],
     ]),
   ])
 }
@@ -426,7 +472,7 @@ function downloadTrace() {
     </div>
     <div v-if="comparison" class="split audit">
       <span
-        >三类手法候选覆盖　原版 {{ comparison.before }} / {{ comparison.n }}　<strong
+        >四类手法候选覆盖　上版 {{ comparison.before }} / {{ comparison.n }}　<strong
           >本版 {{ comparison.after }} / {{ comparison.n }}</strong
         >　同类保留 {{ comparison.kept }} 段</span
       >
@@ -562,7 +608,7 @@ function downloadTrace() {
         </div>
         <div class="plot">
           <div class="split sub">
-            <b>二维运动轨迹</b>
+            <b>{{ overlayMode === 'phase' ? '三角运条周期形态' : '二维运动轨迹' }}</b>
             <div class="seg" v-if="trace">
               <button :aria-pressed="overlayMode === 'local'" @click="overlayMode = 'local'">
                 局部坐标
@@ -570,17 +616,42 @@ function downloadTrace() {
               <button :aria-pressed="overlayMode === 'image'" @click="overlayMode = 'image'">
                 图像坐标
               </button>
+              <button v-if="loop" :aria-pressed="overlayMode === 'phase'" @click="overlayMode = 'phase'">
+                周期折叠
+              </button>
             </div>
           </div>
-          <Plate v-if="trace" :panels="line" interactive @seek="traceSeek" label="弧光中心运动轨迹" />
+          <Plate
+            v-if="overlayMode === 'phase' && loop"
+            :panels="phasePlate"
+            label="三角运条周期中位轨迹及转角"
+          />
+          <Plate
+            v-else-if="trace"
+            :panels="line"
+            interactive
+            @seek="traceSeek"
+            label="弧光中心运动轨迹"
+          />
           <div class="outcome">
             <strong :style="{ color: color[part.label] }"
               >{{ labels[part.label] }}{{ target(part.label) ? '候选' : '' }}</strong
             >
             <span>{{ part.reason }}</span>
           </div>
+          <p v-if="loop" class="reading">
+            <b>主周期 {{ fmt(loop.period) }} s</b> 环绕一致性 {{ fmt(loop.circulation, 3) }}　面积比
+            {{ fmt(loop.fill, 3) }}
+          </p>
+          <p v-if="advance" class="reading">
+            <button class="textbtn" @click="seek(advance.start)">判别区间 {{ stamp(advance) }}</button
+            ><span
+              >占本段 {{ fmt(100 * advance.fraction, 1) }}%　推进拟合位移
+              {{ fmt(advance.travel_px, 1) }} px</span
+            >
+          </p>
           <p v-if="part.baseline" class="reading">
-            <b>原版 · {{ labels[part.baseline.label] }}</b
+            <b>上版 · {{ labels[part.baseline.label] }}</b
             ><span>{{ part.baseline.reason }}</span>
           </p>
           <div class="reading" v-if="part.cue">
@@ -663,7 +734,8 @@ function downloadTrace() {
         /></Pane>
         <p>
           背景匹配覆盖率 {{ fmt(100 * evidence.support, 1) }}%　轨迹噪声估计
-          {{ fmt(evidence.noise) }} px　有效换向 {{ part.turns.length }} 次
+          {{ fmt(evidence.noise) }} px　<span v-if="loop">主周期 {{ fmt(loop.period) }} s</span
+          ><span v-else>有效换向 {{ part.turns.length }} 次</span>
         </p>
       </template>
 
@@ -674,26 +746,63 @@ function downloadTrace() {
             <thead>
               <tr>
                 <th>轨迹形态</th>
-                <th>换向点</th>
-                <th>周期变异系数</th>
-                <th>相对弓高</th>
+                <template v-if="loop"
+                  ><th>周期相关系数</th>
+                  <th>环绕一致性</th>
+                  <th>三角形面积比</th></template
+                >
+                <template v-else-if="advance"
+                  ><th>稳定区间 / s</th>
+                  <th>推进相关系数</th>
+                  <th>横向误差 P90 / px</th></template
+                >
+                <template v-else
+                  ><th>换向点</th>
+                  <th>周期变异系数</th>
+                  <th>相对弓高</th></template
+                >
                 <th>讲解线索</th>
                 <th>融合结果</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td>{{ labels[evidence.shape] }}</td>
-                <td>{{ part.turns.length }}</td>
-                <td>{{ fmt(evidence.period_cv, 3) }}</td>
-                <td>{{ fmt(evidence.bow, 3) }}</td>
+                <td>{{ advance ? '局部直线推进' : labels[evidence.shape] }}</td>
+                <template v-if="loop"
+                  ><td>{{ fmt(loop.correlation, 3) }}</td>
+                  <td>{{ fmt(loop.circulation, 3) }}</td>
+                  <td>{{ fmt(loop.fill, 3) }}</td></template
+                >
+                <template v-else-if="advance"
+                  ><td>{{ fmt(advance.start) }} – {{ fmt(advance.end) }}</td>
+                  <td>{{ fmt(advance.trend, 3) }}</td>
+                  <td>{{ fmt(advance.lateral_p90_px) }}</td></template
+                >
+                <template v-else
+                  ><td>{{ part.turns.length }}</td>
+                  <td>{{ fmt(evidence.period_cv, 3) }}</td>
+                  <td>{{ fmt(evidence.bow, 3) }}</td></template
+                >
                 <td>{{ labels[part.cue?.label] || (part.cue ? '其他或歧义' : '—') }}</td>
                 <td>{{ labels[part.label] }}</td>
               </tr>
             </tbody>
           </table>
         </div>
-        <Pane v-if="strokes.length" title="换向点间的轨迹形态" graphic :name="clipName + '-strokes'">
+        <Pane
+          v-if="loop && overlayMode !== 'phase'"
+          title="周期折叠及三角形拟合"
+          graphic
+          :name="clipName + '-triangle'"
+        >
+          <Plate :panels="phasePlate" />
+        </Pane>
+        <Pane
+          v-else-if="strokes.length"
+          title="换向点间的轨迹形态"
+          graphic
+          :name="clipName + '-strokes'"
+        >
           <Plate :panels="strokes" :legend="false" />
         </Pane>
         <div class="split">
@@ -710,7 +819,7 @@ function downloadTrace() {
               <tr>
                 <th>原片</th>
                 <th>片段 / s</th>
-                <th v-if="comparison">原版</th>
+                <th v-if="comparison">上版</th>
                 <th>候选</th>
                 <th>判别依据</th>
               </tr>
@@ -742,7 +851,10 @@ function downloadTrace() {
       </Pane>
       <details v-if="trace">
         <summary>测量口径及事件记录</summary>
-        <p>
+        <p v-if="loop">
+          周期由二维运动的自相关峰估计。各周期按相位对齐，取中位轨迹后拟合最大内接三角形。面积比为三角形面积除以轨迹凸包面积，环绕一致性为有向扫掠面积之和的绝对值除以逐帧扫掠面积绝对值之和。摆动半幅取去趋势后一个周期内横向极差的一半，平均推进速度由相邻周期同相位位移估计。
+        </p>
+        <p v-else>
           速度取推进位移对原片时间的导数。相邻三个换向点构成一个滑动周期。半幅取两次横向行程的均值除以二，频率取周期倒数。未检出稳定周期时两项留空。
         </p>
         <p>
