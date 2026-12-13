@@ -8,13 +8,17 @@ import re
 import cv2
 import numpy as np
 from scipy.ndimage import gaussian_filter1d, median_filter
-from scipy.signal import find_peaks
 
-VERSION = "torch-motion-1"
+from .motion_cycles import estimate, fundamental
+
+BASE_VERSION = "torch-motion-1"
+VERSION = "torch-motion-2"
 LABELS = {
     "straight": "直线形",
     "zigzag": "锯齿形",
     "crescent": "月牙形",
+    "other": "其他手法",
+    "inactive": "弧光不足",
     "unknown": "未判定",
 }
 
@@ -100,10 +104,15 @@ def text_cues(scene):
             text = note["text"]
             if channel == "captions" and note.get("score", 1) < 0.8:
                 continue
-            labels = [k for k, expr in keys.items() if re.search(expr, text)]
+            neutral = re.sub(
+                r"(?:不需要|不用|无需|不做|不要|不)(?:左右|横向|来回)?摆动",
+                "直线",
+                text,
+            )
+            labels = [k for k, expr in keys.items() if re.search(expr, neutral)]
             if len(labels) != 1 or re.search(
                 "不用|不建议|不要|不需要|不适合|放弃|还是用|或者|也可以|不能|不采用|不选|如果|区别|更换|改为",
-                text,
+                neutral,
             ):
                 continue
             cues.append(
@@ -140,38 +149,57 @@ def context(cues, a, b):
     return cue
 
 
-def turns_of(t, y, noise):
-    """Alternate significant extrema; one full period spans two traversals."""
-    r = np.ptp(np.percentile(y, [5, 95]))
-    if r < max(3, 5 * noise):
-        return []
-    turning = []
-    for sign in [1, -1]:
-        for i in find_peaks(sign * y, prominence=max(0.33 * r, 3 * noise, 1.5))[0]:
-            turning.append((int(i), sign))
-    selected = []
-    for i, sign in sorted(turning):
-        if selected and selected[-1][1] == sign:
-            if sign * y[i] > sign * y[selected[-1][0]]:
-                selected[-1] = (i, sign)
-        elif not selected or t[i] - t[selected[-1][0]] >= 0.14:
-            selected.append((i, sign))
-    return [i for i, _ in selected]
-
-
-def geometry(t, xy, noise):
-    # Estimate a transverse oscillation axis from motion AFTER removing linear travel.
-    # Resolve the sign of the orthogonal axis by positive net advance.
+def geometry(t, xy, noise, adjacent=None):
     u = t - t.mean()
     slope = u @ xy / (u @ u)
     longitudinal = slope / max(1e-8, np.linalg.norm(slope))
     residual = xy - xy.mean(axis=0) - u[:, None] * slope
-    v = np.linalg.svd(residual, full_matrices=False)[2][0]
-    axial = np.array([v[1], -v[0]])
-    if axial @ slope < 0:
-        axial = -axial
-    y = residual @ v
-    turns = turns_of(t, y, noise)
+    local = estimate(t, xy, noise)
+    candidate = local
+    if adjacent is not None:
+        sequence, spectrum = adjacent
+        if sequence:
+            axis, events, meta = sequence
+            turns = sorted(
+                {int(np.argmin(abs(t - p))) for p in events if t[0] <= p <= t[-1]}
+            )
+            if len(turns) >= 4 and (
+                not local or meta["repeat_score"] > local[2]["repeat_score"]
+            ):
+                candidate = (axis, turns, {**meta, "context_used": True})
+        if spectrum and candidate:
+            axis, events, meta = spectrum
+            idx = np.array(
+                sorted(
+                    {int(np.argmin(abs(t - p))) for p in events if t[0] <= p <= t[-1]}
+                )
+            )
+            if len(idx) >= 4:
+                period = meta["spectral_period"]
+                p = t[idx[2:]] - t[idx[:-2]]
+                swing = np.abs(np.diff(xy[idx] @ np.array([-axis[1], axis[0]])))
+                if (
+                    np.max(abs(p - period)) < 0.35 * period
+                    and np.median(swing) > max(3, 4 * noise)
+                    and np.min(swing) > 0.20 * np.median(swing)
+                ):
+                    candidate = (
+                        axis,
+                        idx.tolist(),
+                        {
+                            "context_used": True,
+                            "repeat_score": candidate[2]["repeat_score"],
+                            **meta,
+                        },
+                    )
+    axial = longitudinal
+    turns = []
+    extra = {}
+    if candidate and candidate[2]["repeat_score"] >= 0.80:
+        axial, turns, extra = candidate
+        if axial @ slope < 0:
+            axial = -axial
+    y = xy @ np.array([-axial[1], axial[0]])
     s = xy @ axial
     boundaries = []
     bows = []
@@ -200,32 +228,58 @@ def geometry(t, xy, noise):
         abs(residual @ np.array([-longitudinal[1], longitudinal[0]])), 90
     )
     ratio = float(off / max(0.001, travel))
-    periodic = len(turns) >= 5 and spread < 0.34 and np.median(periods) > 0.45
+    periodic = len(turns) >= 4 and spread <= 0.30 and np.median(periods) >= 0.44
+    independent = periodic and len(turns) >= 5 and extra["repeat_score"] >= 1.2
     kind = "unknown"
-    if periodic and len(bows) >= 3:
-        if bend > 0.085 and agreement >= 0.7:
+    if (
+        periodic
+        and len(bows) >= 3
+        and extra.get("spectral_fraction", 0) > 0.35
+        and agreement == 1
+        and bend > 0.16
+    ):
+        kind = "crescent"
+    elif independent and len(bows) >= 4:
+        if bend > 0.115 and agreement >= 0.75:
             kind = "crescent"
         elif bend < 0.065 and np.median(np.abs(bows)) < 0.16:
             kind = "zigzag"
     # Slow travel should not be rejected merely because of high-frequency arc flicker.
-    coarse = gaussian_filter1d(xy, 0.29 / np.median(np.diff(t)), axis=0)
+    coarse = gaussian_filter1d(xy, 0.45 / np.median(np.diff(t)), axis=0)
     distance = np.linalg.norm(coarse[-1] - coarse[0])
     directness = distance / max(
         0.001, np.linalg.norm(np.diff(coarse, axis=0), axis=1).sum()
     )
-    straight = travel >= max(14, 10 * noise) and ratio < 0.13 and directness > 0.70
+    energy = np.linalg.svd(coarse - coarse.mean(axis=0), compute_uv=False) ** 2
+    linearity = energy[0] / max(1e-8, energy.sum())
+    progression = (coarse - coarse.mean(axis=0)) @ (coarse[-1] - coarse[0])
+    trend = float(
+        u @ progression / max(1e-8, np.linalg.norm(u) * np.linalg.norm(progression))
+    )
+    straight = (
+        travel >= max(14, 10 * noise)
+        and ratio < 0.16
+        and directness > 0.71
+        and linearity > 0.90
+    )
     if straight and not periodic:
         kind = "straight"
     if not periodic:
-        if travel > 2:
-            axial = longitudinal
+        axial = (
+            longitudinal
+            if travel > 2
+            else np.linalg.svd(residual, full_matrices=False)[2][0]
+        )
         turns, boundaries = [], []
     return (
         axial,
         turns,
         boundaries,
         {
+            **extra,
             "shape": kind,
+            "linearity": linearity,
+            "advance_trend": trend,
             "periodic": bool(periodic),
             "deviation": ratio,
             "directness": directness,
@@ -253,15 +307,16 @@ def decide(metrics, cue):
     if (
         name == "straight"
         and not metrics["periodic"]
-        and metrics["directness"] > 0.60
-        and metrics["travel"] > 20
-        and metrics["deviation"] < 0.20
+        and (metrics["directness"] > 0.50 or metrics["advance_trend"] > 0.90)
+        and metrics["travel"] > 16
+        and metrics["deviation"] < 0.30
+        and metrics["linearity"] > 0.82
     ):
         return name, "检测到单向推进，讲解明确为直线"
     return "unknown", "缺少稳定推进或重复摆动证据"
 
 
-def describe(samples, cues):
+def resample(samples):
     t = samples[:, 0]
     raw = samples[:, 1:3]
     support = samples[:, 5].mean() if samples.shape[1] > 5 else 0.0
@@ -274,10 +329,32 @@ def describe(samples, cues):
     med = median_filter(pos, (3, 1), mode="nearest")
     noise = np.median(np.linalg.norm(np.diff(pos, n=2, axis=0), axis=1)) / np.sqrt(6)
     smooth = gaussian_filter1d(med, max(0.8, 0.085 / step), axis=0, mode="nearest")
+    return grid, smooth, noise, support, xy
+
+
+def describe(samples, cues, adjacent=None, inherited=None):
+    t = samples[:, 0]
+    raw = samples[:, 1:3]
+    grid, smooth, noise, support, xy = resample(samples)
+    n = len(grid)
     if np.linalg.norm(np.ptp(smooth, axis=0)) < max(11, noise * 8):
         return
-    axis, turns, periods, metrics = geometry(grid, smooth, noise)
+    axis, turns, periods, metrics = geometry(grid, smooth, noise, adjacent)
     cue = context(cues, t[0], t[-1])
+    if cue and cue["label"] == "ambiguous" and metrics["shape"] != "unknown" and turns:
+        # Compare a reference to an alternative with an affirmative instruction
+        # at the actual stroke. Do not resolve genuinely conflicting cues.
+        local = [
+            c
+            for c in cues
+            if c["start"] <= grid[turns[-1]] + 1
+            and c["end"] >= grid[turns[0]] - 2
+            and not re.search("其次|备选|第二种", c["text"])
+        ]
+        if {c["label"] for c in local} == {metrics["shape"]}:
+            cue = {**local[-1], "stroke_aligned": True}
+    if not cue and inherited:
+        cue = {**inherited, "continuous_shot": True}
     label, reason = decide(metrics, cue)
     s, l = ((smooth - smooth[0]) @ np.array([axis, [-axis[1], axis[0]]]).T).T
     v = np.gradient(s, grid)
@@ -372,6 +449,125 @@ def analyze(size, points, scene):
     return segments
 
 
+def _quality(a):
+    if len(a) < 20 or np.ptp(a[:, 0]) < 1.8 or np.max(np.diff(a[:, 0])) > 0.24:
+        return {}, "弧光跟踪中断，未跨缺口补点"
+    support = float(np.mean(a[:, 6]))
+    area = float(np.mean(a[:, 7]))
+    flicker = float(np.median(abs(np.diff(a[:, 8]))) / max(0.001, np.mean(a[:, 8])))
+    metrics = {"halo_support": support, "area_variation": flicker, "halo_area": area}
+    # Overexposed cores occlude part of the halo. Accept a partial halo only
+    # if its area and temporal flicker both support an active arc.
+    glowing = support >= 0.50 or (support > 0.20 and area > 0.045 and flicker > 0.08)
+    if not glowing or (a[:, 5].mean() > 0.70 and flicker < 0.04):
+        return metrics, "亮区缺少环绕色晕或动态变化，疑似反光或展示画面"
+    return metrics, ""
+
+
+def _joins(a, b, short_edge):
+    return (
+        0 < b[0, 0] - a[-1, 0] <= 0.24
+        and np.linalg.norm(b[0, 1:3] - a[-1, 1:3]) <= 0.095 * short_edge
+    )
+
+
+def _adjacent(data, i, valid, size):
+    left = right = i
+    if i and valid[i - 1] and _joins(data[i - 1], data[i], min(size)):
+        left -= 1
+    if i + 1 < len(data) and valid[i + 1] and _joins(data[i], data[i + 1], min(size)):
+        right += 1
+    if left == right:
+        return
+    # Each shot has its own camera reference. Use common image coordinates
+    # for contextual phase estimation only in dark, unstabilized closeups.
+    if any(a[:, 5].mean() >= 0.7 for a in data[left : right + 1]):
+        return
+    t, smooth, noise, _, _ = resample(np.concatenate(data[left : right + 1]))
+    found = estimate(t, smooth, noise)
+    sequence = (found[0], t[found[1]], found[2]) if found else None
+    return sequence, fundamental(t, smooth, noise)
+
+
+def refine(size, windows, data, scene, compare=True):
+    """Reprocess fixed windows without using past predictions as model inputs."""
+    cues = text_cues(scene)
+    out = []
+    quality = [_quality(a) for a in data]
+    valid = [not reason for _, reason in quality]
+    for i, (w, a) in enumerate(zip(windows, data, strict=True)):
+        stats, reason = quality[i]
+        item = None
+        if valid[i]:
+            hint = None
+            if i and valid[i - 1] and _joins(data[i - 1], a, min(size)):
+                prev = out[-1]
+                prior = prev["cue"]
+                if (
+                    prior
+                    and prior["label"] in ("zigzag", "crescent", "straight", "other")
+                    and a[0, 0] - prior["end"] <= 60
+                    and prev["label"] == prior["label"]
+                ):
+                    hint = prior
+            item = describe(a, cues, _adjacent(data, i, valid, size), hint)
+        if item is None:
+            item = {
+                "label": "inactive" if not valid[i] else "unknown",
+                "reason": reason or "有效位移不足以区分运枪和弧光漂移",
+                "cue": context(cues, w["start"], w["end"]),
+                "observed": [],
+                "trace": [],
+                "cycles": [],
+                "turns": [],
+                "stops": [],
+                "features": dict.fromkeys(
+                    ("advance", "amplitude", "frequency", "dwell")
+                ),
+                "evidence": {
+                    "shape": "unknown",
+                    "observations": len(a),
+                    "periodic": False,
+                },
+            }
+        elif (item["cue"] or {}).get("label") == "other":
+            triangle = "三角" in item["cue"]["text"]
+            item.update(
+                label="other",
+                reason="讲解提及三角运条，未纳入三类候选"
+                if triangle
+                else "讲解指向三类以外的手法",
+            )
+        if (
+            item["label"] == "unknown"
+            and (item["cue"] or {}).get("label") == "straight"
+        ):
+            item["reason"] = (
+                "局部换向与直线讲解冲突"
+                if item["evidence"]["periodic"]
+                else "校正后推进方向不稳定，不能仅凭讲解判定直线"
+            )
+        item["evidence"].update(stats)
+        item.update(
+            start=w["start"],
+            end=w["end"],
+            timing=w.get("timing", {"samples": 0, "marks": []}),
+        )
+        if compare:
+            item["baseline"] = {k: w[k] for k in ("label", "reason")}
+            item["baseline"]["observations"] = len(w["observed"])
+            item["baseline"]["shape"] = w["evidence"]["shape"]
+            item["baseline_xy"] = [p[:3] for p in w["observed"]]
+        if w.get("view"):
+            item["view"] = w["view"]
+            if w["view"].get("activity") in ("展示", "讲解", "无关") and item["trace"]:
+                item["evidence"]["scene_disagreement"] = True
+                if not item["cue"] or item["evidence"]["shape"] != item["cue"]["label"]:
+                    item.update(label="unknown", reason="画面解读与运动证据不一致")
+        out.append(item)
+    return out
+
+
 def outputs(rec):
     return rec.work / "motion" / VERSION
 
@@ -441,8 +637,9 @@ def speed_notices(rec, video, parts):
 
 
 def run(rec, uid, update=lambda **kw: None):
-    from ..files import key, save
+    from ..files import key, read, save
     from . import scenes
+    from .motion_track import remeasure
 
     row = rec.clips()[key(uid)]
     video = rec.video(uid, row)
@@ -451,12 +648,38 @@ def run(rec, uid, update=lambda **kw: None):
     def tick(t):
         update(stage="track", step=int(t), total=round(total), second=t)
 
-    size, points = scan(video, tick)
-    update(stage="classify", step=round(total), total=round(total))
+    previous_path = rec.work / "motion" / BASE_VERSION / (uid + ".json")
+    previous = read(previous_path) if previous_path.is_file() else None
+    fixed = bool(
+        previous
+        and previous.get("sha256") == row["sha256"]
+        and previous.get("id") == uid
+    )
     text = scenes.report(rec, uid)
-    parts = analyze(size, points, text)
-    update(stage="timing")
-    speed_notices(rec, video, parts)
+    if fixed:
+        size = previous["size"]
+        windows = previous["segments"]
+        count = previous["detected"]
+    else:
+        size, points = scan(video, tick)
+        count = len(points)
+        windows = analyze(size, points, text)
+    if windows:
+        update(stage="refine", step=0, total=round(total))
+        data = remeasure(
+            video,
+            windows,
+            lambda t: update(stage="refine", step=int(t), total=round(total), second=t),
+        )
+        if not any(len(a) for a in data):
+            raise ValueError("原片时间轴无可匹配观测，保留已有分析记录")
+    else:
+        data = []
+    update(stage="classify", step=round(total), total=round(total))
+    parts = refine(size, windows, data, text, compare=fixed)
+    if not fixed:
+        update(stage="timing")
+        speed_notices(rec, video, parts)
     brief = {
         "id": uid,
         "title": row.get("title") or uid,
@@ -465,9 +688,22 @@ def run(rec, uid, update=lambda **kw: None):
         "version": VERSION,
         "seconds": total,
         "timebase": "video_pts_seconds",
-        "detected": len(points),
+        "detected": count,
+        "baseline_version": BASE_VERSION if fixed else None,
         "segments": [
-            {k: s[k] for k in ("start", "end", "label", "reason", "features", "timing")}
+            {
+                k: s[k]
+                for k in (
+                    "start",
+                    "end",
+                    "label",
+                    "reason",
+                    "features",
+                    "timing",
+                    "baseline",
+                )
+                if k in s
+            }
             for s in parts
         ],
     }

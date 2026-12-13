@@ -26,8 +26,19 @@ const counts = computed(() =>
     Object.keys(labels.value).map((k) => [k, rows.value.filter((s) => s.label === k).length]),
   ),
 )
+const target = (label) => ['straight', 'zigzag', 'crescent'].includes(label)
+const comparison = computed(() => {
+  const recorded = rows.value.filter((s) => s.baseline)
+  const n = recorded.length
+  if (!n) return null
+  const before = recorded.filter((s) => target(s.baseline.label)).length
+  const after = recorded.filter((s) => target(s.label)).length
+  const kept = recorded.filter((s) => target(s.label) && s.label === s.baseline.label).length
+  const added = recorded.filter((s) => target(s.label) && !target(s.baseline.label)).length
+  return { n, before, after, kept, added }
+})
 const rank = (s) =>
-  (s.label !== 'unknown' ? 100 : 0) +
+  (target(s.label) ? 100 : 0) +
   (s.reason.includes('一致') && !s.reason.includes('不一致') ? 25 : 0) +
   (s.timing?.marks?.length ? -15 : 0) +
   s.end -
@@ -112,8 +123,10 @@ function library(t) {
   location.hash = original.value
 }
 const at = (rows, t) => rows.reduce((a, p) => (Math.abs(p[0] - t) < Math.abs(a[0] - t) ? p : a))
-const observed = computed(() => part.value && at(part.value.observed, clock.value))
-const trace = computed(() => part.value && at(part.value.trace, clock.value))
+const observed = computed(() =>
+  part.value?.observed.length ? at(part.value.observed, clock.value) : null,
+)
+const trace = computed(() => (part.value?.trace.length ? at(part.value.trace, clock.value) : null))
 const clamp = (t) => (part.value ? Math.max(part.value.start, Math.min(part.value.end, t)) : t)
 let frame
 function pause() {
@@ -164,20 +177,24 @@ watch(speed, (v) => {
 onBeforeUnmount(pause)
 const ink = '#d95319'
 const line = computed(() => {
-  if (!part.value) return []
+  if (!part.value?.trace.length) return []
   const { observed: pts, trace: t, turns, evidence: e } = part.value
   const global = overlayMode.value === 'image'
   const xy = (p) => [p[1], global ? -p[2] : p[2]]
   const paths = global
     ? [
-        series('原始观测', pts.map(xy), 4, { width: 1.6 }),
+        series('弧光中心', pts.map(xy), 0, { width: 1.6 }),
         ...(e.corrected
           ? [
               series(
                 '背景校正',
                 pts.map((p) => [p[3], -p[4]]),
+                1,
               ),
             ]
+          : []),
+        ...(part.value.baseline_xy
+          ? [series('旧版观测', part.value.baseline_xy.map(xy), 4, { dash: '5 4', width: 1.5 })]
           : []),
       ]
     : [
@@ -206,6 +223,8 @@ const line = computed(() => {
 })
 function traceSeek({ index: i, line: j }) {
   const s = part.value
+  if (overlayMode.value === 'image' && s.baseline_xy && j === (s.evidence.corrected ? 2 : 1))
+    return seek(s.baseline_xy[i][0])
   seek(overlayMode.value === 'image' ? s.observed[i][0] : j === 1 ? s.turns[i] : s.trace[i][0])
 }
 const features = computed(() => {
@@ -255,9 +274,63 @@ const signals = computed(() => {
     ],
   }))
 })
-const color = { straight: '#0072bd', zigzag: '#007866', crescent: '#a34313', unknown: '#5e7080' }
+const color = {
+  straight: '#0072bd',
+  zigzag: '#007866',
+  crescent: '#a34313',
+  other: '#77478d',
+  inactive: '#6e6259',
+  unknown: '#5e7080',
+}
 const filter = ref('')
-const filtered = computed(() => rows.value.filter((s) => !filter.value || s.label === filter.value))
+const filtered = computed(() =>
+  rows.value.filter((s) =>
+    filter.value === 'new'
+      ? s.baseline && target(s.label) && !target(s.baseline.label)
+      : !filter.value || s.label === filter.value,
+  ),
+)
+function selectGroup(key) {
+  filter.value = key
+  choose(best(filtered.value))
+}
+const ledger = ref()
+function locationToLedger() {
+  selectGroup('new')
+  if (props.page === 'techniques') ledger.value?.scrollIntoView({ block: 'center' })
+  else {
+    const stop = watch(
+      ledger,
+      (el) => {
+        if (el) {
+          stop()
+          requestAnimationFrame(() => el.scrollIntoView({ block: 'center' }))
+        }
+      },
+      { flush: 'post' },
+    )
+    location.hash = 'techniques'
+  }
+}
+function inspect(s) {
+  choose(s)
+  player.value?.scrollIntoView({ block: 'center' })
+}
+function downloadComparison() {
+  csv('motion-comparison', [
+    ['id', 'window', 'start_s', 'end_s', 'baseline', 'label', 'baseline_reason', 'reason'],
+    ...rows.value.map((s) => [
+      s.id,
+      s.i + 1,
+      s.start,
+      s.end,
+      s.baseline?.label,
+      s.label,
+      s.baseline?.reason,
+      s.reason,
+    ]),
+  ])
+}
 const sourceTime = computed(() => (part.value ? stamp(part.value) : ''))
 const rateMarks = computed(() =>
   [...new Set((part.value?.timing?.marks || []).map((m) => m.text))].join('、'),
@@ -345,10 +418,23 @@ function downloadTrace() {
           :key="key"
           :disabled="!counts[key]"
           :aria-pressed="part?.label === key"
-          @click="choose(best(rows.filter((s) => s.label === key)))"
+          @click="selectGroup(key)"
         >
           {{ label }} · {{ counts[key] }}
         </button>
+      </div>
+    </div>
+    <div v-if="comparison" class="split audit">
+      <span
+        >三类手法候选覆盖　原版 {{ comparison.before }} / {{ comparison.n }}　<strong
+          >本版 {{ comparison.after }} / {{ comparison.n }}</strong
+        >　同类保留 {{ comparison.kept }} 段</span
+      >
+      <div class="actions">
+        <button v-if="comparison.added" class="textbtn" @click="locationToLedger">
+          新增 {{ comparison.added }} 段
+        </button>
+        <button class="textbtn" @click="downloadComparison">逐段对照 CSV</button>
       </div>
     </div>
     <div v-if="id" class="controls files">
@@ -375,11 +461,13 @@ function downloadTrace() {
       {{
         busy.stage === 'timing'
           ? '识别剪辑倍速'
-          : busy.stage === 'classify'
-            ? '匹配运动模式'
-            : busy.stage === 'track'
-              ? '定位弧光中心'
-              : '读取视频'
+          : busy.stage === 'refine'
+            ? '弧光重定位及镜头运动校正'
+            : busy.stage === 'classify'
+              ? '匹配运动模式'
+              : busy.stage === 'track'
+                ? '定位弧光中心'
+                : '读取视频'
       }}
       <progress v-if="busy.total" :value="busy.step" :max="busy.total"></progress>
       {{ busy.step || 0 }} / {{ busy.total || '—' }} s
@@ -395,7 +483,8 @@ function downloadTrace() {
       <div class="focus">
         <div class="sourcefilm">
           <div class="split sub">
-            <b>原片回放</b><label><input type="checkbox" v-model="show" /> 叠加轨迹</label>
+            <b>原片回放</b
+            ><label v-if="observed"><input type="checkbox" v-model="show" /> 叠加轨迹</label>
           </div>
           <div class="screen" :style="{ '--ratio': video.size[0] / video.size[1] }">
             <div class="frame">
@@ -418,7 +507,7 @@ function downloadTrace() {
                 @click="toggle"
               ></video>
               <svg
-                v-if="show"
+                v-if="show && observed"
                 aria-hidden="true"
                 :viewBox="'0 0 ' + video.size.join(' ')"
                 preserveAspectRatio="none"
@@ -474,7 +563,7 @@ function downloadTrace() {
         <div class="plot">
           <div class="split sub">
             <b>二维运动轨迹</b>
-            <div class="seg">
+            <div class="seg" v-if="trace">
               <button :aria-pressed="overlayMode === 'local'" @click="overlayMode = 'local'">
                 局部坐标
               </button>
@@ -483,18 +572,31 @@ function downloadTrace() {
               </button>
             </div>
           </div>
-          <Plate :panels="line" interactive @seek="traceSeek" label="弧光中心运动轨迹" />
+          <Plate v-if="trace" :panels="line" interactive @seek="traceSeek" label="弧光中心运动轨迹" />
           <div class="outcome">
             <strong :style="{ color: color[part.label] }"
-              >{{ labels[part.label] }}{{ part.label === 'unknown' ? '' : '候选' }}</strong
+              >{{ labels[part.label] }}{{ target(part.label) ? '候选' : '' }}</strong
             >
             <span>{{ part.reason }}</span>
           </div>
+          <p v-if="part.baseline" class="reading">
+            <b>原版 · {{ labels[part.baseline.label] }}</b
+            ><span>{{ part.baseline.reason }}</span>
+          </p>
           <div class="reading" v-if="part.cue">
             <button class="textbtn" @click="library(part.cue.start)">
               {{ part.cue.source === 'captions' ? '字幕' : '原声' }} · {{ fmt(part.cue.start, 1) }} s
             </button>
-            <span>{{ part.cue.text }}</span>
+            <span
+              >{{ part.cue.text
+              }}{{
+                part.cue.continuous_shot
+                  ? '（同镜头前段）'
+                  : part.cue.stroke_aligned
+                    ? '（按摆动时段匹配）'
+                    : ''
+              }}</span
+            >
           </div>
           <div class="reading" v-else-if="part.view">
             <b>画面</b><span>{{ part.view.action }}</span>
@@ -504,7 +606,7 @@ function downloadTrace() {
       <p class="speed-note" v-if="rateMarks">
         画面标注「{{ rateMarks }}」。速度、频率和停留时长均按视频时间计算。
       </p>
-      <dl class="numbers">
+      <dl class="numbers" v-if="trace">
         <div v-for="[key, label, unit] in summary" :key="key">
           <dt>{{ label }}</dt>
           <dd>
@@ -515,10 +617,11 @@ function downloadTrace() {
       <div class="split meta">
         <span
           >{{ evidence.observations }} 帧 · {{ video.size.join(' × ') }} px ·
-          {{ evidence.corrected ? '已校正背景平移' : '图像平面观测' }} · 弧光中心估计 · 视频时间</span
+          {{ trace ? (evidence.corrected ? '已校正镜头运动' : '图像平面观测') : '未生成有效轨迹' }} ·
+          视频时间</span
         >
         <div class="actions">
-          <button class="textbtn" @click="downloadTrace">片段 CSV</button>
+          <button v-if="trace" class="textbtn" @click="downloadTrace">片段 CSV</button>
           <button class="textbtn" @click="downloadJson(id, video)">原片 JSON</button>
         </div>
       </div>
@@ -544,14 +647,17 @@ function downloadTrace() {
           <span>0 s</span><span>{{ sourceTime }}</span
           ><span>{{ fmt(video.seconds, 1) }} s</span>
         </div>
-        <p v-if="part.view" class="reading">
+        <p v-if="part.view && !evidence.scene_disagreement && trace" class="reading">
           <button class="textbtn" @click="library(part.view.start)">
             画面解读 · {{ fmt(part.view.start, 1) }} s</button
           ><span>{{ part.view.text }}</span>
         </p>
       </template>
 
-      <template v-if="page === 'trajectory'">
+      <p v-if="evidence.scene_disagreement" class="speed-note">
+        场景模型与运动观测不一致。场景标签为「{{ part.view.activity }}」。
+      </p>
+      <template v-if="page === 'trajectory' && trace">
         <Pane title="局部坐标分解" graphic :name="clipName + '-position'"
           ><Plate :panels="signals" :columns="2" interactive @seek="seek($event.x)"
         /></Pane>
@@ -591,18 +697,20 @@ function downloadTrace() {
           <Plate :panels="strokes" :legend="false" />
         </Pane>
         <div class="split">
-          <h3>小样本识别记录</h3>
+          <h3>小样本识别记录 · {{ filtered.length }} 段</h3>
           <select v-model="filter" aria-label="按识别结果筛选">
             <option value="">全部手法</option>
+            <option v-if="comparison?.added" value="new">新增候选</option>
             <option v-for="(l, k) in labels" :key="k" :value="k">{{ l }}</option>
           </select>
         </div>
-        <div class="tablebox ledger">
+        <div ref="ledger" class="tablebox ledger">
           <table>
             <thead>
               <tr>
                 <th>原片</th>
                 <th>片段 / s</th>
+                <th v-if="comparison">原版</th>
                 <th>候选</th>
                 <th>判别依据</th>
               </tr>
@@ -614,11 +722,14 @@ function downloadTrace() {
                 :class="{ selected: id === s.id && s.i === studio.motionIndex }"
               >
                 <td>
-                  <button class="textbtn" @click="choose(s)" :title="s.title">
+                  <button class="textbtn" @click="inspect(s)" :title="s.title">
                     {{ s.title.slice(0, 19) }}
                   </button>
                 </td>
                 <td>{{ fmt(s.start, 1) }} – {{ fmt(s.end, 1) }}</td>
+                <td v-if="comparison" :title="s.baseline?.reason">
+                  {{ labels[s.baseline?.label] || '—' }}
+                </td>
                 <td :style="{ color: color[s.label] }">{{ labels[s.label] }}</td>
                 <td>{{ s.reason }}</td>
               </tr>
@@ -626,10 +737,10 @@ function downloadTrace() {
           </table>
         </div>
       </template>
-      <Pane title="四项运动特征" graphic :name="clipName + '-features'">
+      <Pane v-if="trace" title="四项运动特征" graphic :name="clipName + '-features'">
         <Plate :panels="features" :legend="false" :columns="2" interactive @seek="seek($event.x)" />
       </Pane>
-      <details>
+      <details v-if="trace">
         <summary>测量口径及事件记录</summary>
         <p>
           速度取推进位移对原片时间的导数。相邻三个换向点构成一个滑动周期。半幅取两次横向行程的均值除以二，频率取周期倒数。未检出稳定周期时两项留空。
@@ -677,6 +788,14 @@ function downloadTrace() {
 .cohort {
   background: var(--pale);
   padding: 12px 16px;
+}
+.audit {
+  font-size: 16px;
+  padding: 9px 0;
+  color: #405770;
+}
+.audit strong {
+  color: var(--navy);
 }
 .files select:first-child {
   flex: 1;
