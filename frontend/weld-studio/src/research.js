@@ -191,7 +191,7 @@ export function useRecord(page, query) {
   return { data, error, loading, reload: () => refresh.value++ }
 }
 export const jobLabels = {
-  recognize: '运枪手法识别',
+  recognize: '操作类别辨识',
   pilot: '小样本训练',
   train: '联合微调',
   generate: '参考轨迹生成',

@@ -37,6 +37,15 @@ export function paths(g, code) {
     v['意图假设'],
   ])
 }
+// Map schema keys only when labelling a figure. Paths and exports retain source identifiers.
+const graphTerm = (key) =>
+  ({
+    工艺边界: '交互边界',
+    手法: '操作类别',
+    手法归属: '类别归属',
+    复核: '归类',
+  })[key] ?? key
+
 export function localGraph(g, r) {
   const map = {
     运动基元: 'track',
@@ -66,8 +75,8 @@ export function localGraph(g, r) {
         : n.name.length > 6
           ? n.name.slice(0, 5) + '…'
           : n.name,
-    title: n.kind + ' · ' + n.name + ' · ' + n.codes.length + ' 个窗口',
-    value: n.kind,
+    title: graphTerm(n.kind) + ' · ' + n.name + ' · ' + n.codes.length + ' 个窗口',
+    value: graphTerm(n.kind),
     anchor: n.kind === '运动基元' ? [798, 64 + 141 * (Number(n.name[1]) - 1)] : anchors[n.kind],
     r: g.kinetic ? 49 : 65,
     codes: n.codes,
@@ -77,7 +86,7 @@ export function localGraph(g, r) {
     links: edges.map((e) => [
       ns.findIndex((n) => n.id === e.source),
       ns.findIndex((n) => n.id === e.target),
-      e.relation === '运动组成' ? e.dwell.toFixed(2) + ' s' : e.relation,
+      e.relation === '运动组成' ? e.dwell.toFixed(2) + ' s' : graphTerm(e.relation),
     ]),
   }
 }

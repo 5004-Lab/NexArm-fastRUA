@@ -62,7 +62,7 @@ function sample() {
 <template>
   <nav v-if="topic === 'results'" class="agent-row">
     <a href="#results/analysis">定量实验</a><a href="#results/hardware">实机运动记录</a
-    ><a href="#techniques/analysis">手法判别</a>
+    ><a href="#techniques/analysis">操作类别判别</a>
   </nav>
   <Evaluation v-if="hardware" />
   <template v-else>
@@ -253,7 +253,7 @@ function sample() {
           <div v-for="group in [false, true]" class="pair">
             <Pane
               v-for="metric in ['ade', 'fde']"
-              :title="(group ? '逐手法' : '逐窗') + ' · ' + metric.toUpperCase()"
+              :title="(group ? '逐类别' : '逐窗') + ' · ' + metric.toUpperCase()"
               :name="s.id + '-' + n + '-' + metric + '-' + group"
               graphic
             >
@@ -303,7 +303,7 @@ function sample() {
       <p class="notation">
         验证窗来自
         {{ new Set(g.rows.filter((x) => x.split === 'validation').map((x) => x.sha256)).size }}
-        部原片。单一随机种子，未设置独立测试集。误差以光流估计为参照，不能据此推断实际焊枪尖端精度。
+        部原片。单一随机种子，未设置独立测试集。误差以光流估计为参照，不能据此推断末端执行器的空间精度。
       </p>
     </template>
   </template>

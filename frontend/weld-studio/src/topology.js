@@ -20,7 +20,7 @@ export function phase(r) {
     ],
   })
   return [
-    panel('运枪速率', 'v / D·s⁻¹', speed),
+    panel('交互点速率', 'v / D·s⁻¹', speed),
     panel('离散曲率', 'κ / D⁻¹', m.curvature),
     {
       title: '运动相图',

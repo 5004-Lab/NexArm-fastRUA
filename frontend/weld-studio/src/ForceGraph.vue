@@ -18,10 +18,10 @@ const refresh = ref(0)
 const info = computed(() => nodes.value[current.value])
 const colors = {
   video: ['视频', '#4c8eda'],
-  object: ['工件', '#4c8eda'],
+  object: ['交互对象', '#4c8eda'],
   context: ['情境', '#f2aa51'],
-  condition: ['工艺边界', '#e78a64'],
-  experience: ['手法', '#266197'],
+  condition: ['交互边界', '#e78a64'],
+  experience: ['操作类别', '#266197'],
   phase: ['区间', '#5fc3b5'],
   feature: ['特征', '#d8ccf4'],
   primitive: ['动作', '#81ccc5'],
@@ -262,20 +262,14 @@ onBeforeUnmount(() => {
         </g>
       </svg>
     </div>
-    <template #caption
-      ><div class="detail" v-if="info">
-        <strong>{{ info.name }}</strong
-        >　{{ info.title || info.value }}
-        <button
-          v-if="info.time != null"
-          class="textbtn"
-          @click="emit('choose', { ...info, seek: true })"
-        >
-          定位 {{ info.time.toFixed(2) }} s
-        </button>
-      </div></template
-    >
+    <template #caption>{{ title }}</template>
   </Pane>
+  <div class="detail" v-if="info" role="status" aria-label="节点实证">
+    <b>所选节点</b>　{{ info.title || info.name }}
+    <button v-if="info.time != null" class="textbtn" @click="emit('choose', { ...info, seek: true })">
+      跳至 {{ info.time.toFixed(2) }} s
+    </button>
+  </div>
 </template>
 <style scoped>
 .legend .dot {
@@ -298,6 +292,8 @@ svg {
   cursor: move;
 }
 .detail {
-  min-height: 38px;
+  margin: 8px 0;
+  line-height: 1.6;
+  min-height: 30px;
 }
 </style>

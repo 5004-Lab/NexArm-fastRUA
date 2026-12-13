@@ -101,7 +101,7 @@ function exportPoints() {
   <p v-if="outside" class="notation">该原片不在本次研究批次中。下方显示已分析的研究样本。</p>
   <div class="agent-row">
     <label
-      >样本
+      >实证样本
       <select v-model="code" aria-label="样本编号">
         <option v-for="item in g.rows" :value="item.code">
           {{ item.code }} · {{ splits[item.split] }} · {{ item.decision.label }}
@@ -158,7 +158,7 @@ function exportPoints() {
         </div>
       </div>
       <div>
-        <h3>窗口 {{ r.code }}　{{ r.decision.label }}</h3>
+        <h3>示范窗口 {{ r.code }}</h3>
         <dl class="facts">
           <dt>候选范围</dt>
           <dd>{{ fmt(r.start) }} – {{ fmt(r.end) }} s</dd>
@@ -204,7 +204,7 @@ function exportPoints() {
       </div>
     </div>
     <template v-if="['techniques', 'perception', 'recognition'].includes(topic)">
-      <h3>手法判别分布</h3>
+      <h3>操作类别分布</h3>
       <div class="study-scroll">
         <table class="research-table">
           <thead>
@@ -227,7 +227,7 @@ function exportPoints() {
       </div>
       <p class="notation">
         {{ g.rows.filter((x) => x.plan.a === 0 && x.plan.b === 7).length }} /
-        {{ g.rows.length }} 个候选窗保留完整时段。尚缺逐帧人工边界，无法评价定位精度。
+        {{ g.rows.length }} 个候选窗保留完整时段。尚缺逐帧人工边界，无法量化时段边界误差。
       </p>
     </template>
     <template v-if="['dataset', 'recognition', 'techniques'].includes(topic)">
@@ -277,19 +277,23 @@ function exportPoints() {
         >
         <MatrixPlot :chart="topology" label="单路径运动向量 · 4 × 6" />
         <template #caption
-          >{{ priorRow.slice(1).join(' ｜ ') }}。四行按 S1 至 S4
-          展开，转移质量以全窗转移总量归一化。</template
+          >行表示动作基元 S1 至
+          S4，列表示驻留占比、行程及四项转移频率。转移频率按全窗转移总量归一化。</template
         >
       </Pane>
+      <p v-if="g.kinetic && priorRow" class="notation" role="status" aria-label="所选示范的语义路径">
+        <b>示范 {{ priorRow[0] }}</b
+        >　{{ priorRow.slice(1).join(' ｜ ') }}
+      </p>
       <div class="study-scroll">
         <table class="research-table">
           <thead>
             <tr>
               <th>出处</th>
-              <th>手法</th>
+              <th>操作类别</th>
               <th>情境</th>
               <th>动作</th>
-              <th v-if="g.kinetic">工艺边界</th>
+              <th v-if="g.kinetic">交互边界</th>
               <th>意图假设</th>
             </tr>
           </thead>
@@ -304,7 +308,7 @@ function exportPoints() {
         {{ g.kinetic ? '每条路径还注入对应的 24 维运动投影。' : '历史实验只使用语义路径。' }}
       </p>
     </template>
-    <h3>工艺语义 · {{ r.code }}</h3>
+    <h3>交互语义 · {{ r.code }}</h3>
     <div class="study-scroll">
       <table class="research-table">
         <thead>
@@ -343,7 +347,7 @@ function exportPoints() {
         >
       </dd>
     </dl>
-    <p class="notation" v-if="g.kinetic">工艺边界假设　{{ r.concept.boundary || '未知' }}</p>
+    <p class="notation" v-if="g.kinetic">交互边界假设　{{ r.concept.boundary || '未知' }}</p>
     <p class="notation">依据标记由语言模型生成，可能误读原句。意图假设没有独立因果验证。</p>
     <template v-if="topic === 'patterns'">
       <h3>批次词表演化 · {{ splits[r.split] }}</h3>

@@ -1,4 +1,5 @@
 <script setup>
+import EmpiricalScope from './EmpiricalScope.vue'
 import { ref, shallowRef, computed, onUnmounted, watch } from 'vue'
 import { request, submit, studio, fmt, downloadJson } from './research.js'
 import AgentEvidence from './AgentEvidence.vue'
@@ -91,6 +92,7 @@ refresh()
   <section class="agent-page">
     <p v-if="err" role="alert" class="error">{{ err }}</p>
     <template v-if="s && g && s.corpus === g.id">
+      <EmpiricalScope v-if="topic === 'dataset'" :count="g.rows.length" />
       <p v-if="!g.kinetic" class="notation">
         历史语义实验，未注入运动拓扑。<button class="textbtn" @click="selected = ''">
           返回最新实验
@@ -156,7 +158,9 @@ refresh()
         :p="p"
         v-model:epoch="epoch"
       />
-      <AgentEvidence v-else :topic="topic" :g="g" :key="g.id" />
+      <section v-else aria-label="示范样本实证" class="sample-evidence">
+        <AgentEvidence :topic="topic" :g="g" :key="g.id" />
+      </section>
     </template>
     <p v-else-if="!err" role="status">读取实验记录…</p>
   </section>

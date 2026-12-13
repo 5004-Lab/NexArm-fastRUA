@@ -22,7 +22,7 @@ const chapterNumbers = ['IV', 'V', 'VI']
 
 const modules = [
   ['离线感知', 'recognition', 'trajectory', 'techniques'],
-  ['技能拓扑', 'detect', 'patterns', 'net'],
+  ['离线拓扑', 'detect', 'patterns', 'net'],
   ['在线策略', 'encoding', 'training', 'learning'],
 ].map(([short, ...ids], i) => ({
   short,
@@ -88,7 +88,7 @@ const heading = computed(
   () =>
     method.value?.[0] ||
     (topic.value === 'literature' ? '文献综述' : null) ||
-    (topic.value === 'teaching' ? '教学视频' : '研究片段'),
+    (topic.value === 'teaching' ? '示范视频' : '研究片段'),
 )
 const chapterActive = (i) => introIndex.value === i || chapterIndex.value === i
 function readTab() {
@@ -324,7 +324,7 @@ onErrorCaptured((e) => {
             :href="'#' + introductions[chapterIndex]"
             >{{
               topic === 'training' ? '离线参数学习' : chapterIndex === 2 ? '在线生成' : '离线知识提炼'
-            }}　·　模块 {{ chapterNumbers[chapterIndex] }}</a
+            }}　·　模块 {{ chapterNumbers[chapterIndex] }} 实证结果</a
           >
         </div>
         <Literature v-if="topic === 'literature'" />
@@ -368,7 +368,7 @@ onErrorCaptured((e) => {
                 v-if="teaching.length"
                 href="#teaching"
                 :aria-current="library && isTeaching ? 'page' : null"
-                >焊接教学</a
+                >示范原片</a
               >
             </nav>
           </div>

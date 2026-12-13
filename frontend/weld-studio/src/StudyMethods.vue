@@ -4,37 +4,33 @@ import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import Pane from './Pane.vue'
 import Methodology from './Methodology.vue'
-import { steps as details } from './methods.js'
 import SignalDiagram from './SignalDiagram.vue'
 import { sections } from './methodBank.js'
 const contributions = [
   [
-    '#perception',
-    '微幅动作如何判别？',
-    '单帧难以分开锯齿、月牙与三角。弧光和烟尘遮住转向点，讲解可能跨越多个示范。',
-    '多模态时空解耦',
-    '让视觉模型选择复看范围，把点轨迹和有时标的语句送回同一判断过程。',
+    'perception',
+    '如何分辨细微动作？',
+    '遮挡与镜头运动会改变视觉表象，讲解和操作也可能不同步。',
+    '由智能体选择时空视野，结合短时运动后验与异步语句推断整段动作。',
   ],
   [
-    '#discovery',
-    '隐性意图怎样表达？',
-    '动作词共现难以说明采用动作的原因。',
-    '异构技能拓扑归纳',
-    '将工况语义与基元行程、驻留和转移概率绑定到同一示范。',
+    'discovery',
+    '如何表征隐式操作意图？',
+    '仅凭动作名称无法区分不同交互状态下的节律变化。',
+    '以示范为索引，将交互边界和意图假设关联到基元行程、驻留及状态转移。',
   ],
   [
-    '#generation',
-    '经验如何影响续写？',
-    '离散手法名缺少转向时刻和幅度信息，二维摆动和推进还会相互耦合。',
-    '在线图条件注意力',
-    '向语言路径末端注入运动拓扑投影，由时间查询从当前观测解码后续动作。',
+    'generation',
+    '如何将经验用于连续预测？',
+    '离散语义无法直接给出未来位置，单段历史也未包含其他示范的变化模式。',
+    '将运动拓扑投影注入语义路径，由因果时间查询联合读取图先验和当前观测。',
   ],
 ]
 const fields = [
   [
     '原片与选段',
     'video · sha256 · split',
-    '每窗记录原片、起止秒数和固定用途。七部教学原片，沿用既有候选窗，无人工手法真值。',
+    '每窗记录原片、起止秒数和固定用途。按原片分区，操作类别取自模型推断。',
   ],
   [
     '视频与文稿',
@@ -66,19 +62,18 @@ const eq = computed(() =>
     <template v-if="part === 'method'">
       <template v-if="id === 'overview'">
         <p class="abstract">
-          <b>摘要</b>　本文研究 35
-          段教学示范中隐性运枪经验对动作续写的贡献。离线阶段从多模态片段提炼运动基元和工艺语义，归纳具有时序转移关系的异构技能图。在线阶段将冻结的图先验和当前观测注入
-          Fast-RUA 的因果注意力，一次生成 32
-          个连续值位置。实验分别检验运动拓扑、语义信息和独立无图训练的作用。
+          <b>摘要</b
+          >　连续操作示范同时包含瞬时运动、交互情境和隐式操作意图。本文研究如何从非结构化多模态示范中提炼可复用的技能表征，并在新观测到达时生成连续轨迹。离线阶段分别估计动作基元和片段语义，将二者归纳为异构技能图。在线阶段，Fast-RUA
+          以训练图、图像和历史位置为条件，一次预测未来多个时刻的交互点位置。
         </p>
         <div class="pair-boundary">
           <div>
-            <b>离线技能凝练　IV · V</b><span>Offline Skill Consolidation</span>示范集 →
-            运动后验与工艺语义 → 冻结的训练图 Gₜᵣ
+            <b>离线技能归纳　IV · V</b><span>Offline Skill Consolidation</span>示范集 →
+            动作基元与交互语义 → 冻结的训练图 Gₜᵣ
           </div>
           <div>
             <b>在线图条件动作生成　VI</b><span>Online Graph-Conditioned Action Generation</span>Gₜᵣ +
-            当前图像与历史观测 → Fast-RUA → 32 步轨迹
+            观测图像与历史轨迹 → Fast-RUA → H 步轨迹
           </div>
         </div>
         <h3>科学问题与方法选择</h3>
@@ -93,11 +88,15 @@ const eq = computed(() =>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(q, i) in contributions" :key="i">
+              <tr v-for="[module, question, gap, innovation] in contributions" :key="module">
                 <th>
-                  <a :href="q[0]">{{ q[1] }}</a>
+                  {{ question }}
                 </th>
-                <td v-for="item in q.slice(2)" class="wrapcell">{{ item }}</td>
+                <td class="wrapcell">{{ gap }}</td>
+                <td>
+                  <a :href="'#' + module">{{ sections[module][0] }}</a>
+                </td>
+                <td class="wrapcell">{{ innovation }}</td>
               </tr>
             </tbody>
           </table>
@@ -121,6 +120,12 @@ const eq = computed(() =>
         <span>({{ number }}.0)</span>
       </div>
       <p class="notation">{{ row[6] }}</p>
+      <template v-if="id === 'overview'">
+        <h3>任务适配边界</h3>
+        <p class="notation">
+          跨任务复用的是基元表征、图结构及条件解码接口。更换任务时需指定交互点、动作词表与坐标系，重新估计技能图并验证策略。当前实证以二维图像轨迹为监督，三维末端执行器轨迹需要独立的空间标定与运动参考。
+        </p>
+      </template>
       <template v-if="id === 'dataset'">
         <h3>单窗数据结构</h3>
         <div class="study-scroll">
@@ -146,7 +151,7 @@ const eq = computed(() =>
             :stages="[
               ['原片分组', '', '训练窗'],
               ['前后段切分', '', '32 + 32'],
-              ['前段编码', '', 'X, I, K'],
+              ['前段编码', '', 'X, I, Gₜᵣ'],
               ['轨迹监督', '', 'Ŷ'],
             ]"
             title="轨迹训练数据流"

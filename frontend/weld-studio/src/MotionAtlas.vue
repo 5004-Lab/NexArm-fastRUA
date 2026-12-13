@@ -50,7 +50,7 @@ const clock = computed(() => props.r.motion)
 </script>
 <template>
   <template v-if="topic === 'trajectory'">
-    <Pane title="运枪的速率与曲率相图" :name="r.code + '-phase'" graphic>
+    <Pane title="交互点速率与曲率相图" :name="r.code + '-phase'" graphic>
       <Plate :panels="profiles.slice(0, 3)" :legend="false" />
       <template #caption
         >对应点位移按画幅对角线 D 归一化。曲率取相邻方向转角除以局部平均段长，短段可放大噪声。</template
@@ -89,7 +89,7 @@ const clock = computed(() => props.r.motion)
           </tbody>
         </table>
         <p class="notation">
-          {{ r.code }}　行程 {{ fmt(clock.path, 4) }} D<br />工艺边界推断　{{
+          {{ r.code }}　行程 {{ fmt(clock.path, 4) }} D<br />交互边界推断　{{
             r.concept.boundary || '未知'
           }}
         </p></Pane
@@ -97,10 +97,10 @@ const clock = computed(() => props.r.motion)
     </div>
   </template>
   <template v-if="['techniques', 'recognition', 'dataset'].includes(topic)">
-    <Pane title="不同运枪手法的轨迹族" name="motion-shapes" graphic>
+    <Pane title="按操作类别分组的轨迹族" name="motion-shapes" graphic>
       <Plate :panels="phasePortrait" :legend="false" />
       <template #caption
-        >每条轨迹始于原点，纵轴向上。各子图的横纵比例一致，坐标范围随手法变化。</template
+        >每条轨迹始于原点，纵轴向上。各子图的横纵比例一致，坐标范围随类别变化。</template
       ></Pane
     >
     <div class="pair">
@@ -108,9 +108,9 @@ const clock = computed(() => props.r.motion)
         <MatrixPlot :chart="cross" label="行 · 视觉初判　列 · 跨模态判别 / 窗" integer />
         <template #caption>记录两次语义判断的联合频数，未使用人工真值。</template></Pane
       >
-      <Pane title="运枪手法的运动组成" name="technique-signatures" graphic>
-        <MatrixPlot :chart="occupation(g.rows)" label="各手法的基元时间占比" />
-        <template #caption>行末为片段数。按模型手法分组，显示组内平均状态占用。</template></Pane
+      <Pane title="各操作类别的基元组成" name="technique-signatures" graphic>
+        <MatrixPlot :chart="occupation(g.rows)" label="各类别的基元时间占比" />
+        <template #caption>行末为片段数。按模型推断的类别分组，显示组内平均状态占用。</template></Pane
       >
     </div></template
   >
@@ -122,7 +122,7 @@ const clock = computed(() => props.r.motion)
   >
     <Plate :panels="population(g.rows)" />
     <template #caption
-      >每点对应一段示范，颜色表示模型推断的手法。净位移为首末点距离，D 为画幅对角线。</template
+      >每点对应一段示范，颜色表示模型推断的类别。净位移为首末点距离，D 为画幅对角线。</template
     ></Pane
   >
   <template v-if="['net', 'encoding', 'patterns'].includes(topic)">
