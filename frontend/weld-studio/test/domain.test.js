@@ -50,7 +50,7 @@ test('figure terminology is separate from the archived graph schema and semantic
   const before = structuredClone(graph)
   const figure = localGraph(graph, { code: 'a' })
   assert.equal(figure.nodes[1].value, '操作类别')
-  assert.equal(figure.nodes[2].value, '交互边界')
+  assert.equal(figure.nodes[2].value, '物理约束')
   assert.equal(figure.links[0][2], '类别归属')
   assert.equal(paths(graph, 'b')[0][1], 'n1')
   assert.deepEqual(graph, before)

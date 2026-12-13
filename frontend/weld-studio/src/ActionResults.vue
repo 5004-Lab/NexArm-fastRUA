@@ -41,30 +41,36 @@ function exportSteps() {
   ])
 }
 const path = computed(() => predictionPanels(r.value, current.value))
-const benchTransformer = computed(() =>
-  props.s.benchmarks?.Transformer?.rows?.find((x) => x.code === current.value?.code)?.pred,
-)
+const benchOf = (name) =>
+  props.s.benchmarks?.[name]?.rows?.find((x) => x.code === current.value?.code)?.pred
+const benchTransformer = computed(() => benchOf('Transformer'))
+const benchVlm = computed(() => benchOf('Qwen3VL_ZeroShot'))
+const benchFlow = computed(() => benchOf('ConditionalFlow'))
+
 const benchRows = computed(() => {
   const list = [
-    ['经验图谱 + Fast-RUA（完整方法）', scores.value.model?.ade, scores.value.model?.fde, '有（语义+基元）', '有'],
-    ['消融 · 无图独立模型', scores.value.control?.ade, scores.value.control?.fde, '无', '无'],
-    ['消融 · 仅语义路径（去基元）', scores.value.semantic?.ade, scores.value.semantic?.fde, '仅语义', '有'],
-    ['消融 · 推理阶段去图', scores.value.without?.ade, scores.value.without?.fde, '推理屏蔽', '有'],
+    ['经验先验快慢协同解码（本文完整方法）', '完整系统', scores.value.model?.ade, scores.value.model?.fde, '语义 + 基元拓扑'],
+    ['消融 · 推理阶段屏蔽经验图谱', '消融实验', scores.value.without?.ade, scores.value.without?.fde, '推理屏蔽'],
+    ['消融 · 仅保留语义路径（去运动基元）', '消融实验', scores.value.semantic?.ade, scores.value.semantic?.fde, '仅语义'],
+    ['消融 · 无经验图谱独立策略', '消融实验', scores.value.control?.ade, scores.value.control?.fde, '无'],
   ]
   if (props.s.benchmarks) {
-    for (const [k, label] of [
-      ['Transformer', '对比 · Transformer 轨迹生成'],
-      ['GRU', '对比 · GRU 时序预测'],
-      ['MLP', '对比 · MLP 连续回归'],
-      ['Linear', '对比 · 线性速度外推'],
+    for (const [k, cat, label] of [
+      ['NoSpline', '消融实验', '消融 · 去除趋势锚定与样条残差（直接回归）'],
+      ['ConditionalFlow', '轨迹生成模型', '生成模型 · 条件流匹配策略 (Conditional Flow Matching)'],
+      ['Transformer', '轨迹生成模型', '序列模型 · Transformer 因果轨迹生成'],
+      ['MLP', '轨迹生成模型', '连续回归 · 多层感知机轨迹预测 (MLP)'],
+      ['GRU', '轨迹生成模型', '序列模型 · 双层 GRU 编码-解码预测'],
+      ['Qwen3VL_ZeroShot', '大模型基线', '多模态大模型 · Qwen3-VL-4B 零样本轨迹生成'],
+      ['Linear', '运动学基线', '传统基线 · 线性速度趋势外推'],
     ]) {
       if (props.s.benchmarks[k]) {
-        list.push([label, props.s.benchmarks[k].ade, props.s.benchmarks[k].fde, '无', '无'])
+        list.push([label, cat, props.s.benchmarks[k].ade, props.s.benchmarks[k].fde, '无'])
       }
     }
   }
-  list.push(['基线 · 末点持有', scores.value.still?.ade, scores.value.still?.fde, '无', '无'])
-  return list.filter((row) => row[1] != null)
+  list.push(['传统基线 · 观测末点保持', '运动学基线', scores.value.still?.ade, scores.value.still?.fde, '无'])
+  return list.filter((row) => row[2] != null)
 })
 const strongestHoldError = computed(() =>
   props.p.rows.reduce((a, b) => (a.still.ade >= b.still.ade ? a : b)),
@@ -137,7 +143,7 @@ function sample() {
       </div>
       <p v-for="[, state] in steps.filter(([, v]) => v.error)" role="alert">{{ state.error }}</p>
       <template v-if="s.losses.length">
-        <Pane title="Fast-RUA 学习动态" :name="s.id + '-loss'" graphic>
+        <Pane title="快慢协同连续策略学习动态" :name="s.id + '-loss'" graphic>
           <template #tools><button class="textbtn" @click="exportSteps">逐步 CSV</button></template>
           <Plate :panels="curves(s)" :columns="3" />
           <template #caption
@@ -276,50 +282,54 @@ function sample() {
             点。平面图按图像方向显示，时序图保留原片时间。</template
           >
         </Pane>
-        <Pane title="三维时空连续轨迹可视化 (X, Y, τ)" :name="current.code + '-3d-e' + n" graphic>
+        <Pane title="MATLAB 风格三维连续轨迹对比 (s, d, z)" :name="current.code + '-3d-e' + n" graphic>
           <Trajectory3D
             :code="current.code"
             :observed="r.xy.slice(0, 32)"
             :target="r.xy.slice(32)"
             :pred="current.pred"
             :control="current.independent"
+            :vlm="benchVlm"
+            :flow="benchFlow"
             :transformer="benchTransformer"
           />
           <template #caption>
-            {{ current.code }} · 三维时空流形投影（横轴 X、纵轴 Y、竖轴归一化相位 τ），支持多视角切换与方位角/俯仰角连续旋转。
+            {{ current.code }} · 学术三维坐标盒与底面正交投影对比，支持切换物理工作空间 (mm) 与归一化时空相位流形，支持 SVG 矢量图与 600 DPI PNG 导出。
           </template>
         </Pane>
-        <Pane title="UR5 六自由度机械臂数字孪生高保真仿真" :name="current.code + '-ur5-e' + n" graphic>
+        <Pane title="MuJoCo 4.0 · UR5 机械臂与末端工具高保真数字孪生" :name="current.code + '-ur5-e' + n" graphic>
           <DigitalTwin3D
             :code="current.code"
             :observed="r.xy.slice(0, 32)"
             :target="r.xy.slice(32)"
             :pred="current.pred"
             :control="current.independent"
+            :vlm="benchVlm"
+            :flow="benchFlow"
             :transformer="benchTransformer"
             :times="r.times"
           />
           <template #caption>
-            {{ current.code }} · 基于 UR5 标准连杆运动学（L₂=425 mm, L₃=392 mm, 工具长度=145 mm）实时求解 6-DOF 逆运动学，支持切换执行策略、倍速回放与工作空间/关节角速度物理约束校核。
+            {{ current.code }} · 接入服务器端 MuJoCo 硬件物理仿真引擎（UR5 六自由度机械臂 + 末端操作工具 + 多种三维物理工件），在三维空间同屏渲染并物理执行各方法生成轨迹，实时校核逆运动学可达性、关节限位、碰撞门控与六维腕力传感。
           </template>
         </Pane>
-        <div v-if="topic === 'results' && benchRows.length" class="study-scroll" style="margin-top: 12px">
-          <h3>消融实验与多模型基线对比（同一隔离验证集）</h3>
+        <div v-if="['results', 'learning', 'generation'].includes(topic) && benchRows.length" class="study-scroll" style="margin-top: 12px">
+          <h3>消融实验与多模型对比（轨迹生成模型 & 多模态大模型）</h3>
           <table class="research-table">
             <thead>
               <tr>
-                <th>实验方法 / 模型类别</th>
-                <th>推理图先验</th>
-                <th>训练经验图</th>
+                <th>实验方法</th>
+                <th>对比组别</th>
+                <th>经验本体先验</th>
                 <th>ADE ↓</th>
                 <th>FDE ↓</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="([name, ade, fde, infG, trG], idx) in benchRows" :key="name" :class="{ selected: idx === 0 }">
+              <tr v-for="([name, cat, ade, fde, infG], idx) in benchRows" :key="name" :class="{ selected: idx === 0 }">
                 <th>{{ name }}</th>
+                <td>{{ cat }}</td>
                 <td>{{ infG }}</td>
-                <td>{{ trG }}</td>
                 <td>{{ fmt(ade, 5) }}</td>
                 <td>{{ fmt(fde, 5) }}</td>
               </tr>

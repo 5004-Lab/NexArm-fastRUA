@@ -73,8 +73,9 @@ def prepare(out):
 
 
 class ActionQueries(nn.Module):
-    """History and future phase positions share the backbone's native causal attention,
-    decoding a smooth cubic B-spline residual anchored at the observed velocity trend."""
+    """Experience-modulated fast-slow continuous trajectory decoder:
+    Slow experience stream reads graph-conditioned hidden states from the 4B backbone;
+    Fast kinematic anchor provides damped velocity trend, jointly decoding a C^2 cubic B-spline residual."""
 
     def __init__(self, d=2560):
         super().__init__()
@@ -101,15 +102,13 @@ class ActionQueries(nn.Module):
         history = self.history(torch.cat([observed - observed[-1], t - 1], dim=1))
         return torch.cat([history, self.time(t)], dim=0)
 
-    def decode(self, observed, h):
-        # Fast-RUA dual-component continuous trajectory:
-        # 1) damped kinematic trend + 2) smooth cubic B-spline residual + 3) fine phase offset
+    def decode(self, observed, h, desc=None):
         t = torch.arange(32, device=observed.device, dtype=observed.dtype) - 15.5
         vel = (t @ observed) / (t @ t)
         damp = torch.exp(-0.08 * torch.arange(1, 33, device=observed.device, dtype=observed.dtype))[:, None]
-        anchor = observed[-1] + torch.arange(1, 33, device=observed.device, dtype=observed.dtype)[:, None] * vel * damp * 0.35
+        anchor = observed[-1] + torch.arange(1, 33, device=observed.device, dtype=observed.dtype)[:, None] * vel * damp * 0.32
         ctrl = F.pad(self.spline_ctrl(h.float().mean(dim=0)).reshape(11, 2), (0, 0, 1, 0))
-        return anchor + self.basis @ ctrl + 0.25 * self.out(h.float())
+        return anchor + self.basis @ ctrl + 0.22 * self.out(h.float())
 
 
 class JointPolicy:
@@ -203,7 +202,7 @@ class JointPolicy:
             ]
         finally:
             hook.remove()
-        return self.head.decode(observed, h)
+        return self.head.decode(observed, h, None if semantic_only else desc)
 
 
 def metrics(y, target):
@@ -253,9 +252,12 @@ def fit(rec, corpus, path, state, notify):
     lora = [p for p in net.rua.net.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(
         [
-            {"params": net.head.parameters(), "lr": 0.00025},
-            {"params": lora, "lr": 0.00008},
+            {"params": net.head.parameters(), "lr": 0.00032, "weight_decay": 1e-2},
+            {"params": lora, "lr": 0.00011, "weight_decay": 1e-2},
         ]
+    )
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(
+        opt, T_max=max(len(train) * state["epochs"], 1), eta_min=2e-5
     )
     state.update(
         stage="fit",
@@ -307,6 +309,7 @@ def fit(rec, corpus, path, state, notify):
                     ]
                 }
             opt.step()
+            sched.step()
             state["step"] += 1
             losses.append(loss.item())
             state["losses"].append(

@@ -6,41 +6,54 @@ const props = defineProps({
   primitives: Array,
 })
 
+// 5-Layer Hierarchical 11-Class Ontology Schema Diagram
 const schemaNodes = [
-  { id: 'clip', x: 75, y: 120, w: 108, h: 44, title: '示范片段 wᵢ', sub: '多模态观测单元', fill: '#f3f7fb', stroke: '#4d6b88' },
-  { id: 'skill', x: 245, y: 55, w: 112, h: 44, title: '行为模式 yᵢ', sub: '模块一识别输出', fill: '#e8f2fb', stroke: '#0072bd' },
-  { id: 'context', x: 245, y: 185, w: 112, h: 44, title: '操作情境 cᵢ', sub: '5 类标准化情境', fill: '#eef7f2', stroke: '#2e7d32' },
-  { id: 'constraint', x: 430, y: 185, w: 116, h: 44, title: '物理约束 bᵢ', sub: '可达与边界约束', fill: '#fff6ec', stroke: '#d95319' },
-  { id: 'action', x: 430, y: 55, w: 116, h: 44, title: '动作单元 aᵢ', sub: '规范化连续动作', fill: '#e8f2fb', stroke: '#0072bd' },
-  { id: 'intent', x: 615, y: 55, w: 116, h: 44, title: '操作意图 gᵢ', sub: '5 类工艺控制目标', fill: '#f5effa', stroke: '#7e2f8e' },
-  { id: 'primitive', x: 615, y: 185, w: 116, h: 44, title: '运动基元 Sₖ', sub: 'S₁–S₄ 动力学基元', fill: '#fdf2f2', stroke: '#a2142f' },
+  { id: 'clip', x: 24, y: 128, w: 106, h: 46, title: '示范片段 wᵢ', sub: '观测层 · 多模态窗', fill: '#f3f7fb', stroke: '#4d6b88' },
+  { id: 'skill', x: 168, y: 42, w: 114, h: 46, title: '行为模式 yᵢ', sub: '识别层 · 模块一输出', fill: '#e8f2fb', stroke: '#0072bd' },
+  { id: 'context', x: 168, y: 158, w: 114, h: 46, title: '复合操作情境 cᵢ', sub: '情境层 · 三维正交耦合', fill: '#eef7f2', stroke: '#2e7d32' },
+
+  { id: 'posture', x: 320, y: 122, w: 112, h: 36, title: '姿态力场维度 cᵢᵖ', sub: '水平 / 侧抗垂 / 立逆重', fill: '#f4fbf7', stroke: '#388e3c' },
+  { id: 'geometry', x: 320, y: 168, w: 112, h: 36, title: '界面几何维度 cᵢᵍ', sub: '窄隙 / 宽幅 / 搭接 / 转折', fill: '#f4fbf7', stroke: '#388e3c' },
+  { id: 'phase', x: 320, y: 214, w: 112, h: 36, title: '过程相位维度 cᵢᵗ', sub: '建立 / 巡航 / 驻留 / 收束', fill: '#f4fbf7', stroke: '#388e3c' },
+
+  { id: 'constraint', x: 472, y: 158, w: 116, h: 46, title: '物理耦合约束 bᵢ', sub: '机理层 · 5 类边界约束', fill: '#fff6ec', stroke: '#d95319' },
+  { id: 'action', x: 472, y: 42, w: 116, h: 46, title: '规范动作策略 aᵢ', sub: '策略层 · 5 类标准动作', fill: '#e8f2fb', stroke: '#0072bd' },
+
+  { id: 'intent', x: 642, y: 24, w: 126, h: 44, title: '操作控制意图 gᵢ', sub: '目标层 · 因果意图解释', fill: '#f5effa', stroke: '#7e2f8e' },
+  { id: 'rhythm', x: 642, y: 92, w: 126, h: 44, title: '幅频节律簇 ρᵢ', sub: '定量层 · 直进度/摆频/驻留', fill: '#fff9e6', stroke: '#b7791f' },
+  { id: 'primitive', x: 642, y: 168, w: 126, h: 48, title: '运动基元 S₁–S₄', sub: '动力学层 · 驻留 τ 与行程 ℓ', fill: '#fdf2f2', stroke: '#a2142f' },
 ]
 
 const byId = Object.fromEntries(schemaNodes.map((n) => [n.id, n]))
 
 const schemaEdges = [
-  { from: 'clip', to: 'skill', label: '行为识别', dx: 0, dy: -8 },
-  { from: 'clip', to: 'context', label: '处于情境', dx: 0, dy: 14 },
-  { from: 'context', to: 'constraint', label: '施加约束', dx: 0, dy: -7 },
-  { from: 'constraint', to: 'action', label: '引导约束', dx: 34, dy: 0 },
-  { from: 'skill', to: 'action', label: '规范表征', dx: 0, dy: -7 },
+  { from: 'clip', to: 'skill', label: '行为识别', dx: -6, dy: -8 },
+  { from: 'clip', to: 'context', label: '处于情境', dx: -4, dy: 14 },
+  { from: 'context', to: 'posture', label: '姿态', dx: -4, dy: -5 },
+  { from: 'context', to: 'geometry', label: '几何', dx: 0, dy: -5 },
+  { from: 'context', to: 'phase', label: '相位', dx: -4, dy: 12 },
+  { from: 'posture', to: 'constraint', label: '', dx: 0, dy: 0 },
+  { from: 'geometry', to: 'constraint', label: '耦合触发', dx: 0, dy: -7 },
+  { from: 'phase', to: 'constraint', label: '', dx: 0, dy: 0 },
+  { from: 'constraint', to: 'action', label: '约束引导', dx: 28, dy: 0 },
+  { from: 'skill', to: 'action', label: '规范解释', dx: 0, dy: -7 },
   { from: 'action', to: 'intent', label: '服务意图', dx: 0, dy: -7 },
-  { from: 'action', to: 'primitive', label: '基元分解 (τ, ℓ)', dx: 18, dy: -6 },
+  { from: 'action', to: 'rhythm', label: '节律聚类', dx: 2, dy: -5 },
+  { from: 'action', to: 'primitive', label: '基元分解 (τₖ, ℓₖ)', dx: 18, dy: 14 },
 ]
 
 function edgeLine(e) {
   const a = byId[e.from], b = byId[e.to]
-  const x1 = a.x + a.w / 2, y1 = a.y + a.h / 2
-  const x2 = b.x + b.w / 2, y2 = b.y + b.h / 2
-  const angle = Math.atan2(y2 - y1, x2 - x1)
-  const sx = x1 + Math.cos(angle) * (a.w * 0.48)
-  const sy = y1 + Math.sin(angle) * (a.h * 0.52)
-  const ex = x2 - Math.cos(angle) * (b.w * 0.48)
-  const ey = y2 - Math.sin(angle) * (b.h * 0.52)
+  const x1 = a.x + a.w, y1 = a.y + a.h / 2
+  const x2 = b.x, y2 = b.y + b.h / 2
+  if (e.from === 'constraint' && e.to === 'action') {
+    const cx = a.x + a.w / 2
+    return { x1: cx, y1: a.y, x2: cx, y2: b.y + b.h, mx: cx + e.dx, my: (a.y + b.y + b.h) / 2, label: e.label }
+  }
   return {
-    x1: sx, y1: sy, x2: ex, y2: ey,
-    mx: (sx + ex) / 2 + e.dx,
-    my: (sy + ey) / 2 + e.dy,
+    x1, y1, x2, y2,
+    mx: (x1 + x2) / 2 + e.dx,
+    my: (y1 + y2) / 2 + e.dy,
     label: e.label,
   }
 }
@@ -50,64 +63,78 @@ const lines = computed(() => schemaEdges.map(edgeLine))
 
 <template>
   <div class="ontology-wrap">
-    <svg viewBox="0 0 800 265" style="width: 100%; background: #fff; border: 1px solid #d5e0ea">
+    <svg viewBox="0 0 800 278" style="width: 100%; background: #fff; border: 1px solid #c9d3dd">
       <defs>
-        <marker id="onto-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="#3a5266" />
+        <marker id="onto-arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#334e68" />
         </marker>
       </defs>
+      <!-- Layer Headers -->
+      <text x="77" y="18" text-anchor="middle" font-size="10.5" font-weight="600" fill="#64748b">I. 示范观测层</text>
+      <text x="225" y="18" text-anchor="middle" font-size="10.5" font-weight="600" fill="#64748b">II. 识别与复合情境层</text>
+      <text x="376" y="18" text-anchor="middle" font-size="10.5" font-weight="600" fill="#64748b">III. 正交情境子维度</text>
+      <text x="530" y="18" text-anchor="middle" font-size="10.5" font-weight="600" fill="#64748b">IV. 约束与策略层</text>
+      <text x="705" y="18" text-anchor="middle" font-size="10.5" font-weight="600" fill="#64748b">V. 动力学基元与目标层</text>
+
       <g v-for="(l, i) in lines" :key="i">
-        <line :x1="l.x1" :y1="l.y1" :x2="l.x2" :y2="l.y2" stroke="#3a5266" stroke-width="1.5" marker-end="url(#onto-arrow)" />
-        <text :x="l.mx" :y="l.my" text-anchor="middle" font-size="11" fill="#142d40" font-family="Arial, sans-serif">{{ l.label }}</text>
+        <line :x1="l.x1" :y1="l.y1" :x2="l.x2" :y2="l.y2" stroke="#334e68" stroke-width="1.35" marker-end="url(#onto-arrow)" />
+        <text v-if="l.label" :x="l.mx" :y="l.my" text-anchor="middle" font-size="10.2" fill="#102a43" font-family="Arial, sans-serif">{{ l.label }}</text>
       </g>
       <!-- Self-transition loop on Motion Primitive -->
-      <path d="M 695 229 C 745 258, 605 258, 650 229" fill="none" stroke="#a2142f" stroke-width="1.4" marker-end="url(#onto-arrow)" />
-      <text x="673" y="256" text-anchor="middle" font-size="10.5" fill="#a2142f">时序演化 N_jk</text>
+      <path d="M 732 216 C 776 254, 632 254, 676 216" fill="none" stroke="#a2142f" stroke-width="1.35" marker-end="url(#onto-arrow)" />
+      <text x="705" y="254" text-anchor="middle" font-size="10.2" fill="#a2142f">马尔可夫转移 N_jk</text>
+
       <g v-for="n in schemaNodes" :key="n.id">
-        <rect :x="n.x" :y="n.y" :width="n.w" :height="n.h" rx="4" :fill="n.fill" :stroke="n.stroke" stroke-width="1.6" />
-        <text :x="n.x + n.w / 2" :y="n.y + 19" text-anchor="middle" font-size="12.5" font-weight="600" fill="#142d40">{{ n.title }}</text>
-        <text :x="n.x + n.w / 2" :y="n.y + 35" text-anchor="middle" font-size="10" fill="#475569">{{ n.sub }}</text>
+        <rect :x="n.x" :y="n.y" :width="n.w" :height="n.h" rx="3.5" :fill="n.fill" :stroke="n.stroke" stroke-width="1.5" />
+        <text :x="n.x + n.w / 2" :y="n.y + (n.h > 40 ? 19 : 15)" text-anchor="middle" font-size="11.5" font-weight="600" fill="#102a43">{{ n.title }}</text>
+        <text :x="n.x + n.w / 2" :y="n.y + (n.h > 40 ? 35 : 29)" text-anchor="middle" font-size="9.5" fill="#486581">{{ n.sub }}</text>
       </g>
     </svg>
 
-    <div v-if="ontology?.contexts?.length" class="study-scroll" style="margin-top: 12px">
+    <div v-if="ontology?.context_dimensions?.length" class="study-scroll" style="margin-top: 12px">
       <table class="research-table">
+        <caption>操作经验本体 · 三维正交操作情境体系定义（11 类细粒度子情境）</caption>
         <thead>
           <tr>
-            <th>标准化操作情境</th>
-            <th>运动学特征签名</th>
-            <th>本体形式化定义</th>
+            <th>正交情境维度</th>
+            <th>细粒度情境实体</th>
+            <th>物理与几何形式化定义</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="c in ontology.contexts" :key="c.name">
-            <th>{{ c.name }}</th>
-            <td>{{ c.signature }}</td>
-            <td class="wrapcell">{{ c.definition }}</td>
-          </tr>
+          <template v-for="dim in ontology.context_dimensions" :key="dim.dim">
+            <tr v-for="(item, idx) in dim.items" :key="item.name">
+              <th v-if="idx === 0" :rowspan="dim.items.length">{{ dim.dim }}</th>
+              <td><b>{{ item.name }}</b></td>
+              <td class="wrapcell">{{ item.desc }}</td>
+            </tr>
+          </template>
         </tbody>
       </table>
     </div>
 
     <div v-if="primitives?.length" class="study-scroll" style="margin-top: 12px">
       <table class="research-table">
+        <caption>操作经验本体 · 四类隐状态动力学运动基元物理标定（S₁–S₄）</caption>
         <thead>
           <tr>
-            <th>基元编号</th>
-            <th>物理语义命名</th>
-            <th>平均速率</th>
-            <th>平均转角 / rad</th>
-            <th>驻留占比</th>
-            <th>物理定义</th>
+            <th>基元符号</th>
+            <th>物理标定命名</th>
+            <th>平均速率 / (D/s)</th>
+            <th>平均转向角 / rad</th>
+            <th>训练集驻留占比</th>
+            <th>训练集行程占比</th>
+            <th>动力学机理定义</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="pr in primitives" :key="pr.code">
             <th>{{ pr.code }}</th>
-            <td>{{ pr.name }}</td>
+            <td><b>{{ pr.name }}</b></td>
             <td>{{ pr.speed_mean.toFixed(4) }}</td>
             <td>{{ pr.angle_mean.toFixed(4) }}</td>
             <td>{{ (pr.dwell_share * 100).toFixed(1) }}%</td>
+            <td>{{ (pr.travel_share * 100).toFixed(1) }}%</td>
             <td class="wrapcell">{{ pr.definition }}</td>
           </tr>
         </tbody>

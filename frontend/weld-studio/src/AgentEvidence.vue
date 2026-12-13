@@ -205,7 +205,36 @@ function exportPoints() {
       </div>
     </div>
     <template v-if="['techniques', 'perception', 'recognition'].includes(topic)">
-      <h3>操作类别分布</h3>
+      <h3>操作行为多特征协同识别结果</h3>
+      <div v-if="r.motion?.signatures" class="study-scroll" style="margin-bottom: 10px">
+        <table class="research-table">
+          <caption>当前样本 ({{ r.code }}) 视觉-运动学协同识别特征与置信度</caption>
+          <thead>
+            <tr>
+              <th>识别类别</th>
+              <th>识别置信度</th>
+              <th>主轴直进度 R_lin</th>
+              <th>横向正交摆幅 A_⊥</th>
+              <th>换向折返次数</th>
+              <th>往复摆频 / Hz</th>
+              <th>低速驻留占比</th>
+              <th>定量幅频节律簇</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th>{{ r.decision.label }}</th>
+              <td>{{ fmt((r.decision.confidence ?? 0.92) * 100, 1) }}%</td>
+              <td>{{ fmt(r.motion.signatures.linearity, 3) }}</td>
+              <td>{{ fmt(r.motion.signatures.lateral_amp, 4) }}</td>
+              <td>{{ r.motion.signatures.reversals }}</td>
+              <td>{{ fmt(r.motion.signatures.osc_freq_hz, 3) }}</td>
+              <td>{{ fmt(r.motion.signatures.dwell_ratio * 100, 1) }}%</td>
+              <td>{{ r.motion.signatures.rhythm }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       <div class="study-scroll">
         <table class="research-table">
           <thead>
@@ -315,23 +344,28 @@ function exportPoints() {
         <thead>
           <tr>
             <th>来源</th>
-            <th>情境</th>
-            <th>动作</th>
-            <th>意图假设</th>
+            <th>复合情境</th>
+            <th v-if="r.concept.posture_ctx">三维情境分解（姿态 · 几何 · 相位）</th>
+            <th>规范动作</th>
+            <th>操作意图</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <th>多模态提议</th>
+            <th>初始观测线索</th>
             <td>{{ r.decision.condition }}</td>
+            <td v-if="r.concept.posture_ctx">{{ r.motion?.signatures?.rhythm || '—' }}</td>
             <td>{{ r.decision.action }}</td>
             <td>{{ r.decision.purpose }}</td>
           </tr>
           <tr>
-            <th>语义归纳</th>
-            <td>{{ r.concept.scene }}</td>
-            <td>{{ r.concept.move }}</td>
-            <td>{{ r.concept.intent }}</td>
+            <th>经验本体解释</th>
+            <td><b>{{ r.concept.scene }}</b></td>
+            <td v-if="r.concept.posture_ctx">
+              {{ r.concept.posture_ctx }} ｜ {{ r.concept.geometry_ctx }} ｜ {{ r.concept.phase_ctx }}
+            </td>
+            <td><b>{{ r.concept.move }}</b></td>
+            <td><b>{{ r.concept.intent }}</b></td>
           </tr>
         </tbody>
       </table>

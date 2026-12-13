@@ -25,14 +25,63 @@ def measure(row):
     radius = (distance[1:] + distance[:-1]) / 2
     curvature = np.divide(angle, radius, out=np.zeros_like(angle), where=defined)
     features = np.column_stack([np.log1p(speed), unit, np.r_[0, np.abs(angle)]])
+    # Principal-axis decomposition for Module 1 recognition & rhythm profiling
+    centered = p - p.mean(axis=0, keepdims=True)
+    _, _, vt = np.linalg.svd(centered, full_matrices=False)
+    e_par, e_perp = vt[0], vt[1]
+    if np.dot(p[-1] - p[0], e_par) < 0:
+        e_par = -e_par
+    s_proj = centered @ e_par
+    d_proj = centered @ e_perp
+    total_path = float(distance.sum())
+    total_dur = float(dt.sum())
+    net_disp = float(np.linalg.norm(p[-1] - p[0]))
+    linearity = float(net_disp / max(total_path, 1e-6))
+    lat_iqr = float(np.percentile(d_proj, 75) - np.percentile(d_proj, 25))
+    lat_vel = np.diff(d_proj) / dt
+    # Smooth 3-tap lateral velocity to count genuine oscillation reversals
+    if len(lat_vel) >= 3:
+        smooth_lv = np.convolve(lat_vel, [0.25, 0.5, 0.25], mode="valid")
+    else:
+        smooth_lv = lat_vel
+    deadband = max(float(np.std(smooth_lv)) * 0.22, 1e-5)
+    signs = np.sign(np.where(np.abs(smooth_lv) > deadband, smooth_lv, 0.0))
+    nz = signs[signs != 0]
+    reversals = int(np.sum(nz[1:] * nz[:-1] < 0)) if len(nz) > 1 else 0
+    osc_freq = float(reversals / max(2.0 * total_dur, 1e-6))
+    med_v = float(np.median(speed)) if len(speed) else 0.0
+    dwell_ratio = float(np.mean(speed <= max(med_v * 0.48, 1e-4)))
+    speed_mean = float(np.mean(speed))
+    speed_cv = float(np.std(speed) / max(speed_mean, 1e-6))
+
+    if linearity >= 0.72 and reversals <= 3:
+        rhythm = "匀速直进节律"
+    elif dwell_ratio >= 0.26 and reversals >= 3:
+        rhythm = "双侧驻留摆动节律"
+    elif osc_freq >= 0.65 or reversals >= 5:
+        rhythm = "高频周期往复节律"
+    else:
+        rhythm = "弧形平滑过渡节律"
+
     return features, dict(
         dt=dt.tolist(),
         distance=distance.tolist(),
         speed=speed.tolist(),
         curvature=[None]
         + [float(x) if valid else None for x, valid in zip(curvature, defined)],
-        path=float(distance.sum()),
-        duration=float(dt.sum()),
+        path=total_path,
+        duration=total_dur,
+        s_proj=np.round(s_proj, 5).tolist(),
+        d_proj=np.round(d_proj, 5).tolist(),
+        signatures=dict(
+            linearity=round(linearity, 4),
+            lateral_amp=round(lat_iqr, 5),
+            reversals=reversals,
+            osc_freq_hz=round(osc_freq, 4),
+            dwell_ratio=round(dwell_ratio, 4),
+            speed_cv=round(speed_cv, 4),
+            rhythm=rhythm,
+        ),
     )
 
 
@@ -165,9 +214,21 @@ def augment(graph, records, node):
             )
 
         move = node("动作", r["concept"]["move"], r)
-        cond = node("工艺边界", r["concept"].get("boundary", "未知"), r)
-        edge(node("情境", r["concept"]["scene"], r), cond, "涉及")
+        cond = node("工艺边界", r["concept"].get("boundary", "路径曲率连续约束"), r)
+        ctx = node("情境", r["concept"]["scene"], r)
+        edge(ctx, cond, "涉及")
         edge(cond, move, "作用情境")
+        # Fine-grained multi-dimensional context & quantitative rhythm nodes
+        if r["concept"].get("posture_ctx"):
+            edge(ctx, node("姿态情境", r["concept"]["posture_ctx"], r), "姿态维度")
+        if r["concept"].get("geometry_ctx"):
+            edge(ctx, node("几何情境", r["concept"]["geometry_ctx"], r), "几何维度")
+        if r["concept"].get("phase_ctx"):
+            edge(ctx, node("相位情境", r["concept"]["phase_ctx"], r), "相位维度")
+        rhythm_name = m.get("signatures", {}).get("rhythm")
+        if rhythm_name:
+            rhy = node("节律簇", rhythm_name, r)
+            edge(move, rhy, "节律特征")
         states = [node("运动基元", "S" + str(j + 1), r) for j in range(K)]
         for j, state in enumerate(states):
             edge(

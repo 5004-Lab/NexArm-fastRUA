@@ -40,7 +40,7 @@ export function paths(g, code) {
 // Map schema keys only when labelling a figure. Paths and exports retain source identifiers.
 const graphTerm = (key) =>
   ({
-    工艺边界: '交互边界',
+    工艺边界: '物理约束',
     手法: '操作类别',
     手法归属: '类别归属',
     复核: '归类',
@@ -53,6 +53,10 @@ export function localGraph(g, r) {
     片段: 'video',
     手法: 'experience',
     情境: 'context',
+    姿态情境: 'context',
+    几何情境: 'context',
+    相位情境: 'context',
+    节律簇: 'track',
     动作: 'primitive',
     意图: 'text',
   }
@@ -61,14 +65,18 @@ export function localGraph(g, r) {
   const ns = g.nodes.filter((n) => ids.has(n.id))
   const anchors = {
     工艺边界: [486, 478],
-    片段: [95, 260],
-    手法: [248, 90],
-    情境: [240, 402],
-    动作: [500, 259],
-    意图: [476, 70],
+    片段: [82, 260],
+    手法: [236, 82],
+    情境: [224, 370],
+    姿态情境: [348, 320],
+    几何情境: [348, 405],
+    相位情境: [348, 488],
+    动作: [505, 250],
+    节律簇: [648, 165],
+    意图: [495, 68],
   }
   const nodes = ns.map((n) => ({
-    kind: map[n.kind],
+    kind: map[n.kind] || 'context',
     name:
       n.kind === '片段'
         ? n.name.split('-').slice(-2).join('-')
@@ -77,7 +85,10 @@ export function localGraph(g, r) {
           : n.name,
     title: graphTerm(n.kind) + ' · ' + n.name + ' · ' + n.codes.length + ' 个窗口',
     value: graphTerm(n.kind),
-    anchor: n.kind === '运动基元' ? [798, 64 + 141 * (Number(n.name[1]) - 1)] : anchors[n.kind],
+    anchor:
+      n.kind === '运动基元'
+        ? [798, 64 + 141 * (Number(n.name[1]) - 1)]
+        : anchors[n.kind] || [360, 260],
     r: g.kinetic ? 49 : 65,
     codes: n.codes,
   }))
