@@ -172,7 +172,7 @@ class Studio:
 
             opener = _req.build_opener(_req.ProxyHandler({}))
             qual = q.get("q", "88")
-            with opener.open(f"http://127.0.0.1:5008/frame.jpg?q={qual}", timeout=6) as resp:
+            with opener.open(f"http://127.0.0.1:5008/frame.jpg?q={qual}", timeout=20) as resp:
                 return Response(content=resp.read(), media_type="image/jpeg")
         if page == "video-loop":
             from .video_runs import get, frame
