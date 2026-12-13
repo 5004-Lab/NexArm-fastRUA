@@ -95,10 +95,15 @@ class MuJoCoTwinBridge:
     def map_2d_to_workpiece_3d(self, obs_2d: list[list[float]], tracks_2d: dict[str, list[list[float]]], seam: str) -> tuple[list[list[float]], dict[str, list[list[float]]]]:
         """Project normalized 2D manipulation trajectories onto the physical 3D workpiece seam frame
         preserving exact principal-axis progression, lateral weave oscillations, and standoff clearance."""
-        self.sim.set_weld_mode(seam, execute=False)
-        base_seam = np.asarray(self.sim._make_weld_path(seam, samples=64), dtype=float)
-        if len(base_seam) < 4:
-            base_seam = np.linspace([0.50, -0.22, 0.44], [0.64, -0.06, 0.44], 64)
+        self.sim.plan_weld_path(execute=False, seam=seam)
+        raw_seam = np.asarray(self.sim.planned_path, dtype=float)
+        # Trim approach/retract vertical lifts at both ends to stay strictly along the active physical seam
+        if len(raw_seam) > 24:
+            base_seam = raw_seam[8:-8]
+        elif len(raw_seam) >= 4:
+            base_seam = raw_seam
+        else:
+            base_seam = np.linspace([0.62, -0.18, 0.465], [0.62, 0.08, 0.465], 64)
         # Parameterize physical seam centerline s in [0, 1] across 64 points
         idx = np.linspace(0, len(base_seam) - 1, 64)
         seam_64 = np.column_stack([
@@ -142,9 +147,9 @@ class MuJoCoTwinBridge:
                 rel = pts_2d[k] - origin
                 ds = (rel @ e_par - par_ref[g_idx]) * prog_scale
                 d_lat = (rel @ e_perp) * weave_scale
-                # Physical arc standoff clearance >= 15 mm (respecting Ur5eSim 10 mm collision gate)
-                dz = 0.016 + 0.0020 * np.cos(min(abs(d_lat) / 0.012, 1.0) * np.pi)
-                p3 = seam_64[g_idx] + tangents[g_idx] * np.clip(ds, -0.05, 0.05) + normals[g_idx] * np.clip(d_lat, -0.032, 0.032) + binormals[g_idx] * dz
+                # Physical arc standoff clearance matched to Ur5eSim weld seam height
+                dz = 0.0020 * np.cos(min(abs(d_lat) / 0.012, 1.0) * np.pi)
+                p3 = seam_64[g_idx] + tangents[g_idx] * np.clip(ds, -0.045, 0.045) + normals[g_idx] * np.clip(d_lat, -0.025, 0.025) + binormals[g_idx] * dz
                 out_3d.append([round(float(v), 5) for v in p3])
             return out_3d
 
@@ -177,12 +182,12 @@ class MuJoCoTwinBridge:
 
         with self.sim.lock:
             self.sim._clear_motion()
-            # Pre-solve prefix end seed
-            seed_q = self.sim.home_q.copy()
+            # First point uses seed=None so Ur5eSim selects optimal posture from WELD_IK_SEEDS
+            seed_q = None
             obs_q_list = []
             obs_tip_list = []
             for pt in obs_3d[::4] + [obs_3d[-1]]:
-                ik_res = self.sim.solve_ik(np.asarray(pt), seed=seed_q, tolerance_m=0.010, max_nfev=55)
+                ik_res = self.sim.solve_ik(np.asarray(pt), seed=seed_q, tolerance_m=0.010, max_nfev=65)
                 seed_q = np.asarray(ik_res["q"], dtype=float)
                 fk_res = self.sim.fk(seed_q)
                 obs_q_list.append([round(float(v), 5) for v in seed_q])
@@ -359,7 +364,7 @@ class MuJoCoTwinBridge:
                 "step": self.step_cursor,
                 "total_steps": self.total_steps,
                 "eef_xyz_mm": [round(float(v) * 1000.0, 2) for v in st.get("eef_xyz", [0, 0, 0])],
-                "joints_deg": [round(float(np.rad2deg(q)), 2) for q in st.get("q", [0]*6)],
+                "joints_deg": [round(float(q), 2) for q in st.get("qpos_deg", [0]*6)],
                 "moving": bool(st.get("moving", False)),
                 "safe": not bool(st.get("motion_blocked", False)),
                 "wrist_force_n": latest_sens.get("wrist_force_norm", 0.0),
