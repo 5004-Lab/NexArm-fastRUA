@@ -185,7 +185,7 @@ onMounted(async () => {
       autoplay
       muted
       playsinline
-      style="width: min(86vw, 960px); max-height: 72vh"
+      style="display: block; width: auto; max-width: min(86vw, 960px); max-height: 72vh; margin: auto"
     ></video>
   </dialog>
 </template>

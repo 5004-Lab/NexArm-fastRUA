@@ -1,6 +1,8 @@
 <script setup>
 import { computed, ref, watch, onBeforeUnmount } from 'vue'
-import { studio, useRecord, request, submit, recent, quality, fmt, url } from './research.js'
+import { studio, useRecord, submit, recent, fmt, url, videoNo, rememberVideo, csv } from './research.js'
+import { compareVideo } from './videoNumbers.js'
+import { previewSampler } from './videoMatte.js'
 import SceneReading from './SceneReading.vue'
 import Plate from './Plate.vue'
 import { series } from './paper.js'
@@ -8,21 +10,46 @@ import Pane from './Pane.vue'
 
 import SpatialPlot from './SpatialPlot.vue'
 const props = defineProps({ tracking: Boolean })
-const activeTime = ref(0)
 
 const ov = computed(() => studio.overview)
-const teaching = computed(() => ov.value.clips.find((c) => c.id === studio.clip)?.dataset === 'teaching')
-const catalog = computed(() => {
-  const analyzed = new Map((studio.report?.clips || []).map((c) => [c.id, c]))
-  return ov.value.clips
+const teaching = computed(
+  () => ov.value.clips.find((c) => c.id === studio.clip)?.dataset === 'teaching',
+)
+const catalog = computed(() =>
+  ov.value.clips
     .filter((c) => (c.dataset === 'teaching') === teaching.value)
-    .map((c) => {
-      const result = analyzed.get(c.id)
-      return result ? { ...c, quality: result.segments.length ? 'tracked' : 'untracked' } : c
-    })
+    .map((c) => ({ ...c, number: videoNo(c.id) }))
+    .sort(compareVideo),
+)
+const modes = [
+  ['video', '画面'],
+  ['audio', '语音'],
+  ['subtitles', '字幕'],
+]
+const done = computed(() =>
+  Object.fromEntries(modes.map(([key]) => [key, new Set(studio.jobs.scenes?.[key]?.done || [])])),
+)
+const has = (r, key) => done.value[key].has(r.id)
+const totals = computed(() => {
+  const all = catalog.value
+  return [
+    [teaching.value ? '教学视频' : '研究片段', all.length, teaching.value ? '部' : '段'],
+    ['总时长', fmt(all.reduce((sum, c) => sum + c.end - c.start, 0) / 3600, 2), 'h'],
+    ...modes.map(([k], i) => [
+      ['画面解析', '语音转写', '字幕识别'][i],
+      all.filter((c) => has(c, k)).length,
+      teaching.value ? '部' : '段',
+    ]),
+  ]
 })
-const complete = computed(() => new Set(studio.jobs.scenes?.video?.done || []))
-const filterLabels = Object.fromEntries(Object.entries(quality).filter(([key]) => key !== 'pending'))
+const metrics = computed(() =>
+  totals.value.map(([name, value, unit], i) => ({
+    name,
+    value,
+    unit,
+    percent: i > 1 && catalog.value.length ? (value / catalog.value.length) * 100 : null,
+  })),
+)
 const screen = ref(''),
   source = ref(''),
   query = ref(''),
@@ -35,44 +62,38 @@ const roi = ref(),
   error = ref('')
 let anchor, callback, current
 const clips = computed(() => {
-  const words = query.value.trim().toLowerCase().split(/\s+/)
+  const term = query.value.trim().toLowerCase()
   return catalog.value.filter(
     (r) =>
+      (!source.value || r.folder === source.value) &&
       (!screen.value ||
-        (screen.value === 'scenes'
-          ? complete.value.has(r.id)
-          : screen.value === 'waiting'
-            ? !complete.value.has(r.id)
-            : r.quality === screen.value)) &&
-      (!source.value || (teaching.value ? r.folder === source.value : r.source_id === source.value)) &&
-      (!teaching.value || words.every((w) => (r.folder + ' ' + r.title).toLowerCase().includes(w))),
+        (screen.value === 'complete' ? modes.every(([k]) => has(r, k)) : has(r, screen.value))) &&
+      (!term || r.number.toLowerCase().includes(term)),
   )
 })
-const folders = computed(() => {
-  const counts = new Map()
-  for (const r of catalog.value) counts.set(r.folder, (counts.get(r.folder) || 0) + 1)
-  return [...counts]
-})
+const folders = computed(() => Array.from(new Set(catalog.value.map((c) => c.folder))).sort())
 function clearFilters() {
   query.value = screen.value = source.value = ''
 }
 const duration = (t) => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0')
 const selected = computed(() => (clips.value.some((c) => c.id === studio.clip) ? studio.clip : ''))
-const sources = computed(() =>
-  Array.from(new Map(catalog.value.map((r) => [r.source_id, r.title])).entries()),
-)
+const currentNumber = computed(() => videoNo(studio.clip))
+function exportCatalog() {
+  csv(teaching.value ? 'teaching-index' : 'research-index', [
+    ['视频编号', '时长 / s', ...modes.map(([, label]) => label)],
+    ...clips.value.map((r) => [
+      r.number,
+      fmt(r.end - r.start),
+      ...modes.map(([k]) => (has(r, k) ? '已完成' : '—')),
+    ]),
+  ])
+}
 const {
   data: raw,
   error: fetchError,
   reload,
 } = useRecord('clip', () => (selected.value ? { id: selected.value } : null))
 const evidence = computed(() => studio.report?.clips.find((c) => c.id === studio.clip))
-const currentScene = ref(null)
-const sceneWindows = computed(() =>
-  currentScene.value?.id === studio.clip && currentScene.value.windows.length
-    ? currentScene.value.windows
-    : evidence.value?.windows,
-)
 const spanIndex = ref(0)
 const run = computed(() => evidence.value?.intervals[spanIndex.value] || evidence.value?.intervals[0])
 const segments = computed(() => evidence.value?.segments.filter((p) => p.run === spanIndex.value) || [])
@@ -118,12 +139,6 @@ function replay(w) {
   stopTime = w.end
   video.value?.play()?.catch(() => {})
 }
-const { data: segmentation, error: detError } = useRecord('detection', () =>
-  v.value && props.tracking
-    ? { id: v.value.id, time: activeTime.value, run: studio.report?.id || '' }
-    : null,
-)
-let timer
 watch(time, (n) => {
   if (stopTime != null && n >= stopTime) {
     stopTime = null
@@ -133,15 +148,15 @@ watch(time, (n) => {
     const s = evidence.value?.intervals.findIndex((span) => n >= span.start && n <= span.end)
     if (s >= 0) spanIndex.value = s
   }
-  if (!video.value?.paused) return
-  clearTimeout(timer)
-  timer = setTimeout(() => (activeTime.value = n), 135)
 })
 function showAt(t, back) {
   if (video.value) video.value.pause()
   jump(t)
-  activeTime.value = t
-  if (back) document.getElementById('input-video')?.scrollIntoView({ behavior: 'smooth' })
+  if (back && video.value) {
+    const bounds = video.value.getBoundingClientRect()
+    if (bounds.top < 57 || bounds.bottom > window.innerHeight)
+      video.value.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }
 }
 const trackPanels = computed(() => {
   const rows = v.value?.tracking?.measured || [],
@@ -219,7 +234,7 @@ watch([screen, source, query], () => {
 })
 const where = computed(() => clips.value.findIndex((c) => c.id === studio.clip))
 const page = ref(0)
-const pageSize = 8
+const pageSize = 10
 const pages = computed(() => Math.ceil(clips.value.length / pageSize))
 const visible = computed(() => clips.value.slice(page.value * pageSize, (page.value + 1) * pageSize))
 watch(
@@ -230,17 +245,24 @@ watch(
   { immediate: true },
 )
 
-function next(d) {
-  const rows = clips.value
-  studio.clip = rows[(where.value + d + rows.length) % rows.length].id
+watch(
+  [selected, teaching],
+  ([id, library]) => {
+    if (id && !props.tracking) rememberVideo(library ? 'teaching' : 'experience', id)
+  },
+  { immediate: true },
+)
+function motionLink() {
+  studio.motionId = selected.value
+  studio.motionIndex = -1
+  location.hash = 'techniques'
 }
-watch(raw, (data) => {
+watch(raw, () => {
   stopTime = null
+  matte.value = null
   const r = v.value
   cancel()
-  clearTimeout(timer)
   time.value = 0
-  activeTime.value = r?.span?.[0] || 0
   editing.value = false
   if (!r) return
   error.value = ''
@@ -279,7 +301,6 @@ function play() {
   callback = current.requestVideoFrameCallback(onFrame)
 }
 onBeforeUnmount(() => {
-  clearTimeout(timer)
   cancel()
   video.value?.pause()
 })
@@ -292,6 +313,19 @@ const mark = computed(() => {
 })
 const width = ref(1),
   height = ref(1)
+const samplePreview = previewSampler()
+const matte = ref(null)
+function readMatte() {
+  if (!props.tracking && !v.value?.points.length) matte.value = samplePreview(video.value)
+}
+const aspect = computed(
+  () =>
+    (width.value / height.value) *
+    (matte.value ? (1 - 2 * matte.value.x) / (1 - 2 * matte.value.y) : 1),
+)
+const inset = computed(() =>
+  matte.value ? 'inset(' + matte.value.y * 100 + '% ' + matte.value.x * 100 + '%)' : 'none',
+)
 function loaded() {
   width.value = video.value.videoWidth
   height.value = video.value.videoHeight
@@ -345,117 +379,72 @@ async function extract(auto = false) {
 }
 </script>
 <template>
-  <div id="input-video">
-    <div class="controls filters" :class="{ teaching }">
-      <template v-if="teaching">
-        <select aria-label="选择教学目录" v-model="source">
-          <option value="">全部教学目录</option>
-          <option v-for="[folder, n] in folders" :key="folder" :value="folder">
-            {{ folder }} · {{ n }}
-          </option>
-        </select>
-        <input v-model="query" type="search" aria-label="搜索教学视频" placeholder="搜索标题或目录" />
-      </template>
-      <select v-else aria-label="筛选视频来源" v-model="source">
-        <option value="">全部来源</option>
-        <option v-for="[k, t] in sources" :key="k" :value="k">{{ k }} · {{ t }}</option>
-      </select>
-      <select aria-label="筛选跟踪状态" v-model="screen">
-        <option value="">全部状态</option>
-        <option value="scenes">
-          画面已解析 · {{ catalog.filter((r) => complete.has(r.id)).length }}
-        </option>
-        <option value="waiting">
-          画面待解析 · {{ catalog.filter((r) => !complete.has(r.id)).length }}
-        </option>
-        <option v-for="(t, k) in filterLabels" :key="k" :value="k">
-          {{ t }} · {{ catalog.filter((r) => r.quality === k).length }}
-        </option>
-      </select>
-      <select v-if="!teaching" class="choose" aria-label="示范片段" v-model="studio.clip">
-        <option v-for="c in clips" :value="c.id" :key="c.id">
-          {{
-            c.imported
-              ? c.title
-              : c.source_id +
-                ' · ' +
-                fmt(c.start, 1) +
-                '–' +
-                fmt(c.end, 1) +
-                ' s · ' +
-                c.process.split(' · 仅')[0]
-          }}
-        </option>
-      </select>
-      <div class="seg">
-        <button @click="next(-1)" :disabled="!clips.length" aria-label="上一段">上一段</button
-        ><button @click="next(1)" :disabled="!clips.length" aria-label="下一段">下一段</button>
+  <div id="input-video" class="video-workspace">
+    <div v-if="!tracking" class="result-strip" aria-label="视频库统计">
+      <div v-for="stat in metrics" :key="stat.name">
+        <div class="stat-name">
+          {{ stat.name }}<span v-if="stat.percent != null">{{ fmt(stat.percent, 1) }}%</span>
+        </div>
+        <strong>{{ stat.value }}</strong> <span class="unit">{{ stat.unit }}</span>
+        <div v-if="stat.percent != null" class="meter">
+          <i :style="{ width: stat.percent + '%' }"></i>
+        </div>
       </div>
-      <a
-        v-if="selected"
-        href="#recognition"
-        class="btn"
-        @click="
-          () => {
-            studio.motionId = selected
-            studio.motionIndex = -1
-          }
-        "
-        >运枪手法识别</a
-      >
     </div>
-  </div>
-  <p v-if="!clips.length">
-    此来源没有符合筛选条件的片段。<button class="textbtn" @click="clearFilters">清除筛选</button>
-  </p>
-  <p v-if="fetchError || error" class="error" role="alert">{{ fetchError || error }}</p>
-  <p v-if="msg" class="notice" role="status">{{ msg }}</p>
-  <template v-if="v">
-    <h3 v-if="teaching" class="video-title">{{ v.title }}</h3>
-    <div :class="{ observables: !tracking }">
-      <Pane :title="'视频 ' + (where + 1) + ' / ' + clips.length">
-        <template #tools>
-          <label class="inline"><input type="checkbox" v-model="overlay" />轨迹</label>
-          <button
-            class="textbtn"
-            @click="
-              () => {
-                video.pause()
-                editing = !editing
-              }
-            "
-          >
-            {{ editing ? '结束框选' : '工作区' }}
-          </button>
-          <button v-if="v.span" class="textbtn" @click="jump(v.span[0])">有效段</button>
-          <button :disabled="!!studio.busy" class="textbtn" @click="extract(!editing)">
-            {{ editing ? '按框选区提取' : '提取轨迹' }}
-          </button>
-        </template>
-        <div class="film">
-          <div
-            class="screen"
-            :style="{
-              aspectRatio: width > 1 ? width + '/' + height : '16/9',
-              width: width > 1 ? 'min(100%,' + ((tracking ? 34 : 51) * width) / height + 'vh)' : '100%',
-            }"
-          >
+    <p v-if="fetchError || error" class="error" role="alert">{{ fetchError || error }}</p>
+    <p v-if="msg" class="notice" role="status">{{ msg }}</p>
+    <div
+      class="library-grid"
+      :class="{ portrait: aspect < 1, short: visible.length <= 4, tracking }"
+      :style="{ '--aspect': aspect }"
+    >
+      <section class="viewer dock">
+        <div class="dock-title">
+          <b>{{ selected ? '视频 ' + currentNumber : '视频预览' }}</b>
+          <div v-if="selected" class="preview-actions">
+            <button @click="motionLink" class="textbtn">手法识别</button>
+            <a
+              :href="url('video', { id: selected })"
+              :download="currentNumber + '.mp4'"
+              class="textbtn"
+              :aria-label="'保存视频 ' + currentNumber"
+              title="按视频编号保存 MP4"
+              ><svg
+                width="16"
+                height="16"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.3"
+                aria-hidden="true"
+              >
+                <path d="M8 1v9m-4-4 4 4 4-4M2 10v4h12v-4" /></svg
+            ></a>
+          </div>
+        </div>
+        <div v-if="v" class="film">
+          <div class="screen" :style="{ aspectRatio: aspect }">
             <video
               ref="video"
+              :key="v.id"
               :preload="teaching ? 'metadata' : 'auto'"
               controls
+              controlslist="nodownload"
               playsinline
               muted
               :src="url('video', { id: v.id })"
               @loadedmetadata="loaded"
+              :style="{ objectViewBox: inset }"
+              @loadeddata="readMatte"
+              @seeked="readMatte"
               @play="play"
-              @pause="
-                () => {
-                  cancel()
-                  activeTime = time
+              @pause="cancel"
+              @timeupdate="
+                (event) => {
+                  time = event.target.currentTime
+                  readMatte()
                 }
               "
-              @timeupdate="time = $event.target.currentTime"
               @seeking="time = $event.target.currentTime"
               @error="error = '视频加载失败，请检查素材索引。'"
             ></video>
@@ -506,350 +495,210 @@ async function extract(auto = false) {
             </svg>
           </div>
         </div>
-        <template #caption v-if="editing">拖选工作区后重新提取</template>
-      </Pane>
-
+        <div v-else class="no-video">{{ clips.length ? '读取视频…' : '无匹配视频' }}</div>
+        <div v-if="v && tracking" class="controls">
+          <label v-if="v.points.length" class="inline"
+            ><input type="checkbox" v-model="overlay" />轨迹</label
+          >
+          <button v-if="v.span" @click="jump(v.span[0])">有效段</button>
+          <button
+            @click="
+              () => {
+                video.pause()
+                editing = !editing
+              }
+            "
+          >
+            {{ editing ? '取消' : '工作区' }}
+          </button>
+          <button :disabled="!!studio.busy" @click="extract(!editing)">
+            {{ editing ? '按框选区提取' : '提取轨迹' }}
+          </button>
+        </div>
+      </section>
+      <section class="directory dock" aria-label="视频索引">
+        <div class="dock-title">
+          <b>视频索引</b>
+          <button class="textbtn" :disabled="!clips.length" @click="exportCatalog">
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.3"
+              aria-hidden="true"
+            >
+              <path d="M8 1v9m-4-4 4 4 4-4M2 10v4h12v-4" /></svg
+            >导出 CSV
+          </button>
+        </div>
+        <div class="catalog-controls">
+          <label class="search"
+            ><svg
+              width="16"
+              height="16"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.4"
+              aria-hidden="true"
+            >
+              <circle cx="6.4" cy="6.4" r="4.8" />
+              <path d="m10 10 4.6 4.6" /></svg
+            ><input type="search" v-model="query" placeholder="搜索视频编号" aria-label="搜索视频编号"
+          /></label>
+          <select v-if="teaching" v-model="source" aria-label="筛选目录">
+            <option value="">全部目录</option>
+            <option v-for="folder in folders" :key="folder" :value="folder">{{ folder }}</option>
+          </select>
+          <select v-model="screen" aria-label="结果筛选">
+            <option value="">全部状态</option>
+            <option value="complete">全部完成</option>
+            <option v-for="[key, label] in modes" :key="key" :value="key">{{ label }}已完成</option>
+          </select>
+        </div>
+        <div class="index-body">
+          <table class="catalog-table">
+            <thead>
+              <tr>
+                <th>视频编号</th>
+                <th>时长</th>
+                <th v-for="[k, label] in modes" :key="k">{{ label }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="r in visible"
+                :key="r.id"
+                :class="{ current: selected === r.id }"
+                @click="studio.clip = r.id"
+              >
+                <td>
+                  <button class="textbtn" :aria-current="selected === r.id || null">
+                    {{ r.number }}
+                  </button>
+                </td>
+                <td>{{ duration(r.end - r.start) }}</td>
+                <td v-for="[k, label] in modes" :key="k">
+                  <svg
+                    v-if="has(r, k)"
+                    role="img"
+                    :aria-label="label + '已完成'"
+                    class="ok"
+                    viewBox="0 0 18 18"
+                  >
+                    <path
+                      d="m2.5 9 4.2 4.3L15.6 4.7"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2.1"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  <span v-else aria-label="暂无完成记录" class="na">—</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-if="!clips.length" class="empty">
+            没有匹配的视频　<button class="textbtn" @click="clearFilters">清除筛选</button>
+          </div>
+        </div>
+        <div class="pager">
+          <span>共 {{ clips.length }} {{ teaching ? '部' : '段' }}</span>
+          <div v-if="pages > 1">
+            <button aria-label="上一页" :disabled="page === 0" @click="page--">‹</button>
+            <span>{{ page + 1 }} / {{ pages }}</span>
+            <button aria-label="下一页" :disabled="page + 1 >= pages" @click="page++">›</button>
+          </div>
+        </div>
+      </section>
       <SceneReading
-        @results="currentScene = $event"
-        v-if="!tracking"
+        v-if="v && !tracking"
         :clip="v"
         :evidence="evidence"
         :time="time"
-        :teaching="teaching"
         @replay="replay"
-      >
-        <section class="directory" v-if="teaching" aria-label="教学视频列表">
-          <div class="split">
-            <h3>视频目录</h3>
-            <div class="actions">
-              <button class="textbtn" @click="page--" :disabled="!page">上一页</button>
-              <span>{{ page + 1 }} / {{ pages }}</span>
-              <button class="textbtn" @click="page++" :disabled="page + 1 >= pages">下一页</button>
-            </div>
-          </div>
-          <button
-            v-for="r in visible"
-            :key="r.id"
-            class="entry"
-            :aria-current="r.id === v.id ? 'true' : null"
-            :title="r.folder + ' / ' + r.title"
-            @click="studio.clip = r.id"
-          >
-            <span>{{ r.title }}</span
-            ><time>{{ duration(r.end) }}</time>
-          </button>
-        </section>
-      </SceneReading>
+      />
     </div>
-    <section v-if="!tracking" class="evidence-notes">
-      <details v-if="sceneWindows?.length">
-        <summary>时段观测明细</summary>
-        <div class="tablebox">
-          <table>
-            <thead>
-              <tr>
-                <th>片段时间 / s</th>
-                <th>原片时间 / s</th>
-                <th>采样帧数</th>
-                <th>人员可见性</th>
-                <th>操作状态</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="w in sceneWindows" :key="w.id">
-                <td>
-                  <button class="textbtn" @click="replay(w)">{{ fmt(w.start) }}–{{ fmt(w.end) }}</button>
-                </td>
-                <td>{{ fmt(w.source_start) }}–{{ fmt(w.source_end) }}</td>
-                <td>{{ w.samples.length }}</td>
-                <td>{{ w.human || '—' }}</td>
-                <td>{{ w.activity || '待复核' }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </details>
-      <div
-        v-if="v.caption || v.notes.revisions"
-        class="explanation"
-        :class="{ single: !v.notes.revisions || !v.caption }"
-      >
-        <div v-if="v.caption">
-          <b>原始片段描述</b>
-          <p>{{ v.caption }}</p>
-        </div>
-        <div v-if="v.notes.revisions">
-          <b>专家讲解</b>
-          <p v-for="n in v.notes.intervals" :key="n.revision">
-            <button
-              @click="
-                () => {
-                  showAt(n.start, true)
-                }
-              "
-            >
-              {{ fmt(n.start) }}–{{ fmt(n.end) }} s
-            </button>
-            {{ n.text }}　{{ n.reviewed ? '已复核' : '待复核' }}
-          </p>
-        </div>
-      </div>
-    </section>
-    <section v-if="tracking" class="chapter" id="detect">
-      <h3>工作点检测</h3>
+    <template v-if="v">
+      <section v-if="tracking" class="chapter" id="detect">
+        <h3>工作点轨迹</h3>
 
-      <div class="controls">
-        <select
-          v-if="evidence?.intervals.length > 1"
-          v-model.number="spanIndex"
-          aria-label="连续轨迹区间"
-          @change="showAt(run.start)"
-        >
-          <option v-for="(span, i) in evidence.intervals" :key="i" :value="i">
-            {{ fmt(span.start) }}–{{ fmt(span.end) }} s
-          </option>
-        </select>
-        <button @click="showAt(time)">分析当前帧</button>
-        <input
-          aria-label="逐帧查看"
-          type="range"
-          min="0"
-          :max="v.end - v.start"
-          :step="1 / (segmentation?.fps || 12)"
-          :value="time"
-          @input="
-            ($event) => {
-              video.pause()
-              jump(+$event.target.value)
-            }
-          "
-        />
-        <span>片段 {{ fmt(time) }} s</span>
-      </div>
-      <p v-if="detError" class="error">{{ detError }}</p>
-      <div v-if="segmentation" class="core-strip">
-        <figure
-          v-for="([k, name], j) in [
-            ['colour', '(a) 原始工作区'],
-            ['response', '(b) 高亮响应'],
-            ['mask', '(c) 候选连通域'],
-          ]"
-        >
-          <svg
-            :viewBox="'0 0 ' + segmentation.width + ' ' + segmentation.height"
-            role="img"
-            :aria-label="name"
-          >
-            <image :href="segmentation[k]" :width="segmentation.width" :height="segmentation.height" />
-            <circle
-              v-if="j === 2 && segmentation.point"
-              :cx="segmentation.point[0]"
-              :cy="segmentation.point[1]"
-              fill="none"
-              stroke="#ffab23"
-              :r="segmentation.width * 0.045"
-              :stroke-width="segmentation.width * 0.007"
-            />
-          </svg>
-          <figcaption>{{ name }}</figcaption>
-        </figure>
-      </div>
-      <p class="caption" v-if="segmentation">
-        观测时刻 {{ fmt(segmentation.time, 3) }} s　峰值 {{ segmentation.peak }} / 255　候选
-        {{ segmentation.components }} 个　{{ segmentation.point ? '有效观测' : '无可靠点' }}
-      </p>
-      <Pane
-        v-if="v.tracking?.measured.length"
-        title="图像坐标的时序变化"
-        :name="v.id + '-image-plane'"
-        graphic
-      >
-        <Plate :panels="trackPanels" :columns="2" interactive @seek="(p) => showAt(p.x)" />
-      </Pane>
-      <p v-else class="notice">{{ evidence?.reason || '未获得连续工作点' }}</p>
-      <Pane v-if="temporal" title="视频工作点的时空轨迹" graphic
-        ><SpatialPlot
-          :traces="temporal.traces"
-          :index="mark?.index ?? 0"
-          :axes="['u (px)', 'v (px)', 't (s)']"
-          :scale="[1, 1, temporal.slope]"
-      /></Pane>
-    </section>
-    <section v-if="tracking" class="chapter" id="decompose">
-      <h3>动作基元分割</h3>
-      <template v-if="v.profile">
-        <Pane title="工作点的相对运动" :name="v.id + '-motion'" graphic>
-          <Plate
-            :panels="motionPanels"
-            :legend="false"
-            interactive
-            @seek="(p) => showAt(profile[Math.min(profile.length - 1, p.index)][0])"
-          />
-        </Pane>
-        <div class="tablebox">
-          <table>
-            <thead>
-              <tr>
-                <th>时间 / s</th>
-                <th>观测点</th>
-                <th>相对推进速率</th>
-                <th>横向范围 / L</th>
-                <th>低速占比</th>
-                <th>模式</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="s in segments" :key="s.id">
-                <td>
-                  <button class="textbtn" @click="replay(s)">{{ fmt(s.start) }}–{{ fmt(s.end) }}</button>
-                </td>
-                <td>{{ s.count }}</td>
-                <td>{{ fmt(s.features.advance, 3) }}</td>
-                <td>{{ fmt(s.features.lateral, 4) }}</td>
-                <td>{{ fmt(s.features.slow * 100, 1) }}%</td>
-                <td>{{ s.pattern || (s.eligible ? '单段观测' : '仅观测') }}</td>
-              </tr>
-            </tbody>
-          </table>
+        <div class="controls" v-if="evidence?.intervals.length > 1">
+          <select v-model.number="spanIndex" aria-label="连续轨迹区间" @change="showAt(run.start)">
+            <option v-for="(span, i) in evidence.intervals" :key="i" :value="i">
+              {{ fmt(span.start) }}–{{ fmt(span.end) }} s
+            </option>
+          </select>
         </div>
-      </template>
-      <p v-else>{{ evidence?.reason || '无连续位移记录' }}</p>
-    </section>
-  </template>
+        <Pane
+          v-if="v.tracking?.measured.length"
+          title="图像坐标的时序变化"
+          :name="currentNumber + '-image-plane'"
+          graphic
+        >
+          <Plate :panels="trackPanels" :columns="2" interactive @seek="(p) => showAt(p.x)" />
+        </Pane>
+        <p v-else class="notice">{{ evidence?.reason || '未获得连续工作点' }}</p>
+        <Pane v-if="temporal" title="视频工作点的时空轨迹" graphic
+          ><SpatialPlot
+            :traces="temporal.traces"
+            :index="mark?.index ?? 0"
+            :axes="['u (px)', 'v (px)', 't (s)']"
+            :scale="[1, 1, temporal.slope]"
+        /></Pane>
+      </section>
+      <section v-if="tracking" class="chapter" id="decompose">
+        <h3>动作基元</h3>
+        <template v-if="v.profile">
+          <Pane title="工作点的相对运动" :name="currentNumber + '-motion'" graphic>
+            <Plate
+              :panels="motionPanels"
+              :legend="false"
+              interactive
+              @seek="(p) => showAt(profile[Math.min(profile.length - 1, p.index)][0])"
+            />
+          </Pane>
+          <div class="tablebox">
+            <table>
+              <thead>
+                <tr>
+                  <th>时间 / s</th>
+                  <th>观测点</th>
+                  <th>相对推进速率</th>
+                  <th>横向范围 / L</th>
+                  <th>低速占比</th>
+                  <th>模式</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="s in segments" :key="s.id">
+                  <td>
+                    <button class="textbtn" @click="replay(s)">
+                      {{ fmt(s.start) }}–{{ fmt(s.end) }}
+                    </button>
+                  </td>
+                  <td>{{ s.count }}</td>
+                  <td>{{ fmt(s.features.advance, 3) }}</td>
+                  <td>{{ fmt(s.features.lateral, 4) }}</td>
+                  <td>{{ fmt(s.features.slow * 100, 1) }}%</td>
+                  <td>{{ s.pattern || (s.eligible ? '单段观测' : '仅观测') }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
+        <p v-else>{{ evidence?.reason || '无连续位移记录' }}</p>
+      </section>
+    </template>
+  </div>
 </template>
 <style scoped>
 #input-video {
   scroll-margin-top: 72px;
-}
-.observables {
-  display: grid;
-  grid-template-columns: minmax(0, 1.28fr) minmax(0, 1fr);
-  gap: 0 24px;
-  align-items: start;
-}
-.observables :deep(.figure) {
-  margin: 0;
-}
-.observables :deep(.figurebar) {
-  gap: 6px;
-}
-.observables :deep(.actions) {
-  gap: 6px 10px;
-}
-.evidence-notes {
-  margin-top: 20px;
-}
-@media (max-width: 1150px) {
-  .observables {
-    grid-template-columns: 1fr;
-    gap: 16px;
-  }
-}
-.explanation {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 35px;
-}
-.explanation.single {
-  grid-template-columns: 1fr;
-}
-.explanation p {
-  margin: 4px 0;
-}
-.core-strip {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
-}
-.core-strip svg {
-  width: 100%;
-  height: clamp(130px, 14vw, 230px);
-  background: #090d12;
-  display: block;
-}
-.core-strip figcaption {
-  text-align: center;
-  font-weight: 500;
-  color: var(--ink);
-}
-@media (max-width: 700px) {
-  .core-strip,
-  .explanation {
-    grid-template-columns: 1fr;
-  }
-  .core-strip svg {
-    height: 200px;
-  }
-}
-
-.filters select {
-  max-width: 20%;
-}
-.filters .choose {
-  max-width: 48%;
-  flex: 1;
-}
-.filters.teaching select:first-child {
-  max-width: 36%;
-  flex: 1.5;
-}
-.filters.teaching input {
-  flex: 1;
-  min-width: 0;
-}
-.video-title {
-  overflow-wrap: anywhere;
-  margin: 12px 0;
-}
-.directory h3 {
-  margin: 0;
-}
-.directory .split {
-  min-height: 44px;
-}
-.directory .actions {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  font-variant-numeric: tabular-nums;
-}
-.directory .entry {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  text-align: left;
-  gap: 12px;
-  width: 100%;
-  min-height: 44px;
-  border: none;
-  border-radius: 0;
-  padding: 8px 12px;
-}
-.directory .entry span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.entry time {
-  font-variant-numeric: tabular-nums;
-  color: #45607a;
-}
-.directory .entry:nth-child(even) {
-  background: #f6f8fa;
-}
-.directory .entry:hover,
-.directory .entry[aria-current] {
-  background: #e5f1fa;
-  color: #005fa3;
-}
-.film {
-  background: #0d1924;
-  border-radius: 0;
-  overflow: hidden;
-}
-.screen {
-  margin: auto;
-  position: relative;
 }
 .screen video,
 .screen svg {
@@ -867,32 +716,227 @@ async function extract(auto = false) {
   pointer-events: auto;
   cursor: crosshair;
 }
-:deep(.figure.wide) .screen {
-  width: auto !important;
-  height: min(74vh, 55vw);
+
+.preview-actions {
+  display: flex;
+  gap: 13px;
+  align-items: center;
 }
-@media (max-width: 800px) {
-  .filters.teaching select:first-child,
-  .filters.teaching input {
+.video-workspace {
+  container-type: inline-size;
+}
+.library-grid {
+  --film-h: clamp(440px, calc(100dvh - 320px), 625px);
+  display: grid;
+  grid-template-columns: minmax(0, 0.98fr) minmax(440px, 1.02fr);
+  gap: 16px;
+  align-items: start;
+}
+.library-grid.portrait {
+  grid-template-columns: clamp(278px, calc(var(--film-h) * var(--aspect) + 28px), 45%) minmax(0, 1fr);
+}
+.viewer .film {
+  padding: 12px;
+  display: grid;
+  place-items: center;
+  background: white;
+}
+.screen {
+  position: relative;
+  width: min(100%, calc(var(--film-h) * var(--aspect)));
+  max-height: var(--film-h);
+}
+.screen video {
+  object-fit: contain;
+}
+.no-video,
+.empty {
+  display: grid;
+  place-content: center;
+  text-align: center;
+  color: var(--muted);
+  min-height: 130px;
+}
+.viewer .controls {
+  margin: 8px 12px;
+}
+.directory {
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.catalog-controls {
+  display: flex;
+  gap: 10px;
+  padding: 12px 16px;
+  align-items: center;
+}
+.catalog-controls select {
+  flex: 1;
+  max-width: 35%;
+  text-overflow: ellipsis;
+}
+.catalog-controls select:last-child {
+  max-width: 155px;
+}
+.search {
+  position: relative;
+  flex: 1.2;
+  min-width: 0;
+}
+.search svg {
+  position: absolute;
+  left: 10px;
+  top: calc(50% - 8px);
+  color: var(--muted);
+}
+.search input {
+  padding-left: 32px;
+  width: 100%;
+}
+.pager,
+.pager div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.pager {
+  padding: 8px 16px;
+  border-top: 1px solid var(--line);
+  min-height: 48px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.pager button {
+  font: 22px/1 Arial;
+  width: 30px;
+  height: 30px;
+  padding: 0 0 3px;
+}
+.catalog-table {
+  font-size: 15px;
+  line-height: 1.25;
+}
+.catalog-table :is(th, td) {
+  padding: 0 8px;
+  text-align: center;
+  height: clamp(34px, calc((var(--film-h) - 118px) / 10), 51px);
+  width: 16%;
+}
+.catalog-table th {
+  height: 36px;
+  font-size: 14px;
+  border-block: 1px solid var(--line);
+}
+.catalog-table :is(th, td):first-child {
+  text-align: left;
+  padding-left: 18px;
+  width: 36%;
+}
+.catalog-table tbody tr {
+  cursor: pointer;
+}
+.catalog-table tr.current td {
+  color: #00599e;
+  background: #e2f1ff;
+}
+.catalog-table tr.current td:first-child {
+  box-shadow: inset 3px 0 var(--blue);
+}
+.catalog-table button {
+  font:
+    500 15px/1.3 Consolas,
+    monospace;
+  padding: 4px 0;
+  color: var(--ink);
+}
+.catalog-table tr.current button {
+  color: #00599e;
+  font-weight: 700;
+}
+.ok {
+  display: block;
+  width: 16px;
+  height: 16px;
+  margin: auto;
+  color: #008365;
+}
+.na {
+  color: #8294a3;
+}
+.index-body {
+  overflow: auto;
+  flex: 1;
+}
+.scene {
+  grid-column: 1/-1;
+}
+@container (min-width:841px) {
+  .library-grid:not(.portrait):not(.short) .directory {
+    grid-column: 2;
+    grid-row: 1/3;
+  }
+  .library-grid:not(.portrait):not(.short) .scene {
+    grid-column: 1;
+    grid-row: 2;
+    --row-limit: clamp(145px, calc(var(--film-h) - 46cqw / var(--aspect) - 80px), 320px);
+  }
+}
+@container (min-width:711px) {
+  .library-grid.short .viewer {
+    grid-row: 1/3;
+  }
+  .library-grid.short .scene {
+    grid-column: 2;
+    grid-row: 2;
+    --row-limit: clamp(150px, calc(var(--film-h) - 260px), 340px);
+  }
+  .library-grid.short,
+  .library-grid:not(.portrait) {
+    grid-template-rows: auto 1fr;
+  }
+}
+@container (max-width:840px) {
+  .library-grid:not(.portrait) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+  }
+  .library-grid:not(.portrait).short .viewer,
+  .library-grid:not(.portrait).short .scene {
+    grid-column: 1;
+    grid-row: auto;
+  }
+  .catalog-controls {
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 10px;
+  }
+  .catalog-controls select {
+    max-width: 31%;
+  }
+}
+@container (max-width:710px) {
+  .library-grid.portrait {
+    grid-template-columns: 1fr;
+  }
+  .viewer .film {
+    padding: 8px;
+  }
+  .catalog-table :is(th, td) {
+    padding-inline: 4px;
+  }
+  .catalog-table :is(th, td):first-child {
+    padding-left: 10px;
+  }
+}
+@container (max-width:480px) {
+  .catalog-controls .search {
+    flex-basis: 100%;
+  }
+  .catalog-controls select {
     max-width: 100%;
-    grid-column: 1 / -1;
-  }
-  .filters {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-  .filters select {
-    width: 100%;
-  }
-  .filters .seg {
-    justify-self: end;
-  }
-  .filters select,
-  .filters .choose {
-    max-width: 100%;
-  }
-  .filters .choose {
-    min-width: 0;
   }
 }
 </style>

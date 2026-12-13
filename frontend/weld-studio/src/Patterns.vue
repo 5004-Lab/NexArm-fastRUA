@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { studio, fmt, downloadJson } from './research.js'
+import { studio, fmt, videoNo, downloadJson } from './research.js'
 import { series } from './paper.js'
 import Pane from './Pane.vue'
 import Plate from './Plate.vue'
@@ -152,7 +152,7 @@ function seek(node) {
           <tr v-for="c in clips" :key="c.id" :class="{ selected: c.id === studio.clip }">
             <td>
               <button class="textbtn" :title="c.id" @click="emit('seek', c.id, 0)">
-                {{ c.imported ? c.title : c.id }}
+                {{ videoNo(c.id) }}
               </button>
             </td>
             <td>{{ c.windows.filter((w) => w.text).length }}</td>
@@ -223,7 +223,7 @@ function seek(node) {
     <h3>时序经验图谱</h3>
     <div class="controls">
       <select aria-label="图谱片段" :value="clip.id" @change="studio.clip = $event.target.value">
-        <option v-for="c in clips" :key="c.id" :value="c.id">{{ c.imported ? c.title : c.id }}</option>
+        <option v-for="c in clips" :key="c.id" :value="c.id">{{ videoNo(c.id) }}</option>
       </select>
       <select v-if="windows.length > 4" v-model.number="focus" aria-label="图谱时段">
         <option v-for="i in Math.ceil(windows.length / 4)" :key="i" :value="i - 1">

@@ -1,5 +1,6 @@
 import { reactive, computed, markRaw, shallowRef, watch, ref, onScopeDispose } from 'vue'
 
+import { numberIndex } from './videoNumbers.js'
 export const root = '/fastrua/rl/'
 export const studio = reactive({
   overview: null,
@@ -19,12 +20,30 @@ export const studio = reactive({
   jobs: { running: [], recent: [] },
   simRun: null,
 })
+const videoNumbers = computed(() => numberIndex(studio.overview?.clips || []))
+export const videoNo = (id) => videoNumbers.value.get(id) || id
+export function rememberVideo(page, id) {
+  const number = videoNo(id)
+  localStorage.setItem('weld-video-' + page, number)
+  const link = new URL(location.href)
+  if (link.searchParams.has('clip') || link.searchParams.has('video')) {
+    link.searchParams.delete('clip')
+    link.searchParams.set('video', number)
+    history.replaceState(history.state, '', link)
+  }
+}
 export const sample = computed(() => studio.overview?.samples?.find((d) => d.id === studio.selected))
 export const trackId = computed(() => studio.generated || studio.selected)
 export const stageTitle = { before: '进入前', during: '变化段', after: '离开后' }
 export const videoStageTitle = { before: '准备', during: '操作', after: '结束' }
 export const condition = { width_step: '局部增宽', uniform: '等宽基准', curvature_step: '曲率变化' }
-export const primitives = { advance: '推进', weave: '摆动', pause: '停留', lift: '提枪', orient: '调姿' }
+export const primitives = {
+  advance: '推进',
+  weave: '摆动',
+  pause: '停留',
+  lift: '提枪',
+  orient: '调姿',
+}
 export const quality = {
   tracked: '已有稳定轨迹',
   untracked: '无稳定轨迹',
@@ -124,7 +143,10 @@ export async function* simulate(body, signal) {
   }
 }
 export async function load(id = '') {
-  const [data, report] = await Promise.all([request('overview'), request('discovery', id ? { id } : {})])
+  const [data, report] = await Promise.all([
+    request('overview'),
+    request('discovery', id ? { id } : {}),
+  ])
   studio.overview = markRaw(data)
   studio.report = report ? markRaw(report) : null
   studio.version = id
@@ -172,9 +194,9 @@ export function useRecord(page, query) {
       const controller = new AbortController()
       clean(() => controller.abort())
       data.value = null
-      if (q === null) return
-      loading.value = true
       error.value = ''
+      loading.value = q !== null
+      if (q === null) return
       try {
         const r = await request(page, q, null, controller.signal)
         if (!controller.signal.aborted) data.value = r
@@ -263,7 +285,10 @@ export function usePlayback(count, duration) {
     const step = (now) => {
       elapsed += ((now - last) * speed.value) / 1000
       last = now
-      frame.value = Math.min(count.value - 1, Math.round(((count.value - 1) * elapsed) / duration.value))
+      frame.value = Math.min(
+        count.value - 1,
+        Math.round(((count.value - 1) * elapsed) / duration.value),
+      )
       if (frame.value >= count.value - 1) {
         stop()
         return
