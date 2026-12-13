@@ -50,13 +50,12 @@ def build():
         vals=np.array(d['scores']['group_scores'])[:,:,i]
         for j,v in enumerate(vals):
             ax.plot(range(3),v,['o-','s-','^-'][j%3],lw=.85,ms=4,color=PALETTE[j%3],label=d['scores']['groups'][j])
-        ax.plot(range(3),vals.mean(0),'D--',color='#162732',ms=4,label='Macro mean')
         ax.set_xticks(range(3),['Uniform','Retrieval','Retrieval + Aug'])
         ax.margins(x=.15)
         ax.set_ylim(bottom=0)
         format_axis(ax,'('+chr(97+i)+')  '+['Average displacement','Final displacement','Dynamic time warping','Speed profile error'][i],
                     '', ['ADE / L','FDE / L','DTW / (40 L)','MAE / L per step'][i])
-    fig.legend(*axes.flat[0].get_legend_handles_labels(),ncol=4,loc='outside lower center')
+    fig.legend(*axes.flat[0].get_legend_handles_labels(),ncol=3,loc='outside lower center')
     save(fig,'WLD-F02')
     fig,axes=plt.subplots(1,3,figsize=(7.25,2.48),layout='constrained')
     loss=d['pilot']['loss']
@@ -87,7 +86,7 @@ def build():
             out.write(path,path.name)
         out.writestr('README.txt','WELD-001. L = image-plane displacement of the observed first 60% of each clip. '
                      'The last 40% are held out. Groups are video sources, not verified individuals. '
-                     'Fig. 2 shows all three source groups; no inferential CI is claimed. '
+                     'Fig. 2 shows the measured errors for each source. '
                      'Fig. 3(a,b) is the separate exploratory 9-class LoRA, (c) is simulated PD vs damped control, '
                      '4 transferable test clips x 32 perturbations per joint, dots are clip means. No weld quality labels.')
 

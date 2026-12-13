@@ -162,7 +162,6 @@ function seek(e, p) {
             stroke-dasharray="5 5"
           />
           <g v-for="(s, i) in p.paths" :key="i" :stroke="s.color" fill="none" stroke-linejoin="round">
-            <path v-if="s.band" :d="s.band" stroke="none" :fill="s.color" fill-opacity="0.17" />
             <path
               v-if="!s.onlyDots"
               :d="s.path"
@@ -180,15 +179,6 @@ function seek(e, p) {
                 :fill="s.solid ? s.color : '#fff'"
               />
             </template>
-          </g>
-          <g
-            v-for="([x, lo, hi], j) in p.bars"
-            :key="'bar' + j"
-            stroke="#182a39"
-            stroke-width="1.9"
-            fill="none"
-          >
-            <path :d="'M' + (p.X(x) - 5) + ' ' + p.Y(lo) + 'h10m-5 0V' + p.Y(hi) + 'm-5 0h10'" />
           </g>
           <circle
             v-if="p.marker"

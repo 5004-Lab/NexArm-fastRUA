@@ -282,7 +282,6 @@ def fit(rec, out, state, notify):
                         model=scores(y, target),
                         linear=scores(base, target),
                         zero=scores(off, target),
-                        sensitivity=(y - off).norm(dim=1).mean().item(),
                     )
                 )
             metrics = {
@@ -295,7 +294,6 @@ def fit(rec, out, state, notify):
                 epoch=epoch,
                 step=state["step"],
                 loss=float(np.mean(losses)),
-                sensitivity=mean(predictions, "sensitivity"),
             )
             state["history"].append(metrics)
             if metrics["model"]["ade"] < best:

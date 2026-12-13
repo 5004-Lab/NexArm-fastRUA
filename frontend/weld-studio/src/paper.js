@@ -57,12 +57,7 @@ export function layout(panel, w, h, compact) {
   const list = panel.lines.map((s, i) => ({ ...series(s.name, s.data, i), ...s }))
   let x = graduations(list, 0, panel.domain, panel.integer ? 7 : compact ? 4.25 : 7, panel.integer)
   if (panel.xticks) x.ticks = panel.xticks
-  const lower = (panel.bars || []).flatMap(([a, b, c]) => [
-    [a, b],
-    [a, c],
-  ])
-  for (const s of list) for (const [x, a, b] of s.band || []) lower.push([x, a], [x, b])
-  let y = graduations([...list, { data: lower }], 1, panel.limits, 4.5)
+  let y = graduations(list, 1, panel.limits, 4.5)
   const longest = Math.max(3, ...y.ticks.map((t) => t.label.length))
   const left = Math.max(compact ? 75 : 82, 43 + longest * 8.7)
   const right = w - (compact ? 20 : 28),
@@ -94,20 +89,7 @@ export function layout(panel, w, h, compact) {
       path += (prev ? 'L' : 'M') + a + ' ' + b
       prev = true
     }
-    const band = s.band?.length
-      ? 'M' +
-        [
-          ...s.band.map(([x, l]) => [X(x), Y(l)]),
-          ...s.band
-            .slice()
-            .reverse()
-            .map(([x, , h]) => [X(x), Y(h)]),
-        ]
-          .map((p) => p.join(','))
-          .join('L') +
-        'Z'
-      : ''
-    return { ...s, pts, path, band }
+    return { ...s, pts, path }
   })
   return { ...panel, x, y, X, Y, paths, left, right, top, bottom }
 }

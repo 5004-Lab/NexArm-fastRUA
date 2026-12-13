@@ -114,3 +114,42 @@ def test_graph_retrieval_backpropagates_through_spline_decoder():
     assert y.shape == (32, 2) and c.shape == (12, 2) and not c[0].any()
     objective(y, x).backward()
     assert head.states.grad.norm() > 0 and head.next.weight.grad.norm() > 0
+
+
+def test_archived_metrics_keep_loss_and_direct_displacements(tmp_path):
+    rec = SimpleNamespace(work=tmp_path)
+    folder = tmp_path / "video-runs" / "WLD-VIDEO-2"
+    save(folder.parent / "latest.json", dict(id=folder.name))
+    scores = dict(ade=0.25, fde=0.42)
+    recorded = dict(epoch=1, step=2, loss=0.35, model=scores)
+    archived = dict(recorded, sensitivity=0.1)
+    save(
+        folder / "progress.json",
+        dict(
+            id=folder.name,
+            status="complete",
+            version="v2",
+            prior_sha256="abc",
+            history=[archived],
+            best=archived,
+        ),
+    )
+    save(
+        folder / "predictions.json",
+        dict(version="v2", prior="abc", rows=[dict(model=scores, sensitivity=0.1)]),
+    )
+    before = digest(folder / "progress.json")
+    state = get(rec)
+    assert state["best"] == recorded and state["history"] == [recorded]
+    assert get(rec, part="predictions")["rows"] == [dict(model=scores)]
+    assert digest(folder / "progress.json") == before
+
+
+def test_paper_figure_uses_only_individual_source_series():
+    from nexarm_fastrua.weld_research import aggregate
+
+    rows = [
+        dict(group=name, estimates=[dict(errors=[v, 2 * v])])
+        for name, v in [("A", 1), ("B", 4), ("A", 3)]
+    ]
+    assert aggregate(rows) == dict(groups=["A", "B"], group_scores=[[[2, 4]], [[4, 8]]])

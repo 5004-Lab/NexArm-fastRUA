@@ -44,19 +44,16 @@ test('multimodal comparison does not consume label tokens or fit on validation m
   sources[2].captions = []
   assert.deepEqual(evaluate(d).models.at(-1).loss, a.models.at(-1).loss)
 })
-test('plot scales to the entire uncertainty band and draws a closed polygon', () => {
+test('plot axes follow the measured waveform and its path stays open', () => {
   const r = layout(
     {
       lines: [
         {
           name: 'test',
           data: [
-            [0, 0],
-            [1, 1],
-          ],
-          band: [
-            [0, -5, 2],
-            [1, -3, 8],
+            [0, -3],
+            [1, 4],
+            [2, 1],
           ],
         },
       ],
@@ -65,8 +62,9 @@ test('plot scales to the entire uncertainty band and draws a closed polygon', ()
     300,
     true,
   )
-  assert.ok(r.y.lo <= -5 && r.y.hi >= 8)
-  assert.match(r.paths[0].band, /^M.*Z$/)
+  assert.ok(r.y.lo <= -3 && r.y.hi >= 4)
+  assert.match(r.paths[0].path, /^M[^Z]+$/)
+  assert.equal(r.paths[0].pts.length, 3)
 })
 test('step schematics have a caption and two typeset equations', () => {
   assert.equal(Object.keys(steps).length, 11)

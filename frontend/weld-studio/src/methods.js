@@ -68,9 +68,9 @@ export const steps = {
   training: [
     '如何把轨迹监督传到基座和图编码器？',
     String.raw`\begin{aligned}H'_j&=H_j+\tfrac12\operatorname{RMS}(H_j)\tanh(W_p K'_j)\\ W'_{q,v}&=W_{q,v}+(\alpha/r)BA\end{aligned}`,
-    'H 为第 27 层输入，j 取前四个位置。Wp 映射至 2560 维。A、B 是秩 8 的增量矩阵，基座权重冻结。',
+    'H 为第 27 层输入，j 取前四个位置。Wp 映射至 2560 维。A、B 是秩 8 的适配器矩阵，基座权重冻结。',
     String.raw`\mathcal L=\ell_{0.1}(\hat Y-Y)+0.2\ell_{0.05}(\Delta\hat Y-\Delta Y)`,
-    'ℓβ 为 Smooth L1 的元素均值，Δ 为相邻差分。位置项限制漂移，增量项刻画局部运动变化。',
+    'ℓβ 为 Smooth L1 的元素均值，Δ 为相邻差分。位置项限制漂移，差分项刻画相邻点位移。',
     '训练目标',
   ],
   learning: [
@@ -82,11 +82,11 @@ export const steps = {
     '样条解码',
   ],
   results: [
-    '如何度量预测偏差？',
+    '怎样衡量识别和轨迹预测结果？',
+    String.raw`A=\frac{1}{N}\sum_{i=1}^N\mathbf{1}[\hat y_i=y_i]`,
+    'A 为验证片段一致率。y 是自动标签，ŷ 是分类器预测。',
     String.raw`\mathrm{ADE}=\frac1{32N}\sum_{i,k}\|\hat Y_{ik}-Y_{ik}\|_2,\quad \mathrm{FDE}=\frac1N\sum_i\|\hat Y_{i,32}-Y_{i,32}\|_2`,
-    'N 为验证窗数。验证集同时用于选择最佳轮，未另设独立测试集。',
-    String.raw`\Delta_G=\mathrm{ADE}_{0}-\mathrm{ADE}_{G},\quad S_G=\operatorname{mean}_{i,k}\|\hat Y^{G}_{ik}-\hat Y^{0}_{ik}\|_2`,
-    '同一检查点关闭图输入，保留桥接偏置。正 ΔG 表示图输入降低误差，S 只反映预测变化。',
-    '图谱敏感性',
+    'N 为验证窗数。ADE 统计全部预测点，FDE 只统计终点。验证集参与选轮，未另设独立测试集。',
+    '验证指标',
   ],
 }

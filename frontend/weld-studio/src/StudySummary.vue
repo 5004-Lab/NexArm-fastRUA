@@ -69,7 +69,7 @@ const featureStats = computed(() =>
       .filter((r) => labels.includes(r.label))
       .map((r) => r.features?.[k])
       .filter(Number.isFinite)
-    return { label, n: x.length, values: [0.25, 0.5, 0.75].map((q) => fmt(quantile(x, q), 3)) }
+    return { label, n: x.length, median: fmt(quantile(x, 0.5), 3) }
   }),
 )
 </script>
@@ -120,25 +120,18 @@ const featureStats = computed(() =>
           <tr>
             <th>特征</th>
             <th>有效片段</th>
-            <th>第 25 百分位</th>
             <th>中位数</th>
-            <th>第 75 百分位</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="m in featureStats" :key="m.label">
             <td>{{ m.label }}</td>
             <td>{{ m.n }}</td>
-            <td v-for="(v, i) in m.values" :key="i">{{ v }}</td>
+            <td>{{ m.median }}</td>
           </tr>
         </tbody>
       </table>
     </div>
-    <p v-if="topic !== 'trajectory'" class="finding">
-      四类候选覆盖率变化 {{ after[4] > before[4] ? '+' : ''
-      }}{{ fmt((100 * (after[4] - before[4])) / paired.length, 1) }}
-      个百分点。初测与重测同时涉及定位和类别规则变化，不能分解为单项算法增益。
-    </p>
     <Pane
       v-if="topic === 'perception' && typical.length"
       title="运枪手法的类内代表片段"

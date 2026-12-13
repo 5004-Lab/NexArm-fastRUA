@@ -21,7 +21,7 @@ test('reordering does not change keys and duplicates cannot share export names',
   ]
   const index = numberIndex(clips)
   assert.notEqual(index.get('a'), index.get('b'))
-  assert.deepEqual(index, numberIndex(clips.toReversed()))
+  assert.deepEqual(index, numberIndex([...clips].reverse()))
   assert.deepEqual(
     clips
       .map(({ id }) => ({ id, number: index.get(id) }))

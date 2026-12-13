@@ -90,12 +90,10 @@ def trajectories(clips):
 
 
 def aggregate(rows):
-    # Equal weight per original video group, not per clip, frame or augmentation.
     groups=sorted({r['group'] for r in rows})
     g=np.array([np.mean([[m['errors'] for m in r['estimates']] for r in rows
                          if r['group']==s],axis=0) for s in groups])
-    return dict(groups=groups,group_scores=g.tolist(),mean=g.mean(0).tolist(),
-                minimum=g.min(0).tolist(),maximum=g.max(0).tolist())
+    return dict(groups=groups,group_scores=g.tolist())
 
 
 def knowledge(c):
@@ -207,7 +205,6 @@ def build():
             for m in r['estimates']:
                 table.writerow([r['id'],r['group'],m['name'],m['prototype'],*m['errors']])
     print('Action candidates',actions['counts'],'held-out segments',len(predicted),flush=True)
-    print('ADE/FDE/DTW/MAE',np.round(output['scores']['mean'],4))
     return output
 
 

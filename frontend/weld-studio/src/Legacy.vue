@@ -1,7 +1,6 @@
 <script setup>
 import { onMounted, ref, computed, shallowRef } from 'vue'
 import { studio, fmt, root } from './research.js'
-import { groupInterval } from './studyMetrics.js'
 import { series } from './paper.js'
 import Pane from './Pane.vue'
 import Plate from './Plate.vue'
@@ -12,7 +11,7 @@ const error = ref(''),
 const paper = ref('WLD-F01'),
   data = shallowRef(null),
   trial = ref(0),
-  group = ref('all')
+  group = ref('single')
 const link = (kind, id) => root + 'research/' + kind + '?id=' + encodeURIComponent(id)
 const download = (id) => link('download', id)
 const selected = computed(() => data.value.trajectories[trial.value])
@@ -20,12 +19,8 @@ const scores = computed(() => {
   const d = data.value
   if (group.value === 'single') return selected.value.estimates.map((r) => r.errors)
   const i = d.scores.groups.indexOf(group.value)
-  return i >= 0 ? d.scores.group_scores[i] : d.scores.mean
+  return d.scores.group_scores[i] ?? []
 })
-const uncertainty = computed(() =>
-  data.value.methods.map((_, i) => groupInterval(data.value.scores.group_scores.map((g) => g[i][0]))),
-)
-const gain = (r) => (scores.value[0][0] > 0 ? fmt((1 - r[0] / scores.value[0][0]) * 100, 1) + '%' : '—')
 const panels = computed(() => {
   const t = selected.value
   const cut = t.truth.length - t.estimates[0].tail.length
@@ -100,7 +95,6 @@ onMounted(async () => {
     <div class="split">
       <h3>轨迹预测误差</h3>
       <select aria-label="误差汇总" v-model="group">
-        <option value="all">来源等权</option>
         <option value="single">所选片段</option>
         <option v-for="k in data.scores.groups" :value="k">{{ k }}</option>
       </select>
@@ -114,25 +108,16 @@ onMounted(async () => {
             <th>FDE / L</th>
             <th>DTW / 40</th>
             <th>速差</th>
-            <th v-if="group === 'all'">ADE 95% 区间</th>
-            <th>ADE 改善率</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="(row, i) in scores">
             <td>{{ data.methods[i] }}</td>
             <td v-for="v in row">{{ fmt(v, 4) }}</td>
-            <td v-if="group === 'all'">
-              {{ uncertainty[i]?.map((v) => fmt(v, 4)).join(' – ') || '—' }}
-            </td>
-            <td :class="{ decrease: i && row[0] > scores[0][0] }">{{ i ? gain(row) : '—' }}</td>
           </tr>
         </tbody>
       </table>
     </div>
-    <p class="finding" v-if="group === 'all'">
-      按原片等权汇总。95% 区间来自来源级重采样，仅作描述。改善率为负表示误差高于匀速基线。
-    </p>
     <Pane title="留出视频轨迹预测">
       <template #tools>
         <select v-model="paper" aria-label="选择论文图">
@@ -170,14 +155,12 @@ onMounted(async () => {
             <th>留出来源</th>
             <th>原始 4B</th>
             <th>LoRA</th>
-            <th>准确率变化 / 百分点</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="row in data.pilot.groups">
             <td>{{ row.group }}</td>
             <td v-for="x in row.correct">{{ x }} / {{ row.n }}</td>
-            <td>{{ fmt((100 * (row.correct[1] - row.correct[0])) / row.n, 1) }}</td>
           </tr>
         </tbody>
       </table>

@@ -82,7 +82,10 @@ const profiles = computed(() => {
       series(
         labels[k],
         showDelta.value
-          ? r.xy[k].map((q, i, a) => [(100 * i) / (a.length - 1), (q[1] - r.xy.target[i][1]) * r.length])
+          ? r.xy[k].map((q, i, a) => [
+              (100 * i) / (a.length - 1),
+              (q[1] - r.xy.target[i][1]) * r.length,
+            ])
           : r.xy[k],
         byType[k],
       ),
@@ -175,11 +178,7 @@ function groupMetric(field) {
       const runs = records.filter((r) => legend(r) === m).sort((a, b) => a.seed - b.seed)
       const vals = runs.map((r) => r[field])
       const mean = vals.reduce((a, b) => a + b, 0) / vals.length
-      const sd =
-        vals.length > 1
-          ? Math.sqrt(vals.reduce((s, v) => s + (v - mean) ** 2, 0) / (vals.length - 1))
-          : null
-      return { m, runs, vals, mean, sd, ink: inks[[4, 1, 0, 2][i]] }
+      return { m, runs, vals, mean, ink: inks[[4, 1, 0, 2][i]] }
     })
     .filter((s) => s.runs.length)
 }
@@ -199,7 +198,6 @@ const feedbackPlate = computed(() =>
     const points = groups.flatMap((r, i) =>
       r.vals.map((x, k) => [i + 1 + 0.11 * (k - (r.vals.length - 1) / 2), x]),
     )
-    const bars = groups.flatMap((r, i) => (r.sd == null ? [] : [[i + 1, r.mean - r.sd, r.mean + r.sd]]))
     const means = groups.map((r, i) => [i + 1, r.mean])
     return {
       title: ['示范轨迹偏差', '参考轨迹偏差', '经验特征偏差'][j],
@@ -207,10 +205,9 @@ const feedbackPlate = computed(() =>
       ylabel: j === 2 ? 'Feature MAE' : 'ADE / mm',
       xticks: ticks,
       domain: [0.5, groups.length + 0.5],
-      bars,
       lines: [
         series('单次训练', points, 1, { onlyDots: true }),
-        series('均值 ± 样本标准差', means, 0, { onlyDots: true, solid: true, r: 3.75 }),
+        series('均值', means, 0, { onlyDots: true, solid: true, r: 3.75 }),
       ],
     }
   }),
@@ -253,7 +250,6 @@ const feedbackPlate = computed(() =>
               <th>反馈方式</th>
               <th>随机种子</th>
               <th>均值</th>
-              <th>样本标准差</th>
               <th>最小值</th>
             </tr>
           </thead>
@@ -262,7 +258,6 @@ const feedbackPlate = computed(() =>
               <td>{{ r.m }}</td>
               <td>{{ r.runs.map((v) => v.seed).join('、') }}</td>
               <td>{{ fmt(r.mean, 6) }}</td>
-              <td>{{ fmt(r.sd, 6) }}</td>
               <td>{{ fmt(Math.min(...r.vals), 6) }}</td>
             </tr>
           </tbody>

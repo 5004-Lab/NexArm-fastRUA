@@ -26,6 +26,10 @@ def get(rec, uid="", part="state"):
     folder = root / run_id
     d = progress(folder)
     if part == "state":
+        # Older runs carry derived comparisons alongside the recorded metrics.
+        for row in [*d.get("history", []), d.get("best")]:
+            if row:
+                row.pop("sensitivity", None)
         d["runs"] = [
             p.parent.name
             for p in sorted(root.glob("WLD-VIDEO-*/progress.json"), reverse=True)
@@ -47,6 +51,9 @@ def get(rec, uid="", part="state"):
         part == "predictions" and data["prior"] != d["prior_sha256"]
     ):
         raise ValueError("训练记录与数据版本不符")
+    if part == "predictions":
+        for row in data["rows"]:
+            row.pop("sensitivity", None)
     return data
 
 

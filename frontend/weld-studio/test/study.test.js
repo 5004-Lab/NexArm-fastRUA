@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import katex from 'katex'
 import { sections } from '../src/methodBank.js'
-import { batchRow, standardizer, groupInterval, measured, evaluate } from '../src/studyMetrics.js'
+import { batchRow, standardizer, measured, evaluate } from '../src/studyMetrics.js'
 
 test('all chapters have four signal nodes and renderable mathematics', () => {
   assert.equal(Object.keys(sections).length, 15)
@@ -23,8 +23,6 @@ test('features ignore missing values; intersect only actual utterances', () => {
   assert.deepEqual(row.z, [2, 0, 0, 0])
   assert.deepEqual(row.mask, [1, 0, 0, 1])
   assert.equal(row.records.length, 1)
-  assert.equal(groupInterval([0.5]), null)
-  assert.deepEqual(groupInterval([1, 0]), [0, 1])
 })
 test('evaluation does not fit validation inputs or rejected samples', () => {
   const rows = ['train', 'train', 'validation', 'excluded'].map((split, i) => ({
@@ -53,4 +51,20 @@ test('robot CSV accepts the template header, rejects missing points and duplicat
   assert.equal(measured(s + '1,0,0,0,3,4,0').ade, 2.5)
   assert.throws(() => measured(s + '0,0,0,0,3,4,0'))
   assert.throws(() => measured(s + '1,0,0,0,3,"",0'))
+})
+
+test('classification agreement counts each validation segment once', () => {
+  const rows = ['t', 'a', 'b', 'b', 'b'].map((video, i) => ({
+    video,
+    split: i ? 'validation' : 'train',
+    x: [
+      [0, 0],
+      [1, 0],
+    ],
+    y: i === 1 ? 1 : 0,
+  }))
+  const { models } = evaluate({ rows, steps: 2, classes: ['a', 'b'] })
+  assert.equal(models[0].count, 3)
+  assert.equal(models[0].agreement, 0.75)
+  for (const model of models) assert.equal(model.agreement, model.count / 4)
 })

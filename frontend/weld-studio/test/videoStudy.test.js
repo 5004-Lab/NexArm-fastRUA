@@ -1,11 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { sourceMean, neighbourhood, historyPanels, trajectoryPanels } from '../src/videoStudy.js'
+import { neighbourhood, historyPanels, trajectoryPanels } from '../src/videoStudy.js'
 
-test('source aggregation gives a long video one vote', () => {
-  const rows = ['a', 'a', 'a', 'b'].map((video) => ({ video, model: { ade: video === 'a' ? 1 : 3 } }))
-  assert.deepEqual(sourceMean(rows, 'model'), { avg: 2, n: 2, ci: [1, 3] })
-  assert.equal(sourceMean(rows.slice(0, 2), 'model').ci, null)
+test('validation curves use recorded displacement values for each model', () => {
+  const history = [
+    { step: 20, epoch: 1, loss: 0.3, model: { ade: 0.2 }, linear: { ade: 0.6 }, zero: { ade: 0.4 } },
+  ]
+  const plots = historyPanels({ losses: [{ step: 20, loss: 0.3 }], history })
+  assert.deepEqual(
+    plots[1].lines.map((line) => line.data),
+    [[[1, 0.2]], [[1, 0.6]], [[1, 0.4]]],
+  )
 })
 test('progress does not invent validation points', () => {
   const s = { losses: [{ step: 1, loss: 0.4 }], history: [] }

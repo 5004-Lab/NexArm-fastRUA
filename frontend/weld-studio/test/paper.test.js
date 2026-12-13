@@ -43,8 +43,8 @@ test('paired axes retain shared bounds and scientific multipliers', () => {
   assert.equal(ticks.lo, -5e-5)
   assert.ok(ticks.ticks.some((t) => t.label === '0'))
   assert.equal(new Set(ticks.ticks.map((t) => t.label)).size, ticks.ticks.length)
-  const p = layout({ lines: [series('dot', [[1, 3]])], bars: [[1, 1, 7]] }, 350, 273, true)
-  assert.ok(p.y.hi >= 7 && p.y.lo <= 1)
+  const p = layout({ lines: [series('dot', [[1, 3]])] }, 350, 273, true)
+  assert.ok(p.y.hi > 3 && p.y.lo < 3)
 })
 
 test('motion axes use recorded duration, seam length and degrees', () => {

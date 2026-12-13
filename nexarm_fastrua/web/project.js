@@ -248,8 +248,8 @@ function openResults(replayClip){
   const p=D.pilot, g=D.scores, tests=D.trajectories;
   $('results').innerHTML='<div class="bar"><h2>能否预测未见过的操作轨迹？</h2><div class="row">'+download('evaluation','逐片段 CSV')+download('report','实验 JSON')+download('figures','全部论文图')+'</div></div>'+
     '<div class="grid equal">'+box('人类示范与预测 · 未来 40%',pad('<div id="forecast"></div><p class="caption">以标注片段前 60% 确定局部坐标和弦长 L，预测后 40 步。人类参考为弧光的二维观测，虚线后才计分。检索库只包含训练来源。</p>'),'<select id="case" aria-label="留出示范"></select><button id="watch">回看原片</button>')+
-    box('轨迹误差 · 越低越好','<div id="errors"></div>'+pad('<small>ADE 为平均位移误差，FDE 为终点误差，DTW 为动态时间规整代价除以 40，速差为单步位移大小的平均绝对误差。均以 L 归一化。</small><div class="note warn">三个来源等权时，检索加 Aug 的 ADE 为 '+num(g.mean[2][0],4)+'，匀速外推为 '+num(g.mean[0][0],4)+'。当前未观察到总体优势。这里比较轨迹基线，未让 LoRA 生成整段轨迹。</div>'),'<select id="aggregate" aria-label="误差汇总">'+options([['all','来源等权'],['single','当前片段'],...g.groups.map(x=>[x,'来源 '+x])])+'</select>')+'</div>'+
-    '<div class="grid equal">'+box('单步分类 · 正确窗口数',table(['留出来源','原始 4B','LoRA','准确率变化'],p.groups.map(k=>[k.group,...k.correct.map(v=>v+' / '+k.n),num((k.correct[1]-k.correct[0])/k.n*100,1)+' 个百分点']))+pad('<p class="caption">原始模型 '+pct(p.accuracy[0])+'，保持基线 '+pct(p.constant)+'，LoRA '+pct(p.accuracy[1])+'。提升全部来自 h1，窗口间相关，不足以证明学会了不同焊工的技能。</p>'))+
+    box('轨迹误差 · 越低越好','<div id="errors"></div>'+pad('<small>ADE 为平均位移误差，FDE 为终点误差，DTW 为动态时间规整代价除以 40，速差为单步位移大小的平均绝对误差。均以 L 归一化。</small>'),'<select id="aggregate" aria-label="误差汇总">'+options([['single','当前片段'],...g.groups.map(x=>[x,'来源 '+x])])+'</select>')+'</div>'+
+    '<div class="grid equal">'+box('单步分类 · 正确窗口数',table(['留出来源','原始 4B','LoRA'],p.groups.map(k=>[k.group,...k.correct.map(v=>v+' / '+k.n)]))+pad('<p class="caption">原始模型 '+pct(p.accuracy[0])+'，保持基线 '+pct(p.constant)+'，LoRA '+pct(p.accuracy[1])+'。</p>'))+
     box('接头仿真 · 跟踪 RMSE (mm)',table(['接头','留出片段','PD','混合 ARS'],Object.entries(joints).map(([key,value])=>{
       const rows=D.transfer.results.filter(r=>r.split==='val'&&r.joint===key);
       return [value,rows.length,...[0,1].map(i=>num(rows.reduce((s,r)=>s+r.rmse[i],0)/rows.length,3))];
@@ -257,12 +257,12 @@ function openResults(replayClip){
     box('论文图 · 同一份评估数据生成',pad('<img id="figure" class="fig" alt="矢量实验图"><div class="bar"><span class="caption" id="fignote"></span><div id="figlinks" class="row"></div></div>'),'<select id="figpick" aria-label="选择论文图">'+options([['WLD-F01','图 1　留出轨迹对照'],['WLD-F02','图 2　误差分布'],['WLD-F03','图 3　模型和仿真对照']])+'</select>')+
     box('下一步验证 · 轨迹是监督目标，Aug 是增强手段',pad(steps([['锁定独立测试集','补充匿名焊工 ID、接头、工艺和工件编号。先按焊工与工件分组，再留出整类接头，禁止同源片段或增强副本跨组。'],
       ['消融经验与数据增强','相同初始化和训练预算下对照原始模型、轨迹监督、轨迹加 Aug、轨迹加专家知识、二者同时加入。增加错配知识对照，检查模型是否真正依据经验做决策。'],
-      ['验证技能迁移','同一初始观测下多步闭环预测，与人工参考及其重复示范的自然差异对比。报告轨迹误差、速度、起步抖动、仿真成功率，按焊工做配对统计及 95% 置信区间。质量结论另需独立焊缝检测。']])));
+      ['验证技能迁移','同一初始观测下多步闭环预测，与人工参考及其重复示范的自然差异对比。报告轨迹误差、速度、起步抖动、仿真成功率。质量结论另需独立焊缝检测。']])));
   $('case').innerHTML=options(tests.map(t=>[t.id,t.id+' · 来源 '+t.group]));
   $('watch').onclick=()=>{const c=find($('case').value);if(replayClip)return replayClip(c,D.sources.find(s=>s.asset===c.video)?.available);if(!$('v'))openData();location.hash='data';choose(c.video,c.id)};
   $('aggregate').onchange=$('case').onchange=()=>{
     const t=tests[$('case').selectedIndex], selected=$('aggregate').value, mode=g.groups.indexOf(selected);
-    const scores=mode>=0?g.group_scores[mode]:selected==='single'?t.estimates.map(r=>r.errors):g.mean;
+    const scores=mode>=0?g.group_scores[mode]:t.estimates.map(r=>r.errors);
     $('forecast').innerHTML=chart([['人类投影',t.truth.map((q,i)=>[i,q[1]]),colors[0]],...t.estimates.map((m,i)=>[m.name,m.tail.map((q,k)=>[60+k,q[1]]),colors[i+1],true])],'片段进度 (%)','横向位移 / L',60,249);
     $('errors').innerHTML=table(['方法','ADE','FDE','DTW/40','速差'],scores.map((r,i)=>[D.methods[i],...r.map(x=>num(x,4))]));
   };

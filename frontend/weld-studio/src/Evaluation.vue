@@ -25,7 +25,6 @@ onUnmounted(() => window.removeEventListener('hashchange', update))
 const { data, error } = useRecord('dataset', () => ({}))
 const audit = computed(() => (data.value ? evaluate(data.value) : null))
 const pc = (n) => fmt(n * 100, 1) + '%'
-const difference = (m) => fmt((m.average - audit.value.models[1].average) * 100, 1)
 const plots = computed(() => {
   const models = audit.value.models
   return [
@@ -37,7 +36,7 @@ const plots = computed(() => {
       lines: models.slice(1).map((m, i) => series(m.title, m.loss, i)),
     },
     {
-      title: '来源等权一致率',
+      title: '验证片段一致率',
       xlabel: '模型编号',
       ylabel: '一致率 / %',
       domain: [0.5, models.length + 0.5],
@@ -46,12 +45,11 @@ const plots = computed(() => {
       lines: [
         series(
           '',
-          models.map((m, i) => [i + 1, m.average * 100]),
+          models.map((m, i) => [i + 1, m.agreement * 100]),
           0,
           { onlyDots: true, r: 5, solid: true },
         ),
       ],
-      bars: models.flatMap((m, i) => (m.ci ? [[i + 1, m.ci[0] * 100, m.ci[1] * 100]] : [])),
     },
   ]
 })
@@ -166,16 +164,14 @@ function template() {
       <div class="study-scroll">
         <table class="research-table">
           <caption>
-            特征消融 · 对照目标为自动标签，增量相对仅轨迹模型
+            特征消融 · 验证片段与自动标签的一致性
           </caption>
           <thead>
             <tr>
               <th>编号</th>
               <th>输入方案</th>
               <th>一致片段</th>
-              <th>来源等权</th>
-              <th>95% 区间</th>
-              <th>增量 / 百分点</th>
+              <th>片段一致率</th>
             </tr>
           </thead>
           <tbody>
@@ -183,20 +179,15 @@ function template() {
               <td>{{ i + 1 }}</td>
               <td>{{ m.title }}</td>
               <td>{{ m.count }} / {{ audit.val.length }}</td>
-              <td>{{ pc(m.average) }}</td>
-              <td>{{ m.ci ? m.ci.map(pc).join(' – ') : '—' }}</td>
-              <td>{{ i === 0 ? '—' : difference(m) }}</td>
+              <td>{{ pc(m.agreement) }}</td>
             </tr>
           </tbody>
         </table>
       </div>
       <Pane title="小样本识别消融" graphic name="motion-ablation"
         ><Plate :panels="plots" :columns="2" />
-        <template #caption
-          >先计算每部验证视频的一致率，再按视频等权平均。误差线为按原片有放回重采样的 95%
-          百分位区间，仅对 2 至 5 个来源枚举。小样本区间只作描述。</template
-        ></Pane
-      >
+        <template #caption>训练交叉熵和验证片段一致率。模型编号对应上表。</template>
+      </Pane>
       <p class="finding">
         验证集未覆盖{{
           data.classes

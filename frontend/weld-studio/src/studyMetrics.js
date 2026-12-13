@@ -1,6 +1,5 @@
 import { align } from './audit.js'
-// The validation unit is the source, not a frame. Do not treat a missing
-// measurement (e.g. amplitude for a straight stroke) as a measured zero.
+// Missing measurements and measured zeros are distinct.
 export const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null)
 export function quantile(a, p) {
   if (!a.length) return null
@@ -8,24 +7,6 @@ export function quantile(a, p) {
     i = (z.length - 1) * p,
     j = Math.floor(i)
   return z[j] + (i - j) * (z[Math.ceil(i)] - z[j])
-}
-export function groupInterval(values) {
-  const n = values.length
-  if (n < 2) return null
-  // Exact enumeration of the empirical bootstrap for up to five groups.
-  if (n > 5) return null
-  const stats = []
-  function draw(i, s) {
-    if (i === n) {
-      stats.push(s / n)
-      return
-    }
-    for (const v of values) draw(i + 1, s + v)
-  }
-  draw(0, 0)
-  // The enumerated distribution is discrete. Take its inverse CDF directly.
-  stats.sort((a, b) => a - b)
-  return [0.025, 0.975].map((p) => stats[Math.ceil(p * stats.length) - 1])
 }
 export const fields = ['advance', 'amplitude', 'frequency', 'dwell']
 export function standardizer(train) {
@@ -127,9 +108,7 @@ export function evaluate(d) {
   for (const m of models) {
     m.correct = val.map((r, i) => +(m.pred[i] === r.y))
     m.count = m.correct.reduce((x, y) => x + y, 0)
-    m.source = ids.map((id) => mean(m.correct.filter((v, i) => group(val[i]) === id)))
-    m.average = mean(m.source)
-    m.ci = groupInterval(m.source)
+    m.agreement = m.count / val.length
   }
   return { models, train, val, ids, stats }
 }

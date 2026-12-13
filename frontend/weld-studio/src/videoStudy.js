@@ -113,21 +113,3 @@ export function trajectoryPanels(r) {
     },
   ]
 }
-// Equal weight for each source, then exact resampling over small source sets.
-export function sourceMean(rows, k) {
-  const byVideo = new Map()
-  for (const r of rows) {
-    if (!byVideo.has(r.video)) byVideo.set(r.video, [])
-    byVideo.get(r.video).push(r[k].ade)
-  }
-  const mean = (a) => a.reduce((a, b) => a + b, 0) / a.length
-  const a = Array.from(byVideo.values(), mean)
-  let ci = null
-  if (a.length >= 2 && a.length <= 5) {
-    let b = [0]
-    for (let j = 0; j < a.length; j++) b = b.flatMap((x) => a.map((v) => x + v / a.length))
-    b.sort((x, y) => x - y)
-    ci = [b[Math.floor(0.025 * b.length)], b[Math.ceil(0.975 * b.length) - 1]]
-  }
-  return { avg: mean(a), ci, n: a.length }
-}

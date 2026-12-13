@@ -1,16 +1,13 @@
 <script setup>
 import { ref, computed } from 'vue'
 import { fmt, downloadJson, url } from './research.js'
-import { trajectoryPanels, sourceMean, variants } from './videoStudy.js'
+import { trajectoryPanels, variants } from './videoStudy.js'
 import Pane from './Pane.vue'
 import Plate from './Plate.vue'
 const props = defineProps({ best: Object, p: Object, g: Object, id: String, compact: Boolean })
 const code = ref(new URLSearchParams(location.search).get('sample') || '')
 const r = computed(() => props.p.rows.find((x) => x.code === code.value) || props.p.rows[0])
 const panels = computed(() => trajectoryPanels(r.value))
-const means = computed(() => variants.map(([k, name]) => ({ k, name, ...sourceMean(props.p.rows, k) })))
-const effect = computed(() => props.best.zero.ade - props.best.model.ade)
-const wins = computed(() => props.p.rows.filter((x) => x.model.ade < x.zero.ade).length)
 const missing = computed(() => {
   const labels = new Set(props.g.rows.filter((x) => x.split === 'validation').map((x) => x.label))
   return props.g.prior.classes
@@ -28,29 +25,20 @@ const missing = computed(() => {
           <th>条件</th>
           <th>ADE / L</th>
           <th>FDE / L</th>
-          <th>原片等权 ADE / L</th>
-          <th>95% 区间</th>
         </tr>
       </thead>
       <tbody>
-        <tr v-for="m in means" :key="m.k">
-          <th>{{ m.name }}</th>
-          <td>{{ fmt(best[m.k].ade, 5) }}</td>
-          <td>{{ fmt(best[m.k].fde, 5) }}</td>
-          <td>{{ fmt(m.avg, 5) }}</td>
-          <td>{{ m.ci?.map((x) => fmt(x, 4)).join(' – ') || '—' }}</td>
+        <tr v-for="[key, name] in variants" :key="key">
+          <th>{{ name }}</th>
+          <td>{{ fmt(best[key].ade, 5) }}</td>
+          <td>{{ fmt(best[key].fde, 5) }}</td>
         </tr>
       </tbody>
     </table>
   </div>
   <p class="notation">
-    {{ p.rows.length }} 个窗口 · {{ means[0].n }} 部验证原片 · 区间按原片有放回重抽样，仅作描述。L
-    为前段最大坐标跨度。<span v-if="missing">验证集未覆盖{{ missing }}。</span>
-  </p>
-  <p class="finding">
-    图输入对照　逐窗 ΔADE {{ effect.toPrecision(4) }} L　原片等权 ΔADE
-    {{ (means[2].avg - means[0].avg).toPrecision(4) }} L　{{ wins }} /
-    {{ p.rows.length }} 窗改善。正值表示误差下降。验证集参与选轮。
+    {{ p.rows.length }} 个验证窗口，按 ADE 选择检查点。L 为前段最大坐标跨度。
+    <span v-if="missing">验证集未覆盖{{ missing }}。</span>
   </p>
   <template v-if="!compact">
     <div class="bar">
