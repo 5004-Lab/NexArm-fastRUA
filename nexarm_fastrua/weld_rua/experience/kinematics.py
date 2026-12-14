@@ -1,7 +1,76 @@
 """Learn motion states on training demonstrations and expose posterior sufficient statistics."""
+
 import numpy as np
 
 K = 4
+
+
+def profile(t, xy, noise):
+    """Separate sustained dwell and periodic oscillation from irregular reversals."""
+    from scipy.signal import find_peaks
+
+    t = t - t[0]
+    u = t - t.mean()
+    vector = u @ xy
+    norm = np.linalg.norm(vector)
+    if norm < 1e-7:
+        return None
+    forward = vector / norm
+    direction = np.array([-forward[1], forward[0]])
+    y = (xy - xy.mean(0)) @ direction
+    delta = np.linalg.norm(np.diff(xy, axis=0), axis=1)
+    dt = np.diff(t)
+    speed = delta / dt
+    direct = np.linalg.norm(xy[-1] - xy[0]) / max(delta.sum(), 1e-8)
+    level = max(2.5 * noise, 1.1, 0.24 * np.ptp(y))
+    extrema = sorted(
+        np.r_[
+            find_peaks(y, prominence=level, distance=2)[0],
+            find_peaks(-y, prominence=level, distance=2)[0],
+        ]
+    )
+    periods = np.diff(t[extrema], n=1)
+    intervals = periods[:-1] + periods[1:]
+    cf = float(np.std(intervals) / np.mean(intervals)) if len(intervals) else None
+    spectrum = abs(np.fft.rfft(y * np.hanning(len(t)))) ** 2
+    peak = int(np.argmax(spectrum[1:]) + 1)
+    share = float(
+        spectrum[max(1, peak - 1) : peak + 2].sum() / max(1e-8, spectrum[1:].sum())
+    )
+    freq = 1 / np.median(intervals) if len(intervals) else 0.0
+    regular = bool(
+        len(extrema) >= 4
+        and cf <= 0.34
+        and share >= 0.56
+        and abs(peak / t[-1] - freq) < max(0.22, freq * 0.35)
+    )
+    slow = speed <= 0.48 * np.median(speed)
+    runs = np.flatnonzero(np.diff(np.r_[0, slow, 0])).reshape(-1, 2)
+    dwell = sum(dt[i:j].sum() for i, j in runs if dt[i:j].sum() >= 0.18) / t[-1]
+    direct_mode = (
+        direct >= 0.72
+        and np.ptp(y) < 0.25 * np.linalg.norm(xy[-1] - xy[0])
+        and not regular
+    )
+    if regular:
+        rhythm = "低频往复" if freq < 0.65 else "高频往复"
+    elif dwell >= 0.22:
+        rhythm = "间歇停留"
+    elif direct_mode:
+        rhythm = "连续推进"
+    else:
+        rhythm = "非周期调节"
+    return {
+        "rhythm": rhythm,
+        "directness": float(direct),
+        "regular": regular,
+        "turns": len(extrema),
+        "cycleHz": float(freq) if regular else None,
+        "periodCV": cf,
+        "spectralShare": share,
+        "dwell": float(dwell),
+        "lateral": float(np.ptp(np.percentile(y, [25, 75]))),
+    }
 
 
 def measure(row):
@@ -54,35 +123,34 @@ def measure(row):
     speed_mean = float(np.mean(speed))
     speed_cv = float(np.std(speed) / max(speed_mean, 1e-6))
 
-    if linearity >= 0.72 and reversals <= 3:
-        rhythm = "匀速直进节律"
-    elif dwell_ratio >= 0.26 and reversals >= 3:
-        rhythm = "双侧驻留摆动节律"
-    elif osc_freq >= 0.65 or reversals >= 5:
-        rhythm = "高频周期往复节律"
-    else:
-        rhythm = "弧形平滑过渡节律"
+    # Require prominent, recurrent turns at a consistent period. Raw reversal
+    # counts grow with duration even when the operation remains slow.
+    pixels = xy * size
+    jitter = np.linalg.norm(np.diff(pixels, n=2, axis=0), axis=1)
+    noise = float(np.median(jitter) / np.sqrt(6)) if jitter.size else 0.0
+    observed = profile(seconds, pixels, noise)
+    rhythm = observed["rhythm"] if observed else "非周期调节"
 
-    return features, dict(
-        dt=dt.tolist(),
-        distance=distance.tolist(),
-        speed=speed.tolist(),
-        curvature=[None]
+    return features, {
+        "dt": dt.tolist(),
+        "distance": distance.tolist(),
+        "speed": speed.tolist(),
+        "curvature": [None]
         + [float(x) if valid else None for x, valid in zip(curvature, defined)],
-        path=total_path,
-        duration=total_dur,
-        s_proj=np.round(s_proj, 5).tolist(),
-        d_proj=np.round(d_proj, 5).tolist(),
-        signatures=dict(
-            linearity=round(linearity, 4),
-            lateral_amp=round(lat_iqr, 5),
-            reversals=reversals,
-            osc_freq_hz=round(osc_freq, 4),
-            dwell_ratio=round(dwell_ratio, 4),
-            speed_cv=round(speed_cv, 4),
-            rhythm=rhythm,
-        ),
-    )
+        "path": total_path,
+        "duration": total_dur,
+        "s_proj": np.round(s_proj, 5).tolist(),
+        "d_proj": np.round(d_proj, 5).tolist(),
+        "signatures": {
+            "linearity": round(linearity, 4),
+            "lateral_amp": round(lat_iqr, 5),
+            "reversals": reversals,
+            "osc_freq_hz": round(osc_freq, 4),
+            "dwell_ratio": round(dwell_ratio, 4),
+            "speed_cv": round(speed_cv, 4),
+            "rhythm": rhythm,
+        },
+    }
 
 
 def infer(x, model):
@@ -166,42 +234,51 @@ def decompose(records, steps=32):
     mod_idx = remaining[0]
 
     role_map = {
-        dwell_idx: ("低速稳态驻留基元", "低切向速率与高驻留占空比，主导关键相位热/力平衡维持。"),
+        dwell_idx: (
+            "低速稳态驻留基元",
+            "低切向速率与高驻留占空比，主导关键相位热/力平衡维持。",
+        ),
         osc_idx: ("高频往复摆动基元", "高转角曲率密度，主导周期性横向摆动与换向折返。"),
-        trans_idx: ("稳态单向推进基元", "高平动速率与低转向角，主导沿主路径的连续稳定前移。"),
-        mod_idx: ("相位过渡调节基元", "中速变曲率过渡状态，衔接稳态推进与往复换向相位。"),
+        trans_idx: (
+            "稳态单向推进基元",
+            "高平动速率与低转向角，主导沿主路径的连续稳定前移。",
+        ),
+        mod_idx: (
+            "相位过渡调节基元",
+            "中速变曲率过渡状态，衔接稳态推进与往复换向相位。",
+        ),
     }
     primitives = [
-        dict(
-            state=j,
-            code=f"S{j + 1}",
-            name=role_map[j][0],
-            definition=role_map[j][1],
-            speed_mean=round(float(speeds[j]), 4),
-            angle_mean=round(float(angles[j]), 4),
-            dwell_share=round(float(dwell_share[j]), 4),
-            travel_share=round(float(travel_share[j]), 4),
-        )
+        {
+            "state": j,
+            "code": f"S{j + 1}",
+            "name": role_map[j][0],
+            "definition": role_map[j][1],
+            "speed_mean": round(float(speeds[j]), 4),
+            "angle_mean": round(float(angles[j]), 4),
+            "dwell_share": round(float(dwell_share[j]), 4),
+            "travel_share": round(float(travel_share[j]), 4),
+        }
         for j in range(K)
     ]
-    return dict(
-        family="diagonal-gaussian-hmm",
-        states=K,
-        scores=scores,
-        seed=42,
-        center=center.tolist(),
-        scale=scale.tolist(),
-        parameters=[p.tolist() for p in model],
-        primitives=primitives,
-        training=[records[i]["code"] for i in tr],
-    )
+    return {
+        "family": "diagonal-gaussian-hmm",
+        "states": K,
+        "scores": scores,
+        "seed": 42,
+        "center": center.tolist(),
+        "scale": scale.tolist(),
+        "parameters": [p.tolist() for p in model],
+        "primitives": primitives,
+        "training": [records[i]["code"] for i in tr],
+    }
 
 
 def augment(graph, records, node):
     for r in records:
         m = r["motion"]
 
-        def edge(a, b, rel, **kwargs):
+        def edge(a, b, rel, r=r, **kwargs):
             graph["edges"].append(
                 dict(
                     source=a,
@@ -209,7 +286,7 @@ def augment(graph, records, node):
                     relation=rel,
                     code=r["code"],
                     split=r["split"],
-                    **kwargs
+                    **kwargs,
                 )
             )
 
@@ -232,7 +309,12 @@ def augment(graph, records, node):
         states = [node("运动基元", "S" + str(j + 1), r) for j in range(K)]
         for j, state in enumerate(states):
             edge(
-                move, state, "运动组成", state=j, dwell=m["dwell"][j], travel=m["travel"][j]
+                move,
+                state,
+                "运动组成",
+                state=j,
+                dwell=m["dwell"][j],
+                travel=m["travel"][j],
             )
             for k, nxt in enumerate(states):
                 edge(state, nxt, "时序演化", i=j, j=k, mass=m["transitions"][j][k])

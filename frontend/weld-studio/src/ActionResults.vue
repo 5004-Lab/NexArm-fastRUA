@@ -135,6 +135,7 @@ function sample() {
         ['comparison', '6.3　对比实验'],
         ['direction', '6.4　方向校正实验'],
         ['retrieval', '6.5　经验检索实验'],
+        ['corpus', '6.6　教学视频独立评估'],
       ]"
       :href="id === 'all' ? '#results' : '#results/' + id"
       :aria-current="tab === id || (id === 'case' && tab === 'analysis') ? 'page' : null"

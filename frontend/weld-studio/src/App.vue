@@ -12,6 +12,7 @@ import {
 import { studio, load, poll, recent, videoNo, url } from './research.js'
 import { compareVideo } from './videoNumbers.js'
 import Video from './Video.vue'
+const TeachingStudy = defineAsyncComponent(() => import('./TeachingStudy.vue'))
 const RetrievalStudy = defineAsyncComponent(() => import('./RetrievalStudy.vue'))
 const AgentStudy = defineAsyncComponent(() => import('./AgentStudy.vue'))
 const Literature = defineAsyncComponent(() => import('./Literature.vue'))
@@ -29,7 +30,7 @@ const essays = {
   conclusion: '结论',
 }
 const endPages = { discussion: '7　讨论', conclusion: '8　结论' }
-const anchors = { case: '6.1　案例分析', ablation: '6.2　消融实验', comparison: '6.3　对比实验', direction: '6.4　方向校正实验', retrieval: '6.5　经验检索实验' }
+const anchors = { case: '6.1　案例分析', ablation: '6.2　消融实验', comparison: '6.3　对比实验', direction: '6.4　方向校正实验', retrieval: '6.5　经验检索实验', corpus: '6.6　教学视频独立评估' }
 
 const modules = [
   ['操作辨识', 'recognition', 'trajectory', 'techniques'],
@@ -118,10 +119,15 @@ function readTab() {
     return location.hash.endsWith('/analysis') ? 'analysis' : 'method'
   return 'analysis'
 }
+const teachingPage = computed(() => ({
+  net: 'graph', training: 'train', learning: 'test',
+})[topic.value])
 const anchor = ref(readTab())
+const showSourceSplit = ref(location.hash === '#results/corpus/data')
 const subsection = ref(location.hash.split('/')[1] || 'all')
 function syncAnchor() {
   anchor.value = readTab()
+  showSourceSplit.value = location.hash === '#results/corpus/data'
   subsection.value = location.hash.split('/')[1] || 'all'
   nextTick(position)
 }
@@ -378,7 +384,12 @@ onErrorCaptured((e) => {
           >
         </div>
         <p v-if="stepNotes[topic]" class="step-purpose">{{ stepNotes[topic] }}</p>
-        <a v-if="['net', 'encoding', 'training', 'learning'].includes(topic)" class="textbtn" href="#results/retrieval">6.5　状态检索实验 · 查看三组训练和逐窗预测</a>
+        <nav v-if="teachingPage" class="trial-tabs" aria-label="研究批次">
+          <a :href="'#' + topic" :aria-current="subsection !== 'pilot' ? 'page' : null">教学原片</a>
+          <a :href="'#' + topic + '/pilot'" :aria-current="subsection === 'pilot' ? 'page' : null">先导实验</a>
+        </nav>
+        <a v-else-if="topic === 'encoding'" class="textbtn" href="#net">教学原片的训练图谱</a>
+        <a v-if="topic === 'dataset'" class="textbtn" href="#results/corpus/data">教学原片筛选 · 原片级划分及窗口明细</a>
         <Paper :key="topic" v-if="essays[topic]" :topic="topic" />
         <Literature v-else-if="topic === 'literature'" />
         <StudyMethods
@@ -425,6 +436,8 @@ onErrorCaptured((e) => {
             </nav>
           </div>
           <Video v-if="library && studio.overview.clips.length" :key="route" :tracking="false" />
+          <TeachingStudy v-else-if="teachingPage && subsection !== 'pilot'" :initial="teachingPage" :key="topic" />
+          <TeachingStudy v-else-if="isExperiment && subsection === 'corpus'" :key="showSourceSplit" :initial="showSourceSplit ? 'data' : undefined" />
           <RetrievalStudy v-else-if="isExperiment && subsection === 'retrieval'" />
           <AgentStudy v-else-if="!library" :topic="topic" :key="topic" />
         </section>

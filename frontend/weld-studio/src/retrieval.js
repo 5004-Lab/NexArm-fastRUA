@@ -10,10 +10,13 @@ export const metrics = {
 }
 export const mean = (xs) => xs.reduce((s, x) => s + x, 0) / xs.length
 export function validStudy(d, version) {
+  const teaching = version === 'v3'
   if (
-    d.schema !== 'retrieval-' + version ||
+    d.schema !== (teaching ? 'teaching-v3' : 'retrieval-' + version) ||
     !d.finished ||
-    d.replay?.windows !== d.seeds.length * d.validation * Object.keys(arms).length ||
+    (teaching
+      ? !d.freeze || !d.paired || !['test', 'validation'].includes(d.partition)
+      : d.replay?.windows !== d.seeds.length * d.validation * Object.keys(arms).length) ||
     !d.seeds.length ||
     new Set(d.seeds).size !== d.seeds.length ||
     d.references.length !== d.validation ||
@@ -73,6 +76,24 @@ export function compare(a, b) {
     gain: b.avg ? (100 * (b.avg - a.avg)) / b.avg : null,
   }
 }
+// The target codes are used only after evaluation. Each source has one vote.
+export function retrievalAgreement(d, field, arm) {
+  const label = field === 'mode' ? '体现' : '节律特征'
+  const bySource = new Map()
+  for (const run of d.runs.filter((x) => x.arm === arm)) {
+    for (const [i, r] of run.rows.entries()) {
+      const ref = d.references[i]
+      const support = r.retrieved.reduce(
+        (s, t) => s + (t.labels[label] === ref[field] ? t.weight : 0),
+        0,
+      )
+      if (!bySource.has(ref.source)) bySource.set(ref.source, [])
+      bySource.get(ref.source).push(support)
+    }
+  }
+  return 100 * mean([...bySource.values()].map(mean))
+}
+
 export function exportRows(d) {
   const keys = Object.keys(metrics)
   return [

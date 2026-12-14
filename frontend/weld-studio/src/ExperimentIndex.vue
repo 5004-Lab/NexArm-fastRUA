@@ -168,9 +168,10 @@ const counts = computed(() => inventory(props.g.rows))
 <template>
   <section class="prose experiment-index">
     <h2>实验总览</h2>
+    <p><a href="#results/corpus">6.6　教学视频独立评估</a>　按教学原片隔离训练、验证和测试。查看窗口筛选、训练图谱、跨原片打乱对照和输入消融。</p>
     <p><a href="#results/retrieval">6.5　经验检索实验</a>　真实图谱、打乱图谱、无图谱各自训练。两轮共 30 次训练单独报告，按原片或窗口汇总。</p>
     <p>
-      以原片为单位划分训练集和验证集。每个窗口取 64 个轨迹点，模型根据前 32 点及观测图像生成后 32
+      以下先导实验以原片为单位划分训练集和验证集。每个窗口取 64 个轨迹点，模型根据前 32 点及观测图像生成后 32
       点。参照轨迹来自光流估计。以下按实验版本分别报告
       {{ runs.length }} 组记录的 {{ rowCount }} 个训练轮次。
     </p>

@@ -1,6 +1,26 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { arms, metrics, summarise, compare, validStudy, exportRows } from '../src/retrieval.js'
+import {
+  arms,
+  metrics,
+  summarise,
+  compare,
+  validStudy,
+  retrievalAgreement,
+  exportRows,
+} from '../src/retrieval.js'
+
+test('retrieval agreement pools within the original source before averaging', () => {
+  const d = fixture()
+  for (const r of d.references) r.rhythm = 'low'
+  for (const run of d.runs)
+    for (const row of run.rows)
+      row.retrieved = [
+        { labels: { 节律特征: 'low' }, weight: row.code === 2 ? 0.25 : 0.75 },
+        { labels: { 节律特征: 'high' }, weight: row.code === 2 ? 0.75 : 0.25 },
+      ]
+  assert.equal(retrievalAgreement(d, 'rhythm', 'real'), 50)
+})
 
 function fixture() {
   const seeds = [17, 29]
@@ -57,4 +77,17 @@ test('never pool an incomplete split or compare mismatched windows', () => {
   assert.throws(() => validStudy(d, 'v2'))
   d.runs.pop()
   assert.throws(() => validStudy(d, 'v2'))
+})
+
+test('teaching reports require frozen evaluation, split identity and paired results', () => {
+  const d = fixture()
+  d.schema = 'teaching-v3'
+  delete d.replay
+  d.partition = 'test'
+  d.paired = {}
+  assert.throws(() => validStudy(d, 'v3'))
+  d.freeze = 'checkpoint-set'
+  assert.equal(validStudy(d, 'v3').partition, 'test')
+  d.partition = 'train'
+  assert.throws(() => validStudy(d, 'v3'))
 })
