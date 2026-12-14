@@ -23,9 +23,22 @@
         <button type="button" data-mode="wrist" aria-pressed="true">腕部手眼 · 眼在手上</button>
         <button type="button" data-mode="external" aria-pressed="false">外部相机 · 眼在手外</button>
         <button type="button" data-mode="rgbd" aria-pressed="false">D405 · RGB-D</button>
+        <button type="button" data-mode="tcp" aria-pressed="false">TCP 四点标定</button>
       </nav>
       <div class="panel-body">
         <p id="setup-hint" class="hint"></p>
+        <div id="pivot-tools" hidden>
+          <div class="pivot-actions">
+            <button id="pivot-start" class="primary" type="button">已对准，开始自动采集</button>
+            <button id="pivot-prepare" type="button">先调姿</button>
+            <button id="pivot-pause" type="button" hidden>暂停采集</button>
+            <button id="pivot-undo" type="button" hidden>撤销上一点</button>
+            <button id="pivot-cancel" type="button" hidden>取消本次标定</button>
+            <span id="pivot-message" role="status"></span>
+          </div>
+          <ol id="pivot-progress" aria-label="四点标定进度"></ol>
+          <p class="subtle">保持夹爪开度不变。每次变换姿态后仍要对准原参考点，建议交替改变俯仰和滚转。调整途中可暂停采集。核验通过后移走治具，再启动真机任务。</p>
+        </div>
         <div class="session-controls">
           <label class="session-label">历史会话<select id="session"><option value="">选择会话</option></select></label>
           <form id="new-session" class="board-form">
@@ -52,7 +65,7 @@
       </div>
       <div class="images">
         <figure><figcaption><span id="live-label">实时画面</span><button type="button" id="view-toggle" hidden>查看深度</button></figcaption><div class="image"><img id="live" alt="标定相机实时画面"></div></figure>
-        <figure><figcaption id="preview-label">采集画面</figcaption><div class="image"><img id="preview" alt="采集图像与棋盘角点" hidden><span id="preview-empty">等待采集</span></div></figure>
+        <figure><figcaption id="preview-label">采集画面</figcaption><div class="image"><img id="preview" alt="采集图像与棋盘角点" hidden><img id="pivot-external" alt="外部相机实时画面" hidden><span id="preview-empty">等待采集</span></div></figure>
       </div>
     </section>
     <section class="cal-panel cal-pose">
@@ -69,7 +82,7 @@
     <section class="cal-panel cal-samples">
       <div class="section-title"><h2>采集记录 <span id="count" class="subtle"></span></h2></div>
       <div class="table-wrap"><table>
-        <thead><tr><th>样本</th><th>采集时间</th><th>状态</th><th>采集质量</th><th>操作</th></tr></thead>
+        <thead><tr id="sample-head"><th>样本</th><th>采集时间</th><th>状态</th><th>采集质量</th><th>操作</th></tr></thead>
         <tbody id="samples"></tbody>
       </table><p class="empty" id="samples-empty">当前没有采集记录。</p></div>
       <details id="sample-detail" class="record-details" hidden><summary>选中样本的关节反馈</summary><pre id="sample-details"></pre></details>
@@ -79,6 +92,13 @@
       <div class="panel-body">
         <div><button id="solve" type="button" class="primary" disabled>计算并验证</button></div>
         <p id="feedback" class="hint" role="status" aria-live="polite"></p>
+        <div id="pivot-result" hidden>
+          <div class="pivot-values"><span>工具局部偏移 XYZ</span><strong id="pivot-offset">—</strong>
+            <span>固定点基座 XYZ</span><strong id="pivot-point">—</strong>
+            <span>四点最大残差</span><strong id="pivot-fit">—</strong></div>
+          <p id="pivot-check"></p>
+          <a id="pivot-link" href="/fastrua/lento/" hidden>前往 Lento 真机执行 →</a>
+        </div>
         <ul id="metrics" class="metrics"></ul>
         <ol id="calculation-steps" class="calc-steps"></ol>
         <p id="scope" class="subtle" hidden></p>

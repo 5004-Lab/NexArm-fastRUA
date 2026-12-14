@@ -22,6 +22,7 @@ class ReviewedMotion:
         self.turn = None
         self.automatic = automatic
         self.last_seen = 0.
+        self.tool = None
 
     def heartbeat(self, data):
         owner = data.get("owner")
@@ -68,7 +69,8 @@ class ReviewedMotion:
         self.check_connection()
         if scene.depth is None or len(scene.tcp) != 3:
             raise SceneError("本轮缺少已配准的深度或有效位姿，未授权运动")
-        plan = await self.request("plan", {"action":action, "observed":scene.tcp})
+        plan = await self.request("plan", {"action":action, "observed":scene.tcp,
+                                           "profile_id":(self.tool or {}).get("profile_id")})
         step = plan["step"]
         if step.get("unchanged"):
             if (action["name"] != "set_gripper" or step.get("jaw") != action["arg"]
@@ -87,7 +89,7 @@ class ReviewedMotion:
                        message="请核对本步目标，确认人员和障碍物已离开运动范围")
                 await self.waiter
             update(phase="action", message="正在复核相机与关节位姿", pending=None)
-            fresh = await observe(self.http, self.robot, self.headers["Authorization"])
+            fresh = await observe(self.http, self.robot, self.headers["Authorization"], self.tool)
             if (fresh.depth is None or fresh.depth.shape != scene.depth.shape or len(fresh.tcp)!=3 or
                     np.linalg.norm(np.subtract(fresh.tcp, scene.tcp)) > .003):
                 raise SceneError("当前位姿或深度与规划时不符，请重新推理")

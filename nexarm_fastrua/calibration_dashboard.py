@@ -21,6 +21,7 @@ from .cli import load_config
 from .console import Console
 from .handeye import rotation_deg
 from .kinematic_pose import model_poses
+from .lento_tcp import operate_pivot, pivot_snapshot, readiness
 
 
 DATA = ROOT / ".runs/calibration"
@@ -78,6 +79,13 @@ class CalibrationDashboard:
         result = {"sessions": sessions, "robot": self.real.robot(), "busy": self.real.calibration_action}
         with self.real.lock:
             result["real_active"] = self.real.process is not None and self.real.process.poll() is None
+        if identifier == "tcp":
+            record, last = pivot_snapshot()
+            pending = record.get("phase") == "verifying"
+            check = readiness(load_config(CONFIG), idle=not (result["busy"] or result["real_active"])
+                              and (pending or (record.get("phase") == "active" and not last)))
+            result.update(pivot=record, check=check)
+            return result
         if identifier:
             folder = session_folder(identifier)
             rows = [sample_summary(folder, read(path)) for path in sorted(folder.glob("sample-*/sample.json"))]
@@ -354,10 +362,20 @@ class CalibrationDashboard:
             folder = session_folder(data.get("id"))
             return self.start_automatic(folder, read(folder / "session.json"), resume=data.get("resume") is True)
         with self.reserve(action):
+            if action in ("tcp-start", "tcp-tick", "tcp-undo", "tcp-cancel"):
+                result = operate_pivot(load_config(CONFIG), action, data)
+                if result.get("phase") == "verifying":
+                    readiness(load_config(CONFIG), idle=True)
+                return result
             if action == "create":
                 return self.create(data)
             folder = session_folder(data.get("id"))
             session = read(folder / "session.json")
+            if session.get("mode") == "tcp":
+                record, _ = pivot_snapshot()
+                if (action != "jog" or record.get("id") != session["id"]
+                        or record.get("phase") != "collecting"):
+                    raise ValueError("当前四点会话不允许此操作")
             if action == "capture":
                 return self.capture(folder, session)
             if action == "solve":

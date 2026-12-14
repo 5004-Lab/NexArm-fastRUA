@@ -78,6 +78,7 @@ function fieldControls() {
   panel.hidden = mode !== 'real' || !!selected || !!status?.active;
   const phase = toolStatus?.phase || 'waiting';
   panel.dataset.phase = phase;
+  $('#pivot-page').hidden = phase === 'passed';
   const labels = {passed:'已通过', measuring:'采集中', mismatch:'未通过', waiting:'等待中'};
   set('#tcp-heading', 'TCP 自动核验 · ' + (labels[phase] || '等待中'));
   set('#tool-check', toolStatus?.notice || '正在连接真机网关…');

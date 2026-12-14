@@ -127,6 +127,8 @@ class Console:
             return error(404, "资源不存在")
         if path.startswith("/fastrua/api/lento/"):
             return await self.lento.dispatch(self, request)
+        if write and path.startswith("/fastrua/api/real/calibration/tcp-") and self.lento.busy:
+            return error(409, "请等待 Lento 任务结束后再标定")
         is_sim = path.startswith(("/fastrua/api/sim/", "/fastrua/api/rl/"))
         upstream = self.simulation if is_sim else self.robot
         target = path.removeprefix("/fastrua") if is_sim else path

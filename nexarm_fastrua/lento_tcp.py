@@ -17,7 +17,7 @@ import httpx
 import numpy as np
 from PIL import Image
 
-from . import ROOT
+from . import ROOT, tcp_pivot as pivot
 from .cameras import Cameras
 from .console import Console, MotionRefused
 from .lento_jaws import jaw_centre, jaw_geometry
@@ -97,7 +97,7 @@ def _report(calibration):
     raise MotionRefused("缺少与当前手眼标定一致的原始记录")
 
 
-def _held_out(robot, cal, mount, offset):
+def _held_out(robot, cal, mount, offset, correction):
     """Locate the tips in held-out frames using the board pose, not FK for that frame."""
     folder, report = _report(cal)
     ids = [entry["id"] for entry in cal["pose_errors"] if entry["validation"] is True]
@@ -138,7 +138,7 @@ def _held_out(robot, cal, mount, offset):
             raise MotionRefused("留出帧的原始反馈与记录位姿不匹配")
         poses.append(expected)
         offsets.append(tip)
-        measured.append(reference - expected)
+        measured.append(reference - expected - pose[:3,:3] @ correction)
     distinct = []
     for xyz in poses:
         if all(np.linalg.norm(xyz-other) > 2*tolerance(robot.config) for other in distinct):
@@ -148,7 +148,7 @@ def _held_out(robot, cal, mount, offset):
     return offsets, measured
 
 
-def _inspect(config):
+def _inspect(config, correction):
     robot = Console(config, allow_motion=False)
     try:
         initial = _stationary(robot)
@@ -167,10 +167,10 @@ def _inspect(config):
             _unchanged(initial, _stationary(robot))
             live.append(jaw_centre(frame.rgb, frame.depth, frame.metadata["intrinsics"],
                                    mount, offset, robot, frame.metadata["robot_feedback"]))
-        history, board = _held_out(robot, cal, mount, offset)
+        history, board = _held_out(robot, cal, mount, offset, correction)
         _unchanged(initial, _stationary(robot))
         centre = np.median(live, axis=0)
-        worst = max(float(np.linalg.norm(value)) for value in live + history + board)
+        worst = max(float(np.linalg.norm(value)) for value in [v - correction for v in live + history] + board)
         spread = max(float(np.linalg.norm(value-centre)) for value in live)
         drift = float(np.linalg.norm(centre - np.median(history, axis=0)))
         limit = tolerance(config)
@@ -181,7 +181,7 @@ def _inspect(config):
                    f" / 允许 {limit:g} mm · 帧间波动 {spread:.1f} mm · 历史差 {drift:.1f} mm")
         return {"tcp_verified": ok, "phase": "passed" if ok else "mismatch", "details": details,
                 "notice": "自动核验通过，可启动真机任务" if ok else "夹持中心偏差或波动超标，需排查夹具安装与手眼标定",
-                "live_offset_mm": centre.round(2).tolist(), "max_error_mm": round(worst, 3),
+                "offset_mm": correction.tolist(), "live_offset_mm": centre.round(2).tolist(), "max_error_mm": round(worst, 3),
                 "live_mm": np.round(live, 3).tolist(), "board_residuals_mm": np.round(board, 3).tolist(),
                 "history_mm": np.round(history, 3).tolist(), "limit_mm": limit}
     finally:
@@ -196,6 +196,30 @@ class AutoCheck:
         self.signature = None
         self.result = {}
         self.at = 0.
+        self.collector = pivot.Collector()
+
+    def operate(self, config, action, data):
+        def read_pose():
+            robot = Console(config, allow_motion=False)
+            try:
+                state = _stationary(robot)
+                pose = robot.native.pose(state)
+                return {"at":time.time(), "revision":float(state["revision"]),
+                        "rotation":pose[:3,:3].tolist(), "tcp_mm":state["tcp"],
+                        "jaw_deg":float(state["angles"][5]), "feedback":state["feedback"]}
+            finally:
+                robot.close()
+
+        with self.lock:
+            result = self.collector.command(action, data, fingerprint(config), tolerance(config), read_pose)
+            self.result = {}
+            self.signature = None
+            return result
+
+    def snapshot(self):
+        with self.lock:
+            return pivot.current(), dict(self.result)
+
 
     def status(self, config, *, idle=False, starting=False):
         try:
@@ -203,9 +227,24 @@ class AutoCheck:
         except (OSError, KeyError, TypeError, ValueError, MotionRefused):
             return {"tcp_verified": False, "notice": "缺少当前标定或夹指模型，等待文件恢复", "phase": "waiting"}
         with self.lock:
-            if self.signature != sig:
-                self.signature = sig
+            try:
+                record = pivot.current()
+                profile_id = pivot.revision(record)
+                key = (sig, profile_id)
+                if self.signature != key:
+                    self.signature = key
+                    self.result = {}
+                if record and record.get("signature") != sig:
+                    raise MotionRefused("标定或工具几何已变更，请重新进行 TCP 四点标定")
+                if record and record.get("phase") not in ("verifying", "active"):
+                    raise MotionRefused(record.get("error") or "TCP 四点采集未完成，自动执行暂停")
+                correction = np.asarray(record["fit"]["offset_mm"] if record else [0., 0., 0.], float)
+                if correction.shape != (3,) or not np.isfinite(correction).all() or np.linalg.norm(correction) > 40:
+                    raise MotionRefused("工具点配置无效")
+            except (OSError, KeyError, TypeError, ValueError, MotionRefused) as exc:
                 self.result = {}
+                return {"tcp_verified":False, "phase":"waiting",
+                        "notice":str(exc) if isinstance(exc, MotionRefused) else "四点配置不可用"}
             age = time.monotonic() - self.at
             approved = self.result.get("tcp_verified") is True
             due = not self.result or age >= (120 if approved else 12)
@@ -213,7 +252,7 @@ class AutoCheck:
                 self.running = True
                 if approved:
                     self.result = {}
-                threading.Thread(target=self._run, args=(config, sig), daemon=True,
+                threading.Thread(target=self._run, args=(config, key, record, correction), daemon=True,
                                  name="lento-tcp-measure").start()
             if self.running and not self.result:
                 return {"tcp_verified": False, "phase": "measuring", "notice": "正在自动测量两侧夹指并核对留出姿态"}
@@ -225,13 +264,25 @@ class AutoCheck:
                 result["retry_s"] = max(0, math.ceil(12-age))
             return result
 
-    def _run(self, config, sig):
+    def _run(self, config, key, record, correction):
+        sig, profile_id = key
         result = {"tcp_verified": False, "phase": "waiting", "notice": "测量中断，等待重新采集"}
         try:
-            result = _inspect(config)
+            if record:
+                fit = pivot.solve(record["samples"], tolerance(config))
+                if not np.allclose(fit["offset_mm"], correction, atol=1.e-6):
+                    raise MotionRefused("工具配置与原始四点不匹配")
+            result = _inspect(config, correction)
+            result["profile_id"] = profile_id
+            result["handeye_sha256"] = hashlib.sha256(Path(config["calibration"]).read_bytes()).hexdigest()
             if fingerprint(config) != sig:
                 raise MotionRefused("采集过程中标定变化，等待重新核验")
-            _save(sig, result)
+            with self.lock:
+                if self.signature != key or pivot.revision(pivot.current()) != profile_id:
+                    raise MotionRefused("采集会话变化，等待重新核验")
+                if result["tcp_verified"] and record.get("phase") == "verifying":
+                    pivot.activate(record, result)
+                _save(sig, result)
         except MotionRefused as exc:
             result = {"tcp_verified": False, "phase": "waiting", "notice": str(exc)[:160]}
         except httpx.HTTPError:
@@ -242,10 +293,12 @@ class AutoCheck:
         finally:
             with self.lock:
                 self.running = False
-                if sig == self.signature:
+                if key == self.signature:
                     self.result = result
                     self.at = time.monotonic()
 
 
 _AUTO = AutoCheck()
 readiness = _AUTO.status
+operate_pivot = _AUTO.operate
+pivot_snapshot = _AUTO.snapshot

@@ -1,6 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const apiRoot = '/fastrua/api/real/calibration/';
 const modes = {
+  tcp: {camera:'腕部 D405', view:'head', hint:'用定位治具标出两指实际夹持中心，四次对准同一固定点。先对准再开始，每个姿态稳定 2.5 秒自动记录。程序不会自动移动机械臂。'},
   wrist: { camera: '腕部 D405', view: 'head', hint: '固定桌面棋盘，清空机械臂工作区后点击「自动标定」。系统自动调整取景、采样并计算留出误差。' },
   external: { camera: '固定外部 RGB 相机', view: 'external', hint: '固定外部相机，把棋盘刚性安装在末端。采集多个位置、距离及倾斜角度，覆盖画面不同区域。' },
   rgbd: { camera: '腕部 D405', view: 'head', hint: '固定桌面棋盘，清空机械臂工作区后可自动采集近、中、远距离。深度验证需要至少 50 mm 的距离跨度。' },
@@ -44,6 +45,14 @@ function stamp(seconds) {
 
 function updateCamera() {
   const current = modes[mode];
+  const tcpMode = mode === 'tcp';
+  document.querySelector('.calibration-main').classList.toggle('tcp-mode',tcpMode);
+  $('pivot-tools').hidden = $('pivot-result').hidden = $('pivot-external').hidden = !tcpMode;
+  if (tcpMode) $('pivot-external').src = '/fastrua/api/real/camera?view=external';
+  else {
+    $('pivot-external').removeAttribute('src');
+    $('sample-head').innerHTML = sampleHeaders;
+  }
   const view = depth && mode !== 'external' ? 'depth' : current.view;
   const source = `/fastrua/api/real/camera?view=${view}`;
   if ($('live').getAttribute('src') !== source) $('live').src = source;
@@ -169,25 +178,137 @@ function canResume() {
     && (!data.report || data.stale) && data.samples?.some((sample) => !sample.error && !sample.excluded);
 }
 
+let collecting = false, sampling = null, sampleNote = '', sampleId = '';
+const triplet = xyz => xyz ? xyz.map(n => n.toFixed(2)).join(' / ') + ' mm' : '—';
+const sampleHeaders = $('sample-head').innerHTML;
+
+function renderPivot(busy, ready) {
+  const rec = data.pivot || {}, check = data.check || {}, rows = rec.samples || [];
+  const open = rec.phase === 'collecting', pendingConfig = rec.phase === 'verifying';
+  const waiting = open || pendingConfig || rec.phase === 'failed';
+  const passed = rec.phase === 'active' && check.tcp_verified === true;
+  if (!open || sampleId !== rec.id) collecting = false;
+  id = rec.id || '';
+  $('pivot-start').hidden = $('pivot-prepare').hidden = waiting;
+  $('pivot-start').disabled = $('pivot-prepare').disabled = !!busy || !ready;
+  $('pivot-pause').hidden = !open;
+  $('pivot-pause').textContent = collecting ? '暂停采集' : '继续自动采集';
+  $('pivot-undo').hidden = !waiting || !rows.length;
+  $('pivot-cancel').hidden = !waiting;
+  for (const key of ['pivot-undo','pivot-cancel','pivot-pause']) $(key).disabled = !!busy;
+  $('export').hidden = !rec.id;
+  if (id) $('export').href = endpoint('export');
+  $('pivot-message').textContent = open ? (collecting ? sampleNote || '等待姿态停稳' : '采集已暂停') :
+    rec.error || (passed ? '已保存并通过复核，尚未启动任务' : rec.id ? check.notice || '正在复核' : '请先对准第一个姿态');
+  $('pivot-progress').replaceChildren(...['姿态 1','姿态 2','姿态 3','姿态 4','保存与复核'].map((label, i) => {
+    const done = i < rows.length || passed;
+    const item = el('li', (done ? '✓ ' : '') + label);
+    item.dataset.state = done ? 'done' : (i === rows.length && waiting ? 'next' : '');
+    return item;
+  }));
+  $('preview').hidden = $('preview-empty').hidden = true;
+  $('preview-label').textContent = '外部相机 · 实时';
+  $('count').textContent = rows.length + ' / 4';
+  $('sample-head').replaceChildren(...['姿态','时间','原始 TCP (mm)','J1–J5 实测角 (°)','残差'].map(s=>el('th',s)));
+  $('samples-empty').hidden = !!rows.length;
+  $('samples').replaceChildren(...rows.map((s,i) => {
+    const tr = el('tr');
+    const values = [String(i+1),stamp(s.at),triplet(s.tcp_mm),s.feedback.slice(0,5).map(pair=>(pair[1]/10).toFixed(1)).join(' / '),
+      rec.fit ? rec.fit.errors_mm[i].toFixed(2)+' mm' : '—'];
+    tr.append(...values.map(v=>el('td',v)));
+    return tr;
+  }));
+  $('samples').dataset.rendered = 'tcp';
+  $('verdict').textContent = passed ? '已生效' : pendingConfig ? '待复核通过' : rec.phase === 'failed' ? '求解失败' :
+    rec.phase === 'active' ? '等待重新核验' : open ? '采集中' : '待采集';
+  $('verdict').dataset.state = passed ? 'good' : rec.error || check.phase === 'mismatch' ? 'bad' : '';
+  $('pivot-offset').textContent = triplet(rec.fit?.offset_mm);
+  $('pivot-point').textContent = triplet(rec.fit?.reference_mm);
+  $('pivot-fit').textContent = rec.fit ? rec.fit.max_mm.toFixed(2)+' mm' : '—';
+  $('pivot-check').textContent = rec.error || (rec.fit ?
+    [check.notice, check.details, check.retry_s != null ? '等待自动重采' : ''].filter(Boolean).join(' · ') :
+    '四点采齐后自动计算，使用现场深度与留出姿态复核。通过前保留原配置。');
+  $('pivot-link').hidden = !passed;
+  $('calculation-steps').replaceChildren();
+  $('auto-log').hidden = $('auto-progress').hidden = true;
+}
+
+async function pivotCommand(action, autoCollect = true) {
+  if (pending || mode !== 'tcp') return;
+  pending = action;
+  collecting = false;
+  render();
+  try {
+    if (sampling) await sampling;
+    const res = await post(action, {});
+    sampleId = res.id || '';
+    collecting = autoCollect && action === 'tcp-start';
+    sampleNote = res.message || '';
+    feedback('');
+  } catch (err) {
+    feedback(err.message, true);
+    token = undefined;
+  } finally {
+    pending = undefined;
+    await refresh().catch(e=>feedback(e.message,true));
+  }
+}
+
+async function samplePose() {
+  if (mode !== 'tcp' || !collecting || pending || document.hidden || sampling || sampleId !== id) return;
+  const active = id;
+  try {
+    sampling = post('tcp-tick', {});
+    const result = await sampling;
+    if (active !== id || mode !== 'tcp' || pending) return;
+    sampleNote = result.message;
+    if (result.phase) {
+      if (result.phase !== 'collecting') collecting = false;
+      await refresh();
+    } else $('pivot-message').textContent = sampleNote;
+  } catch (e) {
+    sampleNote = e.message;
+    if (mode === 'tcp') $('pivot-message').textContent = sampleNote;
+    token = undefined;
+  } finally { sampling = null; }
+}
+
+$('pivot-start').onclick = () => pivotCommand('tcp-start');
+$('pivot-prepare').onclick = () => pivotCommand('tcp-start', false);
+$('pivot-cancel').onclick = () => pivotCommand('tcp-cancel');
+$('pivot-undo').onclick = () => pivotCommand('tcp-undo');
+$('pivot-pause').onclick = () => {
+  collecting = !collecting;
+  sampleId = id;
+  sampleNote = '';
+  render();
+};
+setInterval(samplePose, 750);
+
 function render() {
-  updateSessions();
-  const [valid, required] = renderSamples();
-  renderReport();
+  const pivotMode = mode === 'tcp';
+  let valid, required;
+  if (!pivotMode) {
+    updateSessions();
+    [valid, required] = renderSamples();
+    renderReport();
+  }
   const robot = data.robot || {};
   const ready = robot.connected && robot.power_ok && robot.hz > 0 && !robot.moving && !robot.operator_busy && !robot.read_only;
-  const busy = pending || data.busy || data.real_active;
+  const busy = pending || (data.busy !== 'tcp-tick' && data.busy) || data.real_active;
+  if (pivotMode) renderPivot(busy, ready);
   const status = $('robot-status');
   status.textContent = !robot.connected ? '六轴反馈未连接' : !robot.power_ok ? '供电未就绪' : robot.moving ? '机械臂运动中' : robot.operator_busy || data.real_active ? '机械臂被占用' : '六轴反馈在线';
   status.dataset.state = ready ? 'good' : 'bad';
   $('tcp').textContent = robot.connected && robot.tcp ? `TCP ${robot.tcp.map((v) => Number(v).toFixed(1)).join(' / ')} mm` : 'TCP —';
   const tool = robot.tool_pose;
   $('tool-pose').textContent = tool?.rpy_deg ? `R / P / Y ${tool.rpy_deg.map((v) => v.toFixed(1)).join(' / ')}°` : 'R / P / Y —';
-  $('tool-offset').textContent = tool ? `工具点 ${tool.tool_frame} · ${tool.offset_mm.join(' / ')} mm` : '工具点 —';
+  $('tool-offset').textContent = tool ? `${pivotMode ? '控制台原始工具点' : '工具点'} ${tool.tool_frame} · ${tool.offset_mm.join(' / ')} mm` : '工具点 —';
   $('motion-hint').textContent = ready ? '点动时保持工作区清空。手动调姿完成后，待机械臂停稳再采样。' : status.textContent;
   for (const [index, row] of [...$('joints').children].entries()) {
     const angle = robot.angles?.[index];
     row.querySelector('output').textContent = angle == null ? '—' : `${Number(angle).toFixed(1)}°`;
-    for (const button of row.querySelectorAll('button')) button.disabled = Boolean(!id || !ready || busy);
+    for (const button of row.querySelectorAll('button')) button.disabled = Boolean(!id || !ready || busy || (pivotMode && data.pivot?.phase !== 'collecting'));
   }
   $('capture').disabled = Boolean(!id || busy || (mode !== 'rgbd' && !ready) || robot.moving || robot.operator_busy);
   $('solve').disabled = Boolean(!id || busy || valid < required);
@@ -197,9 +318,9 @@ function render() {
   $('auto').disabled = Boolean(!id || !ready || busy);
   $('auto').textContent = canResume() ? '继续自动标定' : '自动标定';
   const activeMotion = ['auto', 'jog'].includes(data.busy);
-  $('stop').disabled = !activeMotion;
+  $('stop').disabled = !activeMotion && !['jog','auto'].includes(pending);
   $('stop').textContent = data.busy === 'auto' ? '停止自动标定' : '停止运动';
-  renderAutomatic();
+  if (!pivotMode) renderAutomatic();
   $('create').disabled = Boolean(busy);
   $('session').disabled = Boolean(busy);
   for (const button of document.querySelectorAll('#modes button, [data-exclude]')) button.disabled = Boolean(busy);
@@ -231,7 +352,7 @@ function renderAutomatic() {
 
 async function refresh() {
   const version = ++generation;
-  const next = await json(endpoint('status'));
+  const next = await json(endpoint('status',mode === 'tcp' ? {id:'tcp'} : {}));
   if (version !== generation) return;
   data = next;
   render();
@@ -256,6 +377,7 @@ async function operate(action, fields = {}) {
   feedback({ create: '正在创建会话…', auto: '正在启动自动标定…', capture: '正在采集并识别棋盘…', solve: '正在求解与计算留出误差…', jog: '正在点动机械臂…' }[action] || '正在更新样本…');
   render();
   try {
+    if (sampling) await sampling;
     const result = await post(action, fields);
     if (action === 'create' || action === 'auto') {
       id = result.id;
@@ -286,9 +408,10 @@ for (const [index, name] of names.entries()) {
 
 for (const button of $('modes').children) {
   button.addEventListener('click', () => {
+    collecting = false;
     mode = button.dataset.mode;
     depth = false;
-    id = data.sessions?.find((session) => session.mode === mode)?.id || '';
+    id = mode === 'tcp' ? '' : data.sessions?.find((session) => session.mode === mode)?.id || '';
     selected = '';
     feedback('');
     updateCamera();
@@ -303,8 +426,10 @@ $('new-session').addEventListener('submit', (event) => {
 });
 for (const action of ['capture', 'solve', 'stop']) $(action).addEventListener('click', () => operate(action));
 $('auto').addEventListener('click', () => operate('auto', { resume: Boolean(canResume()) }));
+if (location.hash === '#tcp') mode = 'tcp';
 updateCamera();
 refresh().then(() => {
+  if (mode === 'tcp') return;
   id = data.sessions?.find((session) => session.mode === mode)?.id || '';
   if (id) return refresh();
 }).catch((error) => feedback(error.message, true));

@@ -144,7 +144,7 @@ class LentoJobs:
         async def recapture():
             nonlocal scene, opening
             motion.check_connection()
-            scene = await observe(http, robot, motion.headers["Authorization"])
+            scene = await observe(http, robot, motion.headers["Authorization"], motion.tool)
             self.capture(scene, job["frame"]+1)
             entry.update(frame=job["frame"], regions=None)
             require_view(scene)
@@ -224,7 +224,8 @@ class LentoJobs:
                         readiness = await self.motion.request("readiness", {"starting": True})
                         if readiness.get("tcp_verified") is not True:
                             raise SceneError(readiness.get("notice") or "真机夹爪中心尚未核验")
-                    scene = await observe(http, robot, auth)
+                        self.motion.tool = readiness
+                    scene = await observe(http, robot, auth, self.motion.tool if self.motion else None)
                     auth = None
                 else:
                     await stack.enter_async_context(sim)
@@ -301,7 +302,7 @@ class LentoJobs:
                             message = feedback["reason"]
                             self.update(phase="observe", message=message)
                             self.motion.check_connection()
-                            scene = await observe(http, robot, self.motion.headers["Authorization"])
+                            scene = await observe(http, robot, self.motion.headers["Authorization"], self.motion.tool)
                             self.capture(scene, job["frame"]+1)
                             if scene.depth is None or len(scene.tcp) != 3:
                                 raise SceneError("重新规划未取得配准深度和实测 TCP，未发送动作")
@@ -328,7 +329,7 @@ class LentoJobs:
                             message = "已停稳，正在重新采集实测位姿和画面"
                         self.update(phase="observe", message=message)
                         self.motion.check_connection()
-                        scene = await observe(http, robot, self.motion.headers["Authorization"])
+                        scene = await observe(http, robot, self.motion.headers["Authorization"], self.motion.tool)
                         self.capture(scene, job["frame"]+1)
                         entry["receipt"]["fresh_tcp_m"] = scene.tcp
                         if pick:

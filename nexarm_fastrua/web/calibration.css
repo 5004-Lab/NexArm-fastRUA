@@ -80,3 +80,15 @@
   .metrics li { gap: 4px; }
 }
 .cal-tool-pose { display: flex; flex-wrap: wrap; gap: 5px 14px; padding: 5px 9px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.calibration-main [hidden] { display:none !important }
+.calibration-main.tcp-mode .session-controls, .tcp-mode #session-info,
+.tcp-mode :is(#capture, #auto, #solve, #sample-detail, #report-detail, #report-history, #metrics, #motions, #scope) { display:none }
+.pivot-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
+#pivot-message { color:var(--blue-dark); font-weight:600 }
+#pivot-progress { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:6px; padding:0; margin:10px 0; list-style:none }
+#pivot-progress li { padding:8px; background:var(--soft); border-left:3px solid var(--line) }
+#pivot-progress [data-state=done] { color:#275f45; border-color:#278455; background:#e6f2eb }
+#pivot-progress [data-state=next] { color:#17486a; background:#e5f2fc; border-color:#236897 }
+.pivot-values { display:grid; grid-template-columns:auto 1fr; gap:8px; font-variant-numeric:tabular-nums }
+.pivot-values strong { text-align:right }
+#pivot-check { margin:12px 0; line-height:1.6 }

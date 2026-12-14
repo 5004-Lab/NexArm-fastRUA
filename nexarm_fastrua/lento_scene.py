@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 from dataclasses import dataclass
 from io import BytesIO
 import json
@@ -66,7 +67,7 @@ class Scene:
         return {"pixel": [u, v], "depth_m": round(d, 4), "xyz_m": point[:3].round(4).tolist()}
 
 
-def rectify(rgb, packet, before, after, stamp, directory):
+def rectify(rgb, packet, before, after, stamp, directory, tool=None):
     if not Cameras._pose_ready(before) or not Cameras._pose_ready(after):
         raise ValueError("机械臂尚未停稳")
     if np.max(np.abs(np.subtract(after["angles"][:5], before["angles"][:5]))) > .25:
@@ -86,10 +87,18 @@ def rectify(rgb, packet, before, after, stamp, directory):
     meta.update(T_base_mounts={"firmware_tcp": native.pose(after)}, kinematics_sha256=native.signature)
     _, pose = sensor.calibration(frame=Frame(rgb, stamp, depth, meta))
     k = [meta["intrinsics"][key] for key in ("fx", "fy", "ppx", "ppy")]
-    return jpeg(rgb), depth, k, pose
+    result = jpeg(rgb), depth, k, pose
+    if tool is None:
+        return result
+    if hashlib.sha256((directory / "handeye.json").read_bytes()).hexdigest() != tool["handeye_sha256"]:
+        raise ValueError("当前控制器与 GPU 手眼标定不一致")
+    # The camera is still mounted to the nominal frame. Only the grasp point moves.
+    nominal = meta["T_base_mounts"]["firmware_tcp"]
+    point = nominal[:3, 3] + nominal[:3, :3] @ np.asarray(tool["offset_mm"], float) / 1000
+    return (*result, point.round(5).tolist())
 
 
-async def observe(client, robot, authorization):
+async def observe(client, robot, authorization, tool=None):
     # These are the only hardware requests in this module. No credentials reach inference.
     async def get(path, state=False):
         try:
@@ -128,6 +137,8 @@ async def observe(client, robot, authorization):
         raise SceneError("未取得新鲜 RGB 图像，请检查外部相机与 D405")
     tcp = [round(float(v)/1000, 5) for v in (after.get("tcp") or [])] if after.get("connected") else []
     scene = Scene(images, tcp, "wrist" if "wrist" in images else "external")
+    if tool is not None:
+        scene.tcp = []
     angles = after.get("angles") or []
     if (after.get("connected") and len(angles) == 6 and type(angles[5]) in (int, float)
             and np.isfinite(angles[5])):
@@ -138,8 +149,10 @@ async def observe(client, robot, authorization):
         return scene
     try:
         rgb = np.asarray(Image.open(BytesIO(wrist[0])).convert("RGB"))
-        result = await asyncio.to_thread(rectify, rgb, depth[0], before, after, wrist[1], RUNTIME / "calibration")
-        images["wrist"], scene.depth, scene.k, scene.pose = result
+        result = await asyncio.to_thread(rectify, rgb, depth[0], before, after, wrist[1], RUNTIME / "calibration", tool)
+        images["wrist"], scene.depth, scene.k, scene.pose = result[:4]
+        if tool is not None:
+            scene.tcp = result[4]
     except (KeyError, ValueError, TypeError, RuntimeError, OSError) as exc:
         scene.reason = "标定或位姿检查未通过，仅提供二维定位"
         if isinstance(exc, ValueError) and str(exc).startswith(("机械臂", "采集", "腕部", "当前控制器")):
