@@ -16,6 +16,12 @@ from scripts.run_gpu_console import Console, digest
 
 
 class Primitives(unittest.TestCase):
+    def test_region_filter_preserves_separate_targets(self):
+        from scripts.lento_perception import distinct_regions
+        boxes = [{"label":"bowl","box":b} for b in ([0,0,1000,800], [100,100,200,200],
+                                                     [110,100,210,200], [400,100,500,200])]
+        self.assertEqual(distinct_regions(boxes), [boxes[1], boxes[3]])
+
     def test_valid(self):
         for code, arg in [
             ('robo.ground(query="cup")', 'cup'), ('robo.move_delta(dxyz=[0,0,0.01])', [0,0,.01]),
@@ -77,6 +83,9 @@ class Workbench(unittest.IsolatedAsyncioTestCase):
             if request.path == "/api/state":
                 return web.json_response({"connected": True, "tcp": [100,0,200]})
             if request.path == "/api/camera/external":
+                if getattr(self, "drop_first", False):
+                    self.drop_first = False
+                    return web.Response(status=503)
                 return web.Response(body=b"fixture", headers={"X-Camera-Time": "100"})
             return web.Response(status=404)
 
@@ -141,6 +150,18 @@ class Workbench(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await (await self.client.get(frame + "0", headers=self.h)).read(), b"fixture")
         self.assertEqual((await self.client.get(frame + "../", headers=self.h)).status,404)
         self.assertNotIn("Basic fixture", (self.tmp / "history" / identifier / "run.json").read_text())
+
+    async def test_camera_dropout_retried_without_using_previous_frames(self):
+        self.drop_first = True
+        r = await self.client.post(self.start, headers=self.h, json={**self.body, "preview":True})
+        self.assertEqual(r.status, 200)
+        await self.gateway.lento.worker
+        self.assertEqual(self.robot_calls.count(("GET", "/api/camera/external")), 2)
+        job = self.gateway.lento.current
+        self.assertEqual(job["state"], "done")
+        self.assertEqual(job["cameras"], ["external"])
+        self.assertEqual(job["turns"], [])
+        self.assertFalse(job["depth"])
 
     async def test_only_simulator_can_report_success(self):
         simulator = AsyncMock()

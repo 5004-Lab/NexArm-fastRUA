@@ -51,8 +51,30 @@ def segmenter():
         "detector_checkpoint": str(DETECTOR), "matcher_checkpoint": str(MATCHER),
         "local_files_only": True, "device": "cpu", "image_size": 512, "max_proposals": 16,
         "allowed_categories": ["table", "drawer", "handle", "cup", "bowl", "plate", "bottle", "box",
-                               "block", "screwdriver", "basket", "robot gripper", "unknown"]})
+                               "block", "screwdriver", "basket", "robot gripper", "robot arm", "stove",
+                               "burner", "mug", "pot", "can", "book", "tray", "spoon", "unknown"]})
     return _PyTorchRegionFrontend(config)
+
+
+def distinct_regions(proposals):
+    # FastSAM can return overlapping parts of one object, or the entire
+    # tabletop with a foreground label. Keep one high-ranked box per object.
+    kept = []
+    for region in proposals:
+        x, y, right, bottom = region["box"]
+        area = (right-x)*(bottom-y)
+        if area <= 0 or (region["label"] != "table" and area > 520000):
+            continue
+        for previous in kept:
+            if previous["label"] != region["label"]:
+                continue
+            a, b, c, d = previous["box"]
+            overlap = max(0, min(c,right)-max(x,a))*max(0, min(d,bottom)-max(y,b))
+            if overlap > .55*(area + (c-a)*(d-b) - overlap):
+                break
+        else:
+            kept.append(region)
+    return kept[:10]
 
 
 def regions(img, body):
@@ -69,7 +91,7 @@ def regions(img, body):
             continue
         box = np.asarray(region["box_xyxy"], float) / [w, h, w, h]
         out.append({"label": label, "box": np.rint(box*1000).astype(int).tolist()})
-    return {"regions": out[:10]}
+    return {"regions": distinct_regions(out)}
 
 
 @functools.lru_cache(maxsize=1)

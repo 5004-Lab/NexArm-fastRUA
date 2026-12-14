@@ -104,11 +104,15 @@ async def observe(client, robot, authorization):
     before = await get("state", True)
     external, wrist, depth = await asyncio.gather(get("camera/external"), get("camera/realsense"), get("depth"))
     after = await get("state", True)
-    for _ in range(3):
+    for attempt in range(3):
         if wrist[0] and depth[0] and abs(wrist[1] - depth[1]) <= .045:
             break
         if not wrist[0] and not depth[0]:
-            break
+            if external[0] or attempt:
+                break
+            # Retry a complete network dropout once. Never reuse an old frame.
+            await asyncio.sleep(.3)
+            after = await get("state", True)
         # A new exposure needs its own encoder bracket. Do not use a timestamp
         # taken before several network round trips for a later exposure.
         before = after
