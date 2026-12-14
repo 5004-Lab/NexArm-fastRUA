@@ -13,7 +13,7 @@ let mode = 'real', selected = '', token = '', busy = false, status, job, robot, 
 let rendered = '', historyStamp = '', marker = null;
 let execute = false, owner = null, confirming = false;
 let instance = '', activeId = null, reconnecting = false;
-let toolStatus = null, tcpSample = null, tcpBusy = false, tcpVersion = 0;
+let toolStatus = null;
 const live = new Map();
 const samples = [];
 function transfer(files) {
@@ -73,80 +73,29 @@ function environment(next, reset=true) {
   if (reset) $('#limit').value = sim ? 8 : execute ? 0 : 3;
   rendered = '';
 }
-function fieldControls(block) {
-  const done = toolStatus?.tcp_verified === true;
-  const next = toolStatus?.next_point;
-  const enabled = !block && !!token && !done && !!next;
-  $('#tcp-panel').hidden = mode !== 'real' || !!selected || !!status?.active;
-  $('#tcp-guide').hidden = !next;
-  $('#tcp-sample').hidden = !next;
-  $('#tcp-sample').disabled = !enabled;
-  $('#tcp-save').disabled = !enabled || !tcpSample;
-  if (tcpSample && (done || (next && next !== tcpSample.name) || status?.active)) clearSample();
-  set('#tcp-heading', done ? 'TCP 核验已通过' : next ?
-      '现场核验 TCP · ' + toolStatus.completed + ' / ' + toolStatus.total : '现场核验 TCP');
-  set('#tool-check', done ? '启动任务前请移走量具并清空工作区。' : next ?
-      '下一点为' + next + '，三维偏差须在 ' + toolStatus.limit_mm + ' mm 以内。' :
-      toolStatus?.notice || '正在读取夹持中心核验状态…');
-  set('#tcp-sample', tcpBusy ? '处理中…' : tcpSample ? '重新采集' : '采集' + (next || '当前点'));
+function fieldControls() {
+  const panel = $('#tcp-panel');
+  panel.hidden = mode !== 'real' || !!selected || !!status?.active;
+  const phase = toolStatus?.phase || 'waiting';
+  panel.dataset.phase = phase;
+  const labels = {passed:'已通过', measuring:'采集中', mismatch:'未通过', waiting:'等待中'};
+  set('#tcp-heading', 'TCP 自动核验 · ' + (labels[phase] || '等待中'));
+  set('#tool-check', toolStatus?.notice || '正在连接真机网关…');
+  set('#tcp-retry', toolStatus?.retry_s != null ?
+    (toolStatus.retry_s > 0 ? '约 ' + toolStatus.retry_s + ' 秒后自动重采' : '正在重新采集…') :
+    (phase === 'passed' ? '请清空工作区后启动' : '只读取传感器，不移动机械臂'));
+  $('#tcp-details').hidden = !toolStatus?.details;
+  set('#tcp-details', toolStatus?.details || '');
 }
-function clearSample() {
-  tcpSample = null;
-  $('#tcp-form').hidden = true;
-  $('#tcp-form').reset();
-  $('#tcp-image').removeAttribute('src');
-}
-function fieldMessage(message, failed=false) {
-  $('#tcp-result').hidden = !message;
-  $('#tcp-result').classList.toggle('failed', failed);
-  set('#tcp-result', message);
-}
-async function fieldRequest(save) {
-  if (tcpBusy || (save ? $('#tcp-save') : $('#tcp-sample')).disabled) return;
-  const payload = save ? {
-    token:tcpSample.token, x_mm:$('#tcp-x').valueAsNumber, y_mm:$('#tcp-y').valueAsNumber,
-    height_mm:$('#tcp-h').valueAsNumber, projection_confirmed:$('#tcp-match').checked
-  } : {};
-  tcpBusy = true;
-  ++tcpVersion;
-  fieldMessage('');
-  clearSample();
-  controls();
-  try {
-    token = (await api('session')).key;
-    const result = await api(save ? 'lento/tcp-verify' : 'lento/tcp-sample', payload);
-    if (save) {
-      toolStatus = result;
-      fieldMessage(result.name + '偏差 ' + result.error_mm.toFixed(2) + ' mm，已保存。' +
-        (result.tcp_verified ? '现在可启动真机自动执行，尚未下发动作。' : '请准备下一个点。'));
-    } else {
-      $('#tcp-image').src = 'data:image/jpeg;base64,' + result.jpeg;
-      await $('#tcp-image').decode();
-      tcpSample = result;
-      set('#tcp-name', result.name + ' · 腕部定格图 · 请保持静止，5 分钟内提交');
-      $('#tcp-form').hidden = false;
-      $('#tcp-x').focus();
-    }
-  } catch (e) {
-    fieldMessage(e.message, true);
-    reconnecting = true;
-  } finally {
-    ++tcpVersion;
-    tcpBusy = false;
-    controls();
-  }
-}
-$('#tcp-sample').onclick = () => fieldRequest(false);
-$('#tcp-form').onsubmit = e => { e.preventDefault(); fieldRequest(true); };
 function controls() {
-  const block = busy || tcpBusy || !status || !!status.active || !!selected;
+  const block = busy || !status || !!status.active || !!selected;
   const available = ['ready','sleeping'].includes(status?.model);
   const allowed = !block && !!token && (mode === 'real' ? toolStatus?.tcp_verified === true : status?.sim);
-  fieldControls(block);
+  fieldControls();
   $('#run').disabled = !allowed || !available;
   $('#preview').disabled = !allowed || execute;
   $('#stop').disabled = !activeId || busy || !token || !!selected;
-  $('#history').disabled = busy || tcpBusy || !!status?.active;
+  $('#history').disabled = busy || !!status?.active;
   for (const id of ['#execute','#sim','#limit','#index','#suite','#speed']) $(id).disabled = block;
   $('#task').disabled = block || mode === 'sim';
   $('#seed').disabled = block || mode !== 'sim';
@@ -356,21 +305,15 @@ async function poll() {
   setTimeout(poll, reconnecting ? 1100 : status?.active ? 650 : 4000);
 }
 async function device() {
-  if (mode==='real' && !selected && !document.hidden && !tcpBusy) {
-    const seq = tcpVersion;
-    const [current, readiness] = await Promise.all([
+  if (mode==='real' && !selected && !document.hidden) {
+    [robot, toolStatus] = await Promise.all([
       api('real/status').catch(()=>null),
       api('lento/readiness').catch(()=>({notice:'夹持中心核验状态不可用，正在重连'}))
     ]);
-    if (seq === tcpVersion) {
-      robot = current;
-      if (readiness.tcp_verified === false && toolStatus?.tcp_verified === true) fieldMessage('');
-      toolStatus = readiness;
-      if (toolStatus.tcp_verified == null && !activeId) reconnecting = true;
-      if (status) render();
-    }
+    if (toolStatus.tcp_verified == null && !activeId) reconnecting = true;
+    if (status) render();
   }
-  setTimeout(device, 2500);
+  setTimeout(device, toolStatus?.phase === 'measuring' ? 1000 : 2500);
 }
 async function submit(preview=false, stop=false) {
   if (busy) return;

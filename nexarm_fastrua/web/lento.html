@@ -54,28 +54,13 @@
       </div>
     </section>
     <div id="network" class="error" role="status" hidden></div>
-    <section id="tcp-panel" aria-label="现场核验 TCP" hidden>
+    <section id="tcp-panel" aria-label="TCP 自动核验" hidden>
       <div class="section-title">
-        <strong id="tcp-heading">现场核验 TCP</strong>
+        <strong id="tcp-heading">TCP 自动核验</strong>
         <span id="tool-check" role="status"></span>
-        <button type="button" id="tcp-sample" disabled>采集当前点</button>
+        <span id="tcp-retry"></span>
       </div>
-      <p id="tcp-guide">依次核对基准点、取物点、放置点。每点先停稳并解除使能，再采集。核验只读，页面不会移动机械臂。</p>
-      <form id="tcp-form" autocomplete="off" hidden>
-        <img id="tcp-image" alt="腕部相机定格图，红十字为计算的夹持中心">
-        <div>
-          <strong id="tcp-name"></strong>
-          <p>用已知基准和量具独立测量两指实际夹持中心。X、Y 用基座坐标，高度从标定桌面起算。请勿抄写页面 TCP 或估算。看不清中心时请重新采集。</p>
-          <div class="tcp-inputs">
-            <label>基座 X（mm）<input id="tcp-x" type="number" step="any" required></label>
-            <label>基座 Y（mm）<input id="tcp-y" type="number" step="any" required></label>
-            <label>距桌面高度（mm）<input id="tcp-h" type="number" min="0.01" step="any" required></label>
-          </div>
-          <label class="tcp-match"><input id="tcp-match" type="checkbox" required> 我已在现场确认红十字与实际夹持中心重合</label>
-          <button class="primary" id="tcp-save" type="submit" disabled>比对并保存实测值</button>
-        </div>
-      </form>
-      <p id="tcp-result" role="status" hidden></p>
+      <p id="tcp-details" hidden></p>
     </section>
     <div id="error" class="error" role="alert" hidden></div>
     <section class="visual" aria-label="观测与推理">

@@ -12,7 +12,7 @@ import numpy as np
 from .cli import load_config
 from .console import (Console, GRIPPER_CLOSE_PULSE, GRIPPER_OPEN_PULSE,
                       MotionRefused, matching_motion_target)
-from .lento_tcp import FieldCheck, readiness
+from .lento_tcp import readiness
 
 WATCHDOG = 3.0
 JAW_SAME_POSE_DEG = 1.0
@@ -183,7 +183,6 @@ class JointSteps:
     def __init__(self, real, manual, config):
         self.real, self.manual, self.config = real, manual, config
         self.pending = self.active = None
-        self.field_check = FieldCheck()
         self.last_jaw = None
         self.result = {}
 
@@ -195,15 +194,15 @@ class JointSteps:
     def dispatch(self, op, data):
         with self.real.lock:
             if op == "readiness":
-                return readiness(load_config(self.config))
-            if op in ("tcp-sample", "tcp-verify"):
-                self.idle()
-                if self.active or self.pending:
-                    raise MotionRefused("已有待执行的真机动作，请先结束任务")
-                return self.field_check.handle(load_config(self.config), op, data)
+                idle = data.get("idle") is True and not self.active and not self.pending
+                if idle:
+                    try:
+                        self.idle()
+                    except MotionRefused:
+                        idle = False
+                return readiness(load_config(self.config), idle=idle, starting=data.get("starting") is True)
             if op == "plan":
                 self.idle()
-                self.field_check.sample = None
                 robot = Console(load_config(self.config))
                 try:
                     state = robot.state()

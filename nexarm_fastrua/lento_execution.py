@@ -38,11 +38,10 @@ class ReviewedMotion:
             raise SceneError("真机执行页已断开，任务停止")
 
     async def request(self, op, payload):
-        timeout = {"plan": 6, "tcp-sample": 10, "tcp-verify": 5}.get(op, 2.5)
         try:
             async with self.http.post(self.robot+"/fastrua/api/lento-joint/"+op, json=payload,
                                       headers=self.headers, allow_redirects=False, auto_decompress=True,
-                                      timeout=ClientTimeout(total=timeout)) as r:
+                                      timeout=ClientTimeout(total=6 if op=="plan" else 2.5)) as r:
                 data = await r.json()
                 if r.status != 200 or not isinstance(data, dict):
                     reason = str(data.get("error") or "机器人端拒绝本步")[:180]
