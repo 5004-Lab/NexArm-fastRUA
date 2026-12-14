@@ -54,6 +54,7 @@ const nVideo = computed(() => new Set(data.value.references.map((r) => r.source)
     <a href="#results">全部实验</a><a href="#results/case">6.1　案例分析</a
     ><a href="#results/comparison">6.3　对比实验</a><a href="#results/stage">6.8　动作阶段预测</a
     ><a href="#results/context" aria-current="page">6.9　情境驱动的经验选择</a>
+    <a href="#results/intent">6.10　空间推进预测</a>
   </nav>
   <section class="prose context-study">
     <h2>6.9　情境驱动的经验选择</h2>

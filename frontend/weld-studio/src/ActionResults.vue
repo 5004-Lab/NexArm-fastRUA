@@ -425,6 +425,7 @@ function sample() {
       </Pane>
       <div class="agent-row" v-if="auditIndex >= 0">
         <label><input type="checkbox" v-model="original" /> 查看原轮次曲线</label>
+        <a href="#results/intent/legacy">意图预测 · 逐帧核对</a>
         <a href="#results/context">情境选择实验 · 全部测试窗</a>
       </div>
       <p v-if="loadIssue && experiment" role="status">{{ loadIssue }}</p>
