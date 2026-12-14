@@ -138,7 +138,7 @@ const title = computed(() => steps[props.id][5])
           </g>
           <rect x="171" y="42" width="110" height="91" fill="#07558f" />
           <g fill="white" text-anchor="middle">
-            <text x="226" y="80">Fast-RUA</text>
+            <text x="226" y="80">条件策略</text>
             <text x="226" y="108">LoRA</text>
           </g>
         </template>

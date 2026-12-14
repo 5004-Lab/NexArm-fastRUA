@@ -158,7 +158,7 @@ const selected = computed(() =>
   </div>
   <div v-if="live" role="status" class="running">
     <strong>{{
-      job.stage === 'predict' ? '生成参考轨迹' : reinforcement ? 'PPO 训练' : 'Fast-RUA 微调'
+      job.stage === 'predict' ? '生成参考轨迹' : reinforcement ? 'PPO 训练' : '视觉语言策略微调'
     }}</strong>
     <span
       >{{ hist.length }} / {{ job.total }} {{ reinforcement ? '次更新' : '轮' }}　{{

@@ -17,7 +17,7 @@ const info = shallowRef(),
 const phases = {
   prepare: '视频图文',
   warmup: '轨迹头预训练',
-  tune: 'Fast-RUA 微调',
+  tune: '视觉语言策略微调',
   predict: '轨迹生成',
   residual: '残差 PPO',
 }
@@ -177,7 +177,7 @@ const chart = computed(() => {
 })
 const methods = {
   standalone: '独立轨迹头',
-  reference: 'Fast-RUA 参考',
+  reference: '视觉语言策略参考',
   baseline: '无补偿',
   corrected: '残差补偿',
 }

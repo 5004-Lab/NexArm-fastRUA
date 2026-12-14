@@ -163,7 +163,7 @@ function exportLog() {
         </div>
         <VideoGraph v-if="graphPage" :topic="topic" :g="g" :p="p" />
         <template v-if="training && s.losses.length">
-          <Pane title="Fast-RUA 优化过程" :name="s.id + '-learning'" graphic>
+          <Pane title="策略优化过程" :name="s.id + '-learning'" graphic>
             <template #tools><button @click="exportLog" class="textbtn">导出 CSV</button></template>
             <Plate :panels="panels" :columns="2" label="训练损失与验证误差" />
             <template #caption>每步训练损失及逐轮验证 ADE · 前 32 点预测后 32 点</template></Pane

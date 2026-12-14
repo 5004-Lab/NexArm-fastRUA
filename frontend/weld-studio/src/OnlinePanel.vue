@@ -1,10 +1,11 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
 import { request, fmt, downloadJson, studio } from './research.js'
+import { decode } from './direction.js'
 import { series } from './paper.js'
 import Plate from './Plate.vue'
 import Pane from './Pane.vue'
-const props = defineProps({ s: Object, p: Object })
+const props = defineProps({ s: Object, p: Object, head: Object })
 const code = ref(props.p.rows[0].code),
   answer = ref(null),
   busy = ref(false),
@@ -87,8 +88,15 @@ async function run() {
       body = { id, jpeg: data, xy: Array.isArray(xyz) ? xyz : xyz.xy }
     }
     const res = await request('online', {}, body)
-    if (id === props.s.id && res.prior === props.s.prior) answer.value = res
-    else throw Error('实验版本已改变，请重新生成')
+    if (id === props.s.id && res.prior === props.s.prior) {
+      answer.value = props.head
+        ? {
+            ...res,
+            raw: res.pred,
+            ...decode(props.head, 'selected', res.observed, res.pred),
+          }
+        : res
+    } else throw Error('实验版本已改变，请重新生成')
   } catch (e) {
     err.value = e.message
   } finally {
@@ -114,7 +122,8 @@ async function run() {
         ><label
           >前段第 16 帧 <input ref="jpeg" type="file" accept="image/jpeg" :disabled="busy"
         /></label>
-        <label>32×2 画幅坐标 <input ref="coords" type="file" accept=".json" :disabled="busy" /></label
+        <label
+          >32×2 画幅坐标 <input ref="coords" type="file" accept=".json" :disabled="busy" /></label
       ></template>
       <button
         class="primary"
@@ -132,9 +141,11 @@ async function run() {
     </p>
     <p v-if="err" role="alert">{{ err }}</p>
     <p class="notation">
-      训练图 {{ s.prior.slice(0, 14) }}　·　{{ s.train }} 条示范　·　冻结策略 {{ s.id }}
+      训练图 {{ s.prior.slice(0, 14) }}　·　{{ s.train }} 条示范　·　冻结策略
+      {{ s.id }}
     </p>
     <p v-if="answer" class="run-note" role="status">
+      <template v-if="head">方向校正 · 主干权重 {{ fmt(answer.gate, 4) }} · </template>
       {{ answer.cold ? '冷启动' : '热请求' }}　策略 {{ answer.policy_ms }} ms　服务总计
       {{ answer.total_ms }} ms　读取 {{ answer.paths }} 条路径
     </p>

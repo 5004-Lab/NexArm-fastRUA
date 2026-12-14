@@ -199,7 +199,7 @@ export const jobLabels = {
   discover: '经验发现',
   extract: '重新跟踪',
   agent_train: '图条件动作学习',
-  video_train: 'Fast-RUA 轨迹训练',
+  video_train: '条件轨迹训练',
 }
 export async function submit(body) {
   const job = await request('job', {}, body)

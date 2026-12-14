@@ -7,6 +7,7 @@ import { sections } from './methodBank.js'
 const LibraryAudit = defineAsyncComponent(() => import('./LibraryAudit.vue'))
 const props = defineProps({ id: String, number: String, steps: Array })
 const m = String.raw
+const gateFormula = String.raw`w=\frac{\max(0,\langle U,V\rangle_F)}{\|U\|_F^2+\|V\|_F^2},\qquad \widehat Y=p_{32}+(1-w)U+wV`
 const methods = {
   perception: [
     '一段讲解可能涉及多次操作，单帧图像也难以区分推进和折返。本文以工具和工件的可见交互点为共同参照，将时间区间、位移轨迹和讲解归入同一示范事件，输出具有时间边界的操作模式。',
@@ -49,7 +50,7 @@ const methods = {
       m`\mathcal L=\operatorname{MSE}(\hat Y,Y)+0.15\,\operatorname{SmoothL1}_{0.05}(\Delta\hat Y,\Delta Y)`,
     ],
     [
-      '以观测末点为起点，对前 32 点估计线性趋势。衰减速度项限制远期外推，固定首控制点为零的三次 B 样条刻画整体形状，逐点残差恢复细节。输出仍在图像平面，三维工件映射独立于模型评价。',
+      '以观测末点为起点，对前 32 点估计线性趋势。衰减速度项限制远期外推，固定首控制点为零的三次 B 样条刻画整体形状，逐点残差恢复细节。以该输出作为冻结主干预测，另行考察方向校正。',
       m`\hat p_{32+k}=p_{32}+0.32\,ke^{-0.08k}\hat v+\sum_{j=0}^{11}B_{j,3}(k)C_j+0.22\,r_k`,
     ],
   ],
@@ -111,6 +112,24 @@ const schema = [
           <span>({{ Number(number.slice(-1)) * 3 - 2 + i }})</span>
         </div>
       </section>
+      <template v-if="id === 'generation'">
+        <p>
+          方向校正分支从多个时间尺度的观测均值中减去观测末点，得到局部位移。横纵轴共享系数，不设截距。每个训练窗取
+          17 个连续切点，用前 16 点预测后 32
+          点。通过迭代重加权回归减小异常位移的影响，以二阶差分平滑预测系数。单切点方案单独评估。
+        </p>
+        <p>
+          同类语义邻居的重合度和状态转移分布的相似度决定训练图边权。图正则惩罚相邻示范在局部方向上的预测残差差异，系数允许为零。设局部分支和原策略相对观测末点的预测位移分别为
+          U 和 V。按两者的内积计算主干权重，方向冲突时仅采用局部预测。
+        </p>
+        <div class="equation">
+          <div class="math" v-html="math(gateFormula)"></div>
+        </div>
+        <p>
+          两段位移均为零时取权重零。<a href="#results/direction">方向校正消融</a
+          >报告相同验证窗上有图和无图的预测表现。
+        </p>
+      </template>
     </template>
   </article>
 </template>

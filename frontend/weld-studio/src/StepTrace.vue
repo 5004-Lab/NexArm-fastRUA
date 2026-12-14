@@ -38,7 +38,7 @@ const columns = computed(() =>
 </script>
 <template>
   <template v-if="last">
-    <Pane :name="name + '-steps'" title="Fast-RUA 逐步训练" graphic>
+    <Pane :name="name + '-steps'" title="逐步训练损失" graphic>
       <template #tools
         ><span class="source"
           >第 {{ last.epoch }} / {{ last.epochs }} 轮　{{ last.step }} / {{ last.total }} 步</span

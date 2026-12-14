@@ -33,7 +33,7 @@ const channel = ref(-1)
 const labels = {
   target: '示范',
   standalone: '独立轨迹头',
-  reference: 'Fast-RUA 参考',
+  reference: '视觉语言策略参考',
   baseline: '无补偿',
   corrected: '残差补偿',
 }

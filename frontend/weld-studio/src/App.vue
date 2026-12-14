@@ -28,7 +28,7 @@ const essays = {
   conclusion: '结论',
 }
 const endPages = { discussion: '7　讨论', conclusion: '8　结论' }
-const anchors = { case: '6.1　案例分析', ablation: '6.2　消融实验', comparison: '6.3　对比实验' }
+const anchors = { case: '6.1　案例分析', ablation: '6.2　消融实验', comparison: '6.3　对比实验', direction: '6.4　方向校正实验' }
 
 const modules = [
   ['操作辨识', 'recognition', 'trajectory', 'techniques'],

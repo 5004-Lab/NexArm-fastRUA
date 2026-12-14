@@ -2,9 +2,11 @@
 import { ref, shallowRef, onMounted, onUnmounted } from 'vue'
 import { request, fmt } from './research.js'
 import { compare, avg } from './forecast.js'
+import { fetchHead, diagnose } from './direction.js'
 import { sections, paperTitle } from './methodBank.js'
 import ConceptImage from './ConceptImage.vue'
 const props = defineProps({ topic: String })
+const revised = shallowRef()
 const d = shallowRef(),
   fault = ref(''),
   ctl = new AbortController()
@@ -27,6 +29,10 @@ onMounted(async () => {
         off: a.ablations.find((m) => m.name === '屏蔽全部图信息'),
         control: a.ablations.find((m) => m.name === '无图重训'),
       }
+    if (a && s.control?.status === 'complete') {
+      const h = await fetchHead(s)
+      if (h && !ctl.signal.aborted) revised.value = diagnose(h, a.refs, p)
+    }
   } catch (e) {
     if (!ctl.signal.aborted) fault.value = e.message
   }
@@ -49,7 +55,7 @@ const route = [
   [
     'generation',
     '冻结训练图、图像、前缀',
-    '向 Fast-RUA 注入路径属性，以样条残差解码动作',
+    '注入经验路径属性，并行解码整段轨迹',
     '未来 32 步二维轨迹',
   ],
 ]
@@ -60,12 +66,10 @@ const route = [
       <h2 class="paper-title">{{ paperTitle }}</h2>
       <p class="lead">
         <strong>摘要　</strong
-        >人类在连续操作中会依据局部情境调节速度、方向和驻留时机。类别标签难以描述这些调节发生的时刻，单独的轨迹又缺少动作发生的条件。为检验历史示范能否改善后续动作生成，本文提出{{
-          paperTitle
-        }}。首先，利用交互点轨迹和时标讲解辨识操作模式。其次，依据运动基元的驻留及转移描述操作节律，将其作为属性写入经验图谱。最后，在
-        Fast-RUA 的视觉语言表示中引入经验路径，通过样条残差解码器生成未来 32 步的位置序列。<template
-          v-if="d"
-          >在 {{ d.groups.length }} 部留出原片的 {{ d.refs.length }} 个窗口上，完整策略的平均位移误差为
+        >人类在连续操作中会依据局部情境调节速度、方向和驻留时机。类别标签难以描述这些调节发生的时刻，单独的轨迹又缺少动作发生的条件。为检验历史示范能否改善后续动作生成，本文将工具辅助的空间感知和图谱条件下的动作预测分开建模。首先，利用视觉跟踪工具测量交互点位移，结合时标讲解辨识操作模式。其次，依据运动基元的驻留及转移描述操作节律，将其作为属性写入经验图谱。最后，将训练图谱中的经验路径注入视觉语言策略，一次前向计算并行预测未来
+        32 个位置。<template v-if="d"
+          >在 {{ d.groups.length }} 部留出原片的
+          {{ d.refs.length }} 个窗口上，完整策略的平均位移误差为
           {{ fmt(d.model.ade, 5) }}，末点误差为 {{ fmt(d.model.fde, 5) }}。<template
             v-if="d.control && d.off"
             >推理时屏蔽图输入后，平均位移误差为 {{ fmt(d.off.ade, 5) }}，独立无图模型为
@@ -76,8 +80,15 @@ const route = [
             fmt(d.best.ade, 5)
           }}），当前样本尚未显示图条件模型具有稳定优势。</template
         >
+        <template v-if="revised"
+          >在同一验证集上引入方向校正后，平均位移误差为
+          {{ fmt(revised.selected.ade, 6) }}，相同校正流程的独立无图模型为
+          {{ fmt(revised.noGraph.ade, 6) }}。</template
+        >
       </p>
-      <p class="keywords"><b>关键词　</b>操作经验　跨模态辨识　运动基元　Fast-RUA　连续动作生成</p>
+      <p class="keywords">
+        <b>关键词　</b>操作经验　工具增强感知　运动基元　时序图谱　连续动作生成
+      </p>
       <section class="paper-intro">
         <h2>1　引言</h2>
         <p>
@@ -104,7 +115,8 @@ const route = [
           >从另一角度研究了隐性经验的表达，通过视觉线索和回顾性报告追溯检验判断的依据。对连续操作而言，即使情境和动作名称相同，运动的持续时间和转移次序仍会不同。如何将这些时序差异保留在经验关系中，直接影响模型能否据此区分后续动作。
         </p>
         <p>
-          在机器人操作学习中，Fast-RUA<a href="https://roboterax.github.io/Fast-RUA/#abstract">[4]</a
+          在机器人操作学习中，Fast-RUA<a href="https://roboterax.github.io/Fast-RUA/#abstract"
+            >[4]</a
           >采用专用感知工具承担几何测量，通过简短的推理示范学习调用工具。本文沿用感知计算与策略推断分工的思想，进一步研究如何由示范中已经量化的经验生成连续位置。视觉工具在模型外估计交互点位移，经验图谱提供其他示范中的情境和节律信息，动作预测头据此一次生成多个未来位置。本文对已有监督微调基座开展轨迹监督学习，实验范围不含原项目的在线强化学习。
         </p>
         <p>
@@ -145,8 +157,8 @@ const route = [
             </li>
             <li>
               <a href="https://doi.org/10.1016/j.jmsy.2026.02.001"
-                >Explicating visual tacit knowledge in industrial welding inspection with context-aware
-                cognitive pathway graph</a
+                >Explicating visual tacit knowledge in industrial welding inspection with
+                context-aware cognitive pathway graph</a
               >. Journal of Manufacturing Systems, 85, 366–385, 2026.
             </li>
             <li>
@@ -179,15 +191,17 @@ const route = [
         G。对同一组留出片段，分别计算模型屏蔽图输入和独立无图重训时的误差变化。
       </p>
       <div class="formal">
-        Δ<sub>使用</sub> = L(f<sub>θ</sub>(I,X,∅),Y) − L(f<sub>θ</sub>(I,X,G),Y)<br />Δ<sub>收益</sub> =
-        L(f<sub>φ</sub>(I,X,∅),Y) − L(f<sub>θ</sub>(I,X,G),Y)
+        Δ<sub>使用</sub> = L(f<sub>θ</sub>(I,X,∅),Y) − L(f<sub>θ</sub>(I,X,G),Y)<br />Δ<sub
+          >收益</sub
+        >
+        = L(f<sub>φ</sub>(I,X,∅),Y) − L(f<sub>θ</sub>(I,X,G),Y)
       </div>
       <p>
         第一项度量固定参数下模型对图信息的依赖，第二项度量重新训练后图条件方法的相对收益。两者取正分别表示误差下降。即使第一项为正，也不能据此推出第二项为正。
       </p>
     </template>
     <template v-else-if="topic === 'framework'">
-      <h2>操作经验驱动的 Fast-RUA 生成框架</h2>
+      <h2>感知工具驱动的连续动作生成框架</h2>
       <p>
         图 2
         给出从操作示范到连续轨迹的生成过程。离线阶段从时窗提取交互点序列，将时间统计附在带来源的语义关系上。在线阶段只读取冻结的训练图，以当前观测生成连续预测。留出片段的完整轨迹只用于事后评价和案例解释。
@@ -225,8 +239,9 @@ const route = [
     <template v-else-if="topic === 'discussion'">
       <h2>7.1　经验信息对预测的影响</h2>
       <p v-if="d?.off && d.control">
-        在第 {{ d.p.epoch }} 轮，固定权重时的 Δ使用 为 {{ fmt(d.off.ade - d.model.ade, 5) }}，独立重训的
-        Δ收益 为 {{ fmt(d.control.ade - d.model.ade, 5) }}。{{
+        在第 {{ d.p.epoch }} 轮，固定权重时的 Δ使用 为
+        {{ fmt(d.off.ade - d.model.ade, 5) }}，独立重训的 Δ收益 为
+        {{ fmt(d.control.ade - d.model.ade, 5) }}。{{
           d.off.ade > d.model.ade && d.control.ade < d.model.ade
             ? '屏蔽图输入损害了已有模型的整段预测，但独立训练的无图模型误差更低。这说明当前模型使用了图信息，尚无证据证明图条件训练具有稳定优势。'
             : d.off.ade < d.model.ade && d.control.ade > d.model.ade
@@ -237,8 +252,8 @@ const route = [
       <h2>7.2　示范来源的影响</h2>
       <p v-if="d">
         验证集共 {{ d.refs.length }} 个窗口，按原片分组后分别为
-        {{ d.groups.map((k) => d.refs.filter((r) => r.sha256 === k).length).join('、') }} 个。窗口均值为
-        {{ fmt(d.model.ade, 5) }}，原片等权均值为
+        {{ d.groups.map((k) => d.refs.filter((r) => r.sha256 === k).length).join('、') }}
+        个。窗口均值为 {{ fmt(d.model.ade, 5) }}，原片等权均值为
         {{
           fmt(d.model.macro, 5)
         }}。来自同一原片的窗口可能共享视角及操作者，不能把它们视为独立操作者。现有分组仅能评价跨原片表现。
@@ -270,13 +285,38 @@ const route = [
               <td>{{ d.refs.filter((r) => r.sha256 !== source).length }}</td>
               <td>{{ fmt(avg(d.model.omissions[i]), 5) }}</td>
               <td>{{ fmt(avg(d.control.omissions[i]), 5) }}</td>
-              <td>{{ fmt(avg(d.control.omissions[i]) - avg(d.model.omissions[i]), 5) }}</td>
+              <td>
+                {{ fmt(avg(d.control.omissions[i]) - avg(d.model.omissions[i]), 5) }}
+              </td>
             </tr>
           </tbody>
         </table>
         <p>{{ sensitivity(d) }}逐部移除仅改变汇总样本，不增加独立示范的数量。</p>
       </section>
-      <h2>7.3　经验解释的边界</h2>
+      <section v-if="revised">
+        <h2>7.3　方向偏差的来源</h2>
+        <p>
+          在 {{ revised.base.rows.length }} 个验证窗中，原策略有
+          {{ revised.base.rows.filter((v) => v.end[0] > 0 && v.end[1] > 0).length }}
+          个末点位于观测终点右下方。与参照末点位移夹角小于 90° 的窗口仅有
+          {{ revised.base.count }}
+          个。训练样本少且不同场景共享大部分图路径，模型可能学到了相近的位移模板。屏蔽图谱前后的差异不足以单独解释方向偏差。
+        </p>
+        <p>
+          方向校正后，ADE 从 {{ fmt(revised.base.ade, 6) }} 变为
+          {{ fmt(revised.selected.ade, 6) }}，FDE 从 {{ fmt(revised.base.fde, 6) }} 变为
+          {{ fmt(revised.selected.fde, 6) }}。仅依赖历史位置的预测器对应为
+          {{ fmt(revised.geometry.ade, 6) }} 和 {{ fmt(revised.geometry.fde, 6) }}。在
+          {{ revised.selected.rows.filter((r) => r.gate === 0).length }}
+          个窗口中，原策略权重为零。校正后轨迹行程为光流参照的
+          {{
+            fmt((100 * revised.selected.travel) / revised.selected.refTravel, 1)
+          }}%。平均位置误差不能单独反映摆动和停留节律的复现程度。<a href="#results/direction"
+            >方向校正实验</a
+          >
+        </p>
+      </section>
+      <h2>7.4　经验解释的边界</h2>
       <p>
         二维光流保留了可见位移，也包含镜头运动和局部亮度变化。操作模式判别和意图归纳缺少独立的专家真值。较低的预测误差意味着模型接近选定的视觉参照，不能单独证明其掌握了操作者的意图。仿真把整段轨迹定向后映射到给定工件，用于检查运动学表现，不能据此推算真实空间精度或作业质量。
       </p>
@@ -288,8 +328,8 @@ const route = [
         Fast-RUA 的策略读取训练图和当前前缀，在图像平面预测后续运动。
       </p>
       <p v-if="d">
-        在 {{ d.s.train }} 个训练窗口和 {{ d.refs.length }} 个验证窗口上，图条件策略的 ADE 和 FDE 分别为
-        {{ fmt(d.model.ade, 5) }} 和 {{ fmt(d.model.fde, 5) }}。按窗口 ADE 评价，{{
+        在 {{ d.s.train }} 个训练窗口和 {{ d.refs.length }} 个验证窗口上，图条件策略的 ADE 和 FDE
+        分别为 {{ fmt(d.model.ade, 5) }} 和 {{ fmt(d.model.fde, 5) }}。按窗口 ADE 评价，{{
           d.best.name
         }}误差最低。{{
           d.control && d.control.ade <= d.model.ade
@@ -298,6 +338,11 @@ const route = [
         }}本研究支持对经验路径开展逐窗追溯和干预分析，现有样本尚不足以证明跨操作者泛化。
       </p>
       <p>
+        <template v-if="revised"
+          >校正策略和独立无图校正的 ADE 分别为 {{ fmt(revised.selected.ade, 6) }}、{{
+            fmt(revised.noGraph.ade, 6)
+          }}。校正策略复用了原验证集，现有证据尚不足以将预测改善归因于图谱。</template
+        >
         区分动作复现与经验学习，还需要在相近几何条件下取得不同操作者的重复示范，独立标记转向时刻和停留区间。这样才能将视觉跟踪误差、个体差异及模型预测偏差分开估计。
       </p>
     </template>

@@ -1,5 +1,5 @@
 // Shared by the text, contents, evidence pages and exported illustrations.
-export const paperTitle = '基于操作经验图谱的 Fast-RUA 连续动作生成方法'
+export const paperTitle = '面向连续动作生成的工具增强经验图谱推理'
 export const subheads = {
   recognition: '示范事件时窗划分',
   trajectory: '交互点轨迹提取',
@@ -8,8 +8,8 @@ export const subheads = {
   patterns: '隐状态运动基元分解',
   net: '时序属性图谱构建',
   encoding: '经验路径联合编码',
-  training: '图谱条件策略微调',
-  learning: '样条残差轨迹解码',
+  training: '经验条件策略微调',
+  learning: '并行相位轨迹解码',
 }
 export const stepNotes = {
   recognition: '按时间戳将讲解和字幕定位到示范画面，选取操作连续且交互点可见的区间。',
@@ -21,7 +21,7 @@ export const stepNotes = {
   encoding: '将每条经验路径的语义描述和 24 维运动属性投影到同一特征空间。',
   training:
     '将训练图谱的路径表示注入 Fast-RUA，以示范后半段为监督信号，联合微调低秩适配器和动作预测头。',
-  learning: '根据图像和前 32 个观测点估计运动趋势，用三次样条拟合整体形状，逐点修正后续 32 个位置。',
+  learning: '同时查询 32 个未来相位，解码样条残差，再用观测方向校正轨迹。原始预测和校正预测分开报告。',
 }
 const chapter = (title, objective, input, output, keys, signals, equation) => [
   title,
@@ -79,7 +79,7 @@ export const sections = {
     'E_i=(c_i,a_i,m_i,r_i)',
   ),
   generation: chapter(
-    '图谱条件下的 Fast-RUA 连续动作生成',
+    '经验路径引导的并行连续动作生成',
     '如何将离散的经验路径转化为连续的动作序列？',
     '训练图谱、当前图像及观测前缀',
     '未来 32 步的二维位置',

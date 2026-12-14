@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, shallowRef, watch } from 'vue'
 import { request, csv, fmt } from './research.js'
+import { fetchHead } from './direction.js'
 import { curves, inventory } from './agentStudy.js'
 import Pane from './Pane.vue'
 import Plate from './Plate.vue'
@@ -142,6 +143,26 @@ const timing = computed(() =>
     ]),
   ),
 )
+const summaries = shallowRef({})
+watch(
+  runs,
+  async (list) => {
+    for (const run of list) {
+      if (summaries.value[run.id] || run.status !== 'complete') continue
+      try {
+        const h = await fetchHead(run)
+        if (h) summaries.value = { ...summaries.value, [run.id]: h.summary }
+      } catch (e) {
+        errors.value = [...new Set([...errors.value, run.id + ' ' + e.message])]
+      }
+    }
+  },
+  { immediate: true },
+)
+const available = computed(() =>
+  runs.value.map((r) => ({ r, d: summaries.value[r.id] })).filter((t) => t.d),
+)
+const better = (a, b, k) => available.value.filter(({ d }) => d[a][k] < d[b][k]).length
 const counts = computed(() => inventory(props.g.rows))
 </script>
 <template>
@@ -149,9 +170,57 @@ const counts = computed(() => inventory(props.g.rows))
     <h2>实验总览</h2>
     <p>
       以原片为单位划分训练集和验证集。每个窗口取 64 个轨迹点，模型根据前 32 点及观测图像生成后 32
-      点。参照轨迹来自光流估计。以下按实验版本分别报告 {{ runs.length }} 组记录的
-      {{ rowCount }} 个训练轮次。
+      点。参照轨迹来自光流估计。以下按实验版本分别报告
+      {{ runs.length }} 组记录的 {{ rowCount }} 个训练轮次。
     </p>
+    <template v-if="available.length">
+      <div class="study-scroll">
+        <table class="research-table archive">
+          <caption>
+            末轮对照　同组、同窗评价，选择编号查看该版本
+          </caption>
+          <thead>
+            <tr>
+              <th>实验编号</th>
+              <th>原始 ADE</th>
+              <th>无图重训 ADE</th>
+              <th>末点保持 ADE</th>
+              <th>校正 ADE</th>
+              <th>校正无图 ADE</th>
+              <th>原始 FDE</th>
+              <th>校正 FDE</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="{ r, d } in available" :key="r.id" :class="{ highlight: r.id === s.id }">
+              <th>
+                <button class="textbtn" @click="emit('select', r.id)">
+                  {{ r.id }}
+                </button>
+              </th>
+              <td v-for="k in ['base', 'control', 'hold', 'selected', 'noGraph']" :key="k">
+                {{ fmt(d[k].ade, 6) }}
+              </td>
+              <td>{{ fmt(d.base.fde, 6) }}</td>
+              <td>{{ fmt(d.selected.fde, 6) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        在 {{ available.length }} 组历史记录中，原始图条件策略的 ADE 有
+        {{ better('base', 'control', 'ade') }} 组低于无图重训、{{
+          better('base', 'hold', 'ade')
+        }}
+        组低于末点保持。方向校正后，{{ better('selected', 'base', 'ade') }} 组 ADE 降低，{{
+          better('selected', 'base', 'fde')
+        }}
+        组 FDE 降低。部分版本共用原片和图谱，这些计数仅描述历史表现，不能作为独立重复试验。<a
+          href="#results/direction"
+          >查看校正消融</a
+        >
+      </p>
+    </template>
     <p v-if="errors.length" role="alert">{{ errors.join('、') }}</p>
     <div class="agent-row">
       <label

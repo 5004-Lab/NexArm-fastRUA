@@ -211,7 +211,7 @@ export function framework(st, frames) {
     dotbox(733, 459, 266, 291, '#ad7348', '#fff9ee'),
     title(866, 434, 'B　' + steps[7], 22),
     networks(796, 492),
-    title(866, 606, 'Fast-RUA', 24),
+    title(866, 606, '视觉语言策略', 24),
     tag(754, 638, 224, 42, '观测点编码', sky, 21),
     tag(754, 692, 224, 42, '未来相位查询', gold, 21),
     block(869, 774, 869, 744, 12),
@@ -426,7 +426,7 @@ export function generation(st) {
     arrow(972, 412, 1032, 412),
     arrow(972, 482, 1032, 482),
     box(1043, 172, 359, 338, '#fae6ac', ink, 2, 8),
-    title(1222, 203, 'Fast-RUA-4B-SFT', 24),
+    title(1222, 203, '图谱条件策略', 24),
     tag(1068, 236, 307, 49, '视觉语言前缀', white, 21),
     block(1220, 285, 1220, 310, 11),
     tag(1068, 310, 307, 56, '路径位置叠加属性', blue, 21, 700),
@@ -487,7 +487,7 @@ export function generation(st) {
 }
 export const figures = {
   overview: [1, 620, '操作经验的可观测性', intro],
-  framework: [2, 892, '操作经验图谱引导的 Fast-RUA 动作生成框架', framework],
+  framework: [2, 892, '感知工具驱动的连续动作生成框架', framework],
   perception: [3, 928, groupTitles('perception'), perception],
   discovery: [4, 928, groupTitles('discovery'), discovery],
   generation: [5, 928, groupTitles('generation'), generation],

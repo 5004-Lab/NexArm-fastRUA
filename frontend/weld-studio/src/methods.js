@@ -54,7 +54,7 @@ export const steps = {
     m`r_i=\operatorname{vec}[\tau_k/T_i,\ell_k,N_{k:}/\textstyle\sum_{jl}N_{jl}]_{k=1}^K`,
     '把训练经验通路语义对齐 24 维运动基元拓扑矩阵并投影至特征空间。',
     m`h^{27}_{m_i}\gets h^{27}_{m_i}+\mathrm{MLP}_\theta(r_i)`,
-    '在主干深层第 27 层路径锚点注入先验，赋能后续连续策略适应。',
+    '在语言层索引 27 的路径锚点注入图谱属性。',
   ],
   training: [
     '快慢双流参数适应',
@@ -68,13 +68,13 @@ export const steps = {
     m`\widehat P_{L+1:L+H}=P_{\rm anchor}(X)+B_{\rm cubic}C_\theta(h)+\alpha R_\theta(h)`,
     '在线冻结权重，以末段速度趋势为物理锚点结合三次 B 样条生成平滑轨迹。',
     m`\widehat P_{L+k}=P_L+\sum_{j=1}^{12}B_{j,3}(k/H)c_j+\alpha\,\Delta\hat p_k`,
-    '直接输出 C² 连续轨迹，满足三维实时物理执行约束。',
+    '样条项具有二阶连续性。完整预测还含逐点残差，评价限于图像平面。',
   ],
   results: [
     '定量验证评价指标',
     m`\mathrm{ADE}=\frac1{32N}\sum_{ik}\|\hat p_{ik}-p_{ik}\|_2`,
     '在同一原片隔离验证集定量评估全体消融变体及多范式对比基线。',
     m`\mathrm{FDE}=\frac1N\sum_i\|\hat p_{i,32}-p_{i,32}\|_2`,
-    '联合案例解析、消融热图、跨范式对照全面检验方法优越性。',
+    '分别检验图信息的作用、不同策略的误差及方向校正的贡献。',
   ],
 }

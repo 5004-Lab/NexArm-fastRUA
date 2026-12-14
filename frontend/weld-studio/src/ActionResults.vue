@@ -10,6 +10,8 @@ import Trajectory3D from './Trajectory3D.vue'
 const DigitalTwin3D = defineAsyncComponent(() => import('./DigitalTwin3D.vue'))
 import { compare, measures } from './forecast.js'
 import TrialTable from './TrialTable.vue'
+import DirectionStudy from './DirectionStudy.vue'
+import { decode, fetchHead } from './direction.js'
 import ExperimentIndex from './ExperimentIndex.vue'
 const emit = defineEmits(['chooseRun'])
 import { localGraph } from './agentStudy.js'
@@ -28,10 +30,33 @@ watch(
 const update = () => (hash.value = location.hash)
 window.addEventListener('hashchange', update)
 onUnmounted(() => window.removeEventListener('hashchange', update))
+const head = ref(null),
+  headError = ref(''),
+  corrected = ref(false)
+watch(
+  () => [props.s.id, props.s.status, props.s.graph].join(),
+  async (_, previous, clean) => {
+    const s = props.s
+    let stale = false
+    clean(() => {
+      stale = true
+    })
+    head.value = null
+    headError.value = ''
+    corrected.value = false
+    try {
+      const model = await fetchHead(s)
+      if (!stale) head.value = model
+    } catch (e) {
+      if (!stale) headError.value = e.message
+    }
+  },
+  { immediate: true },
+)
 const experiment = computed(() => props.topic === 'results')
 const tab = computed(() => {
   const section = hash.value.split('/')[1]
-  return ['case', 'ablation', 'comparison'].includes(section) ? section : 'all'
+  return ['case', 'ablation', 'comparison', 'direction'].includes(section) ? section : 'all'
 })
 const showAll = computed(() => experiment.value && tab.value === 'all')
 const caseModels = computed(() =>
@@ -56,7 +81,18 @@ function exportSteps() {
     ),
   ])
 }
-const path = computed(() => predictionPanels(r.value, current.value))
+const activeRow = computed(() => {
+  if (experiment.value || !head.value || !corrected.value) return current.value
+  const prefix = r.value.xy.slice(0, 32)
+  return {
+    code: current.value.code,
+    ...decode(head.value, 'selected', prefix, current.value.pred),
+    independent: current.value.independent
+      ? decode(head.value, 'plain', prefix, current.value.independent).pred
+      : undefined,
+  }
+})
+const path = computed(() => predictionPanels(r.value, activeRow.value))
 const benchOf = (name) =>
   props.s.benchmarks?.[name]?.rows?.find((x) => x.code === current.value?.code)?.pred
 const benchTransformer = computed(() => benchOf('Transformer'))
@@ -71,8 +107,8 @@ const twin = computed(() => ({
   times: r.value.times,
   observed: r.value.xy.slice(0, 32),
   target: r.value.xy.slice(32),
-  pred: current.value.pred,
-  control: current.value.independent,
+  pred: activeRow.value.pred,
+  control: activeRow.value.independent,
   vlm: benchVlm.value,
   flow: benchFlow.value,
   transformer: benchTransformer.value,
@@ -97,6 +133,7 @@ function sample() {
         ['case', '6.1　案例分析'],
         ['ablation', '6.2　消融实验'],
         ['comparison', '6.3　对比实验'],
+        ['direction', '6.4　方向校正实验'],
       ]"
       :href="id === 'all' ? '#results' : '#results/' + id"
       :aria-current="tab === id || (id === 'case' && tab === 'analysis') ? 'page' : null"
@@ -131,13 +168,17 @@ function sample() {
             <td>{{ state.step }} / {{ state.steps ?? '—' }}</td>
             <td>{{ fmt(state.losses.at(-1)?.loss, 6) }}</td>
             <td>
-              {{ state.reload ? state.reload.count + ' 窗 · 最大偏差 ' + state.reload.distance : '—' }}
+              {{
+                state.reload ? state.reload.count + ' 窗 · 最大偏差 ' + state.reload.distance : '—'
+              }}
             </td>
           </tr>
         </tbody>
       </table>
     </div>
-    <p v-for="[, state] in steps.filter(([, v]) => v.error)" role="alert">{{ state.error }}</p>
+    <p v-for="[, state] in steps.filter(([, v]) => v.error)" role="alert">
+      {{ state.error }}
+    </p>
     <template v-if="s.losses.length">
       <Pane title="策略收敛曲线" :name="s.id + '-loss'" graphic>
         <template #tools><button class="textbtn" @click="exportSteps">逐步 CSV</button></template>
@@ -150,8 +191,8 @@ function sample() {
     <details>
       <summary>逐轮数据及实验配置</summary>
       <p class="notation">
-        Fast-RUA-4B-SFT · Seed {{ s.seed }} · LoRA {{ s.lora?.toLocaleString() }} 个可训练参数 · Batch 1
-        · 训练 {{ s.train }} 窗 · 验证 {{ s.validation }} 窗
+        Fast-RUA-4B-SFT · Seed {{ s.seed }} · LoRA {{ s.lora?.toLocaleString() }} 个可训练参数 ·
+        Batch 1 · 训练 {{ s.train }} 窗 · 验证 {{ s.validation }} 窗
       </p>
       <div class="study-scroll">
         <table class="research-table">
@@ -205,9 +246,25 @@ function sample() {
           <option v-for="v in p.rows" :value="v.code">{{ v.code }}</option>
         </select></label
       >
-      <button class="textbtn" @click="downloadJson(s.id + '-e' + n, p)">导出预测</button>
+      <label v-if="!experiment && head"
+        ><input type="checkbox" v-model="corrected" /> 方向校正</label
+      >
+      <button
+        v-if="!experiment && corrected && head"
+        class="textbtn"
+        @click="downloadJson(s.id + '-e' + n + '-direction-' + r.code, activeRow)"
+      >
+        导出校正轨迹
+      </button>
+      <button class="textbtn" @click="downloadJson(s.id + '-e' + n, p)">导出原始预测</button>
     </div>
     <p v-if="!study" role="status">预测窗口不完整或分组不独立，当前版本不汇总。</p>
+    <template v-else-if="experiment && tab === 'direction'">
+      <DirectionStudy v-if="head" :head="head" :study="study" :p="p" :index="selectedIndex" />
+      <p v-else role="status">
+        {{ headError || '正在匹配训练版本，方向分支仅用于已拟合的实验。' }}
+      </p>
+    </template>
     <TrialTable
       :run="s"
       :qc="g.cleaning"
@@ -234,7 +291,9 @@ function sample() {
               <tr>
                 <th>片段</th>
                 <th>操作模式</th>
-                <th v-for="[k, label, hint] in measures" :key="k" :title="hint">{{ label }}</th>
+                <th v-for="[k, label, hint] in measures" :key="k" :title="hint">
+                  {{ label }}
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -253,7 +312,9 @@ function sample() {
                   </button>
                 </th>
                 <td>{{ item.decision.label }}</td>
-                <td v-for="[k] in measures" :key="k">{{ fmt(study.model.windows[i][k], 5) }}</td>
+                <td v-for="[k] in measures" :key="k">
+                  {{ fmt(study.model.windows[i][k], 5) }}
+                </td>
               </tr>
             </tbody>
           </table>
@@ -292,7 +353,8 @@ function sample() {
           在 {{ fmt(r.motion.duration, 2) }} s 内，交互点平均速率为每秒
           {{ fmt(r.motion.speed.reduce((a, b) => a + b, 0) / r.motion.speed.length, 4) }}
           个图像对角线长度，横向幅度为
-          {{ fmt(r.motion.signatures.lateral_amp, 4) }} 个图像对角线长度，往复频率为
+          {{ fmt(r.motion.signatures.lateral_amp, 4) }}
+          个图像对角线长度，往复频率为
           {{ fmt(r.motion.signatures.osc_freq_hz, 2) }} Hz，驻留占比为
           {{
             fmt(r.motion.signatures.dwell_ratio * 100, 1)
@@ -321,14 +383,16 @@ function sample() {
             <tbody>
               <tr v-for="m in caseModels" :key="m.name">
                 <th>{{ m.name }}</th>
-                <td v-for="[k] in measures">{{ fmt(m.windows[selectedIndex][k], 5) }}</td>
+                <td v-for="[k] in measures">
+                  {{ fmt(m.windows[selectedIndex][k], 5) }}
+                </td>
               </tr>
             </tbody>
           </table>
         </div>
       </section>
       <Pane v-if="!experiment" title="UR5e 数字孪生" :name="current.code + '-sim'">
-        <DigitalTwin3D v-bind="twin" />
+        <DigitalTwin3D :key="s.id + '-' + n + '-' + corrected" v-bind="twin" />
         <template #caption
           >关节序列由 MuJoCo 逆解后插值，步长 60
           ms。工件映射使用完整观测定向，仅用于离线仿真，不代表真实空间精度。</template
@@ -337,7 +401,8 @@ function sample() {
       <Pane title="图像平面续写" :name="current.code + '-forecast'" graphic>
         <Plate :panels="path" :columns="2" />
         <template #caption
-          >{{ r.code }} · 以图像宽、高分别归一化。预测误差相对原片光流轨迹计算。</template
+          >{{ !experiment && corrected ? '方向校正 · ' : '' }}{{ r.code }} ·
+          以图像宽、高分别归一化。预测误差相对原片光流轨迹计算。</template
         >
       </Pane>
       <Pane title="操作轨迹的时空分布" :name="current.code + '-phase'" graphic>
@@ -349,7 +414,7 @@ function sample() {
       <a v-if="experiment" href="#learning" @click="remember">在数字孪生中查看该片段</a>
       <details v-else-if="s.status === 'complete' && s.prior && p.id === s.id">
         <summary>在线推理</summary>
-        <OnlinePanel :s="s" :p="p" :key="s.id" />
+        <OnlinePanel :s="s" :p="p" :head="corrected ? head : null" :key="s.id + '-' + corrected" />
       </details>
       <template v-if="showAll">
         <TrialTable
@@ -361,6 +426,7 @@ function sample() {
           :study="study"
           :ablation="ab"
         />
+        <DirectionStudy v-if="head" :head="head" :study="study" :p="p" :index="selectedIndex" />
       </template>
     </template>
   </template>
