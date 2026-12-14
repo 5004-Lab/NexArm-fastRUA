@@ -11,6 +11,18 @@
   <script src="calibration.js" defer></script>
 </head>
 <body class="calibration-page">
+  <section id="marker-print">
+    <h1>NexArm · TCP 23</h1>
+    <svg xmlns="http://www.w3.org/2000/svg" width="90mm" height="90mm" viewBox="0 0 9 9" shape-rendering="crispEdges">
+      <rect width="9" height="9" fill="white"/>
+      <g transform="translate(1.5 1.5)">
+        <rect width="6" height="6" fill="black"/>
+        <path fill="white" d="M1 1H3V3H2V4H1Z M4 1H5V3H4Z M3 4H4V5H3Z"/>
+      </g>
+    </svg>
+    <p>ArUco 4×4 / 50 · ID 23 · 黑框外边长 60 mm</p>
+    <p>使用 100% 原尺寸打印。四边至少留白 10 mm，平贴在工作台上。</p>
+  </section>
   <header class="app-bar">
     <!-- workbench-brand -->
     <div class="status-items"><span id="robot-status" class="tag">连接中</span></div>
@@ -28,21 +40,34 @@
       <div class="panel-body">
         <p id="setup-hint" class="hint"></p>
         <div id="pivot-tools" hidden>
+          <div class="pivot-actions" id="tcp-auto-tools">
+            <button id="tcp-select" type="button" class="primary" aria-pressed="false">启用点选自动标定</button>
+            <button id="tcp-print" type="button">打印 23 号标记 · 60 mm</button>
+            <span id="tcp-select-hint">准备好后启用点选，点击外部画面中的标记即可开始。</span>
+          </div>
+          <div class="pivot-guide" id="auto-guide">
+            <div><strong>① 固定一张标记</strong>停机隔离动力，清空工作区。将打印的 23 号标记平贴在夹爪下方桌面，黑框边长 60 mm，两个画面都要看全。</div>
+            <div><strong>② 点选后真机会运动</strong>空爪、人员离开运动范围，现场监看并保持页面可见。启用点选后，在右侧外部画面点一次标记中心。</div>
+            <div><strong>③ 全程自动完成</strong>腕部测深，在标记正上方 110–145 mm 非接触对准。四次调姿、采集、求解后，独立核验通过才保存生效。</div>
+          </div>
+          <details id="manual-guide"><summary>手动四点标定说明</summary>
           <div class="pivot-guide">
             <div><strong>① 在桌上固定基准</strong>停机并隔离动力后，在机械臂可达、四周留空处牢固安装标定台。台顶十字的交点就是固定参考点。</div>
             <div><strong>② 对准夹持中心</strong>用治具标出两指实际夹持中心。保持爪距，把该中心对准台顶交点，同时核对高度，避免压碰。</div>
             <div><strong>③ 换方向，保持同一点</strong>交替调整俯仰和滚转，四个姿态两两至少相差 10°。每次对准后稳定 2.5 秒自动记录。</div>
           </div>
+          <p class="subtle">手动模式下，外部画面的十字仅作视觉提示。标定台移动后需重新标定。</p>
+          </details>
           <div class="pivot-actions">
-            <button id="pivot-start" class="primary" type="button">已对准，开始自动采集</button>
-            <button id="pivot-prepare" type="button">先调姿</button>
+            <button id="pivot-start" type="button">手动对准后采集</button>
+            <button id="pivot-prepare" type="button">手动调姿</button>
             <button id="pivot-pause" type="button" hidden>暂停采集</button>
             <button id="pivot-undo" type="button" hidden>撤销上一点</button>
             <button id="pivot-cancel" type="button" hidden>取消本次标定</button>
             <span id="pivot-message" role="status"></span>
           </div>
           <ol id="pivot-progress" aria-label="四点标定进度"></ol>
-          <p class="subtle">点击外部画面可标记十字中心，仅作视觉提示，不测深度、不移动机械臂。调姿途中可暂停采集。标定台移动后需重新标定。复核通过后停机移走治具，再启动真机任务。</p>
+          <p id="tcp-position" class="subtle"></p>
         </div>
         <div class="session-controls">
           <label class="session-label">历史会话<select id="session"><option value="">选择会话</option></select></label>

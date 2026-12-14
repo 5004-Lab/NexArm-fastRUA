@@ -101,3 +101,17 @@
 .pivot-values { display:grid; grid-template-columns:auto 1fr; gap:8px; font-variant-numeric:tabular-nums }
 .pivot-values strong { text-align:right }
 #pivot-check { margin:12px 0; line-height:1.6 }
+#tcp-auto-tools { margin-bottom:9px }
+#tcp-auto-tools[data-armed=true], #tcp-auto-tools[data-moving=true] { padding:7px; background:#fff0d8; color:#89390e; font-weight:600 }
+#tcp-select[aria-pressed=true] { background:#94360f; border-color:#94360f; color:white }
+#pivot-external.selecting { outline:4px solid #f69532; outline-offset:-4px }
+#manual-guide { margin:8px 0; color:var(--muted); font-size:13px }
+#manual-guide summary { cursor:pointer }
+#pivot-message[data-error=true] { color:#923b2e }
+#marker-print { display:none }
+@media print {
+  body.calibration-page { display:block; background:white; color:black; overflow:visible; height:auto }
+  body.calibration-page > :not(#marker-print) { display:none !important }
+  #marker-print { display:block; text-align:center; margin:15mm auto; print-color-adjust:exact }
+  #marker-print svg { width:90mm; height:90mm; max-width:none; margin:5mm auto }
+}

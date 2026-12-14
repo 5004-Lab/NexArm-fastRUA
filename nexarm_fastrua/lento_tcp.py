@@ -329,6 +329,39 @@ def reset_pivot_dwell():
         _AUTO.collector.reset()
 
 
+def begin_auto_pivot(config, data):
+    """Reserve a dedicated session. Never mix operator samples and automatic measurements."""
+    with _AUTO.lock:
+        last = pivot.current()
+        if pivot.PENDING.exists():
+            if (last.get("id") != data.get("id") or last.get("phase") != "collecting"
+                    or last.get("samples") or last.get("signature") != fingerprint(config)):
+                raise MotionRefused("请先结束已有的四点会话，自动标定不会覆盖已采样本")
+            record = last
+        else:
+            if (data.get("id") or "") != last.get("id", ""):
+                raise MotionRefused("标定会话已变化，请刷新")
+            _AUTO.collector.command("tcp-start", {}, fingerprint(config), tolerance(config), None)
+            record = pivot.current()
+        _AUTO.collector.reset()
+        _AUTO.signature, _AUTO.result = None, {}
+        record.update(phase="automatic", method="d405_aruco23", click=data["click"],
+                      message="准备读取外部相机和腕部 D405")
+        pivot.write(pivot.PENDING, record)
+        pivot.archive(record)
+        return record
+
+
+def save_auto_pivot(record):
+    with _AUTO.lock:
+        old = pivot.current()
+        if old.get("id") != record["id"] or old.get("phase") != "automatic":
+            raise MotionRefused("当前自动标定会话已变更")
+        pivot.archive(record)
+        pivot.write(pivot.PENDING, record)
+        _AUTO.signature, _AUTO.result = None, {}
+
+
 readiness = _AUTO.status
 operate_pivot = _AUTO.operate
 pivot_snapshot = _AUTO.snapshot

@@ -1,7 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const apiRoot = '/fastrua/api/real/calibration/';
 const modes = {
-  tcp: {camera:'腕部 D405', view:'head', hint:'固定参考点在哪里？请使用固定在桌面上的标定台顶面十字中心。系统没有预设坐标，请勿用活动积木或画面中心代替。'},
+  tcp: {camera:'腕部 D405', view:'head', hint:'自动四姿态标定 · 外部相机选点，腕部 RGB-D 测量。普通十字仅适用于手动模式。'},
   wrist: { camera: '腕部 D405', view: 'head', hint: '固定桌面棋盘，清空机械臂工作区后点击「自动标定」。系统自动调整取景、采样并计算留出误差。' },
   external: { camera: '固定外部 RGB 相机', view: 'external', hint: '固定外部相机，把棋盘刚性安装在末端。采集多个位置、距离及倾斜角度，覆盖画面不同区域。' },
   rgbd: { camera: '腕部 D405', view: 'head', hint: '固定桌面棋盘，清空机械臂工作区后可自动采集近、中、远距离。深度验证需要至少 50 mm 的距离跨度。' },
@@ -199,9 +199,83 @@ let resumeAfter = null, stopGeneration = 0;
 const triplet = xyz => xyz ? xyz.map(n => n.toFixed(2)).join(' / ') + ' mm' : '—';
 const sampleHeaders = $('sample-head').innerHTML;
 
-// A visual bookmark in the fixed camera only. Never pass image coordinates to motion or fitting.
+// Only explicit one-shot selection submits an image location. The server must identify the marker again.
 const external = $('pivot-external');
 let reference = null, referenceSession;
+
+let selectionUntil = 0, watchKey = '', watching = false;
+const selecting = () => performance.now() < selectionUntil;
+
+function clearSelection() {
+  selectionUntil = 0;
+  external.classList.remove('selecting');
+}
+
+$('tcp-print').onclick = () => { clearSelection(); render(); window.print(); };
+$('tcp-select').onclick = () => {
+  if (selecting()) clearSelection();
+  else {
+    selectionUntil = performance.now() + 30000;
+    setReference(null);
+    collecting = false;
+    setTimeout(() => { if (!selecting() && mode === 'tcp') render(); }, 30050);
+  }
+  render();
+};
+
+async function keepOnline() {
+  if (!watchKey || watching || document.hidden || mode !== 'tcp') return;
+  const key = watchKey;
+  watching = true;
+  try {
+    const res = await post('tcp-watch', {watch:key});
+    if (!res.active && key === watchKey) watchKey = '';
+  } catch {
+    feedback('标定页面与设备通信异常，请现场确认停稳。', true);
+  } finally { watching = false; }
+}
+setInterval(keepOnline, 850);
+
+function leaveAutomatic() {
+  clearSelection();
+  if (watchKey || pending === 'tcp-auto') {
+    watchKey = '';
+    ++stopGeneration;
+    if (token) fetch(apiRoot+'stop', {
+      method:'POST', keepalive:true, headers:{'Content-Type':'application/json','X-Sim-Key':token},
+      body:JSON.stringify({id})
+    }).catch(()=>{});
+  }
+}
+window.addEventListener('pagehide', leaveAutomatic);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) leaveAutomatic();
+  else if (mode === 'tcp') render();
+});
+
+async function startAutomatic(x, y) {
+  if (pending || document.hidden || !selecting() || $('tcp-select').disabled) return;
+  clearSelection();
+  collecting = false;
+  pending = 'tcp-auto';
+  const serial = stopGeneration;
+  feedback('');
+  render();
+  try {
+    const res = await post('tcp-auto', {click:[x,y]}, serial);
+    if (serial !== stopGeneration || document.hidden || mode !== 'tcp') return;
+    referenceSession = res.id;
+    setReference({x,y});
+    watchKey = res.watch;
+    await keepOnline();
+  } catch (e) {
+    feedback(e.message, true);
+    token = undefined;
+  } finally {
+    pending = undefined;
+    await refresh().catch(e=>feedback(e.message,true));
+  }
+}
 
 function imageBox() {
   if (!external.naturalWidth || !external.naturalHeight) return null;
@@ -215,12 +289,15 @@ function imageBox() {
 function drawReference() {
   if (mode !== 'tcp') return;
   const box = imageBox(), mark = $('reference-mark');
-  const locked = !!data.pivot?.samples?.length && data.pivot.phase !== 'active';
+  const locked = data.pivot?.phase === 'automatic' || pending === 'tcp-auto' ||
+    (!!data.pivot?.samples?.length && data.pivot.phase !== 'active');
+  external.classList.toggle('selecting', selecting());
   external.classList.toggle('markable', !locked);
   $('reference-clear').hidden = !reference || locked;
   $('preview-label').textContent = '外部相机 · ' + (reference ?
     (locked ? '参考点标记已锁定' : '已标记参考点，可点击重选') :
     (locked ? '请对准首次采集的实体点' : '点击标定台顶面十字中心，可选'));
+  if (selecting()) $('preview-label').textContent = '点击 23 号标记中心即启动真机自动标定';
   mark.hidden = !reference || !box;
   if (mark.hidden) return;
   mark.style.left = (box.left + reference.x * box.width) + 'px';
@@ -252,7 +329,10 @@ external.addEventListener('click', e => {
   const box = imageBox();
   if (!box || !external.classList.contains('markable') || mode !== 'tcp') return;
   const x = (e.clientX-box.rect.left-box.left)/box.width, y = (e.clientY-box.rect.top-box.top)/box.height;
-  if (x >= 0 && x <= 1 && y >= 0 && y <= 1) setReference({x,y});
+  if (x < 0 || x > 1 || y < 0 || y > 1) return;
+  if (selecting()) {
+    if (e.isTrusted && e.button === 0) startAutomatic(x,y);
+  } else setReference({x,y});
 });
 $('reference-clear').onclick = () => setReference(null);
 external.addEventListener('load', drawReference);
@@ -261,22 +341,37 @@ new ResizeObserver(drawReference).observe(external);
 function renderPivot(busy, ready) {
   const rec = data.pivot || {}, check = data.check || {}, rows = rec.samples || [];
   const open = rec.phase === 'collecting', pendingConfig = rec.phase === 'verifying';
-  const waiting = open || pendingConfig || rec.phase === 'failed';
+  const auto = rec.phase === 'automatic' || pending === 'tcp-auto';
+  const waiting = auto || open || pendingConfig || rec.phase === 'failed';
+  const canSelect = !waiting || (open && !rows.length && !collecting);
+  if (busy || !ready || !canSelect) clearSelection();
+  $('tcp-select').disabled = !!busy || !ready || !canSelect;
+  $('tcp-print').disabled = !!busy;
+  $('tcp-select').setAttribute('aria-pressed', String(selecting()));
+  $('tcp-select').textContent = selecting() ? '取消点选' : '启用点选自动标定';
+  $('tcp-auto-tools').dataset.armed = selecting();
+  $('tcp-auto-tools').dataset.moving = auto;
+  $('tcp-select-hint').textContent = auto ? '自动标定中 · 保持页面可见，随时可停止运动' :
+    selecting() ? '已启用 30 秒 · 点击右侧 23 号标记即开始，真机会自动运动' :
+    !canSelect ? '结束当前会话后可重新点选' : '点选默认关闭。请清空工作区，现场监看。';
+  $('tcp-position').textContent = rec.goal_mm ? '标记基座 XYZ ' + triplet(rec.marker_mm) +
+    '  ·  空中参考点 XYZ ' + triplet(rec.goal_mm) : '';
   const passed = rec.phase === 'active' && check.tcp_verified === true;
   const last = data.motions?.[0];
   if (!open || sampleId !== rec.id || (last?.error && resumeAfter !== last.at)) collecting = false;
   id = rec.id || '';
-  $('pivot-start').hidden = $('pivot-prepare').hidden = waiting;
+  $('pivot-start').hidden = $('pivot-prepare').hidden = waiting || selecting();
   $('pivot-start').disabled = $('pivot-prepare').disabled = !!busy || !ready;
-  $('pivot-pause').hidden = !open;
+  $('pivot-pause').hidden = !open || selecting();
   $('pivot-pause').textContent = collecting ? '暂停采集' : '继续自动采集';
-  $('pivot-undo').hidden = !waiting || !rows.length;
-  $('pivot-cancel').hidden = !waiting;
+  $('pivot-undo').hidden = !waiting || !rows.length || !!rec.method;
+  $('pivot-cancel').hidden = !waiting || auto;
   for (const key of ['pivot-undo','pivot-cancel','pivot-pause']) $(key).disabled = !!busy;
   $('export').hidden = !rec.id;
   if (id) $('export').href = endpoint('export');
-  $('pivot-message').textContent = open ? (collecting ? sampleNote || '等待姿态停稳' : '采集已暂停') :
-    rec.error || (passed ? '已保存并通过复核，尚未启动任务' : rec.id ? check.notice || '正在复核' : '请先对准第一个姿态');
+  $('pivot-message').dataset.error = !!rec.error;
+  $('pivot-message').textContent = auto ? rec.message || '正在启动自动标定…' : open ? (collecting ? sampleNote || '等待姿态停稳' : '采集已暂停') :
+    rec.error || (passed ? '已保存并通过复核，尚未启动任务' : rec.id ? check.notice || '正在复核' : '等待选择参考点');
   $('pivot-progress').replaceChildren(...['姿态 1','姿态 2','姿态 3','姿态 4','保存与复核'].map((label, i) => {
     const done = i < rows.length || passed;
     const item = el('li', (done ? '✓ ' : '') + label);
@@ -285,6 +380,7 @@ function renderPivot(busy, ready) {
   }));
   $('preview').hidden = $('preview-empty').hidden = true;
   displayReference(waiting ? id : '');
+  if (rec.click && waiting && !reference) setReference({x:rec.click[0], y:rec.click[1]});
   $('count').textContent = rows.length + ' / 4';
   $('sample-head').replaceChildren(...['姿态','时间','原始 TCP (mm)','J1–J5 实测角 (°)','残差'].map(s=>el('th',s)));
   $('samples-empty').hidden = !!rows.length;
@@ -296,7 +392,7 @@ function renderPivot(busy, ready) {
     return tr;
   }));
   $('samples').dataset.rendered = 'tcp';
-  $('verdict').textContent = passed ? '已生效' : pendingConfig ? '待复核通过' : rec.phase === 'failed' ? '求解失败' :
+  $('verdict').textContent = passed ? '已生效' : auto ? '自动调姿采集' : pendingConfig ? '待复核通过' : rec.phase === 'failed' ? '标定中断' :
     rec.phase === 'active' ? '等待重新核验' : open ? (collecting ? '采集中' : '已暂停') : '待采集';
   $('verdict').dataset.state = passed ? 'good' : rec.error || check.phase === 'mismatch' ? 'bad' : '';
   $('pivot-offset').textContent = triplet(rec.fit?.offset_mm);
@@ -396,7 +492,7 @@ function render() {
   for (const [index, row] of [...$('joints').children].entries()) {
     const angle = robot.angles?.[index];
     row.querySelector('output').textContent = angle == null ? '—' : `${Number(angle).toFixed(1)}°`;
-    for (const button of row.querySelectorAll('button')) button.disabled = Boolean(!id || !ready || busy || (pivotMode && data.pivot?.phase !== 'collecting'));
+    for (const button of row.querySelectorAll('button')) button.disabled = Boolean(!id || !ready || busy || (pivotMode && (selecting() || data.pivot?.phase !== 'collecting')));
   }
   $('capture').disabled = Boolean(!id || busy || (mode !== 'rgbd' && !ready) || robot.moving || robot.operator_busy);
   $('solve').disabled = Boolean(!id || busy || valid < required);
@@ -406,7 +502,7 @@ function render() {
   $('auto').disabled = Boolean(!id || !ready || busy);
   $('auto').textContent = canResume() ? '继续自动标定' : '自动标定';
   const activeMotion = ['auto', 'jog'].includes(data.busy);
-  $('stop').disabled = !activeMotion && !['jog','auto'].includes(pending);
+  $('stop').disabled = !activeMotion && !['jog','auto','tcp-auto'].includes(pending) && !watchKey;
   $('stop').textContent = data.busy === 'auto' ? '停止自动标定' : '停止运动';
   if (!pivotMode) renderAutomatic();
   $('create').disabled = Boolean(busy);
@@ -448,7 +544,7 @@ async function refresh() {
 
 async function post(action, fields, initialStop = stopGeneration) {
   token ||= (await json('/fastrua/api/session')).key;
-  if ((action === 'jog' || action === 'auto') && initialStop !== stopGeneration) {
+  if (['jog','auto','tcp-auto'].includes(action) && initialStop !== stopGeneration) {
     throw new Error('已取消待发送的运动。');
   }
   return json(`${apiRoot}${action}`, {
@@ -459,6 +555,8 @@ async function post(action, fields, initialStop = stopGeneration) {
 
 async function operate(action, fields = {}) {
   if (action === 'stop') {
+    watchKey = '';
+    clearSelection();
     ++stopGeneration;
     collecting = false;
     sampleNote = '';
@@ -511,6 +609,7 @@ for (const [index, name] of names.entries()) {
 for (const button of $('modes').children) {
   button.addEventListener('click', () => {
     collecting = false;
+    leaveAutomatic();
     mode = button.dataset.mode;
     depth = false;
     id = mode === 'tcp' ? '' : data.sessions?.find((session) => session.mode === mode)?.id || '';

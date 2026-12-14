@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import json
 import logging
 import re
+import secrets
 import threading
 import time
 
@@ -22,8 +23,9 @@ from .cli import load_config
 from .console import Console, joint_motion_timeout, settled_receipt
 from .handeye import rotation_deg
 from .kinematic_pose import model_poses
-from .lento_tcp import (check_calibration_stillness, operate_pivot, pivot_snapshot,
-                        readiness, reset_pivot_dwell)
+from .lento_tcp import (begin_auto_pivot, check_calibration_stillness, operate_pivot, pivot_snapshot,
+                        readiness, reset_pivot_dwell, save_auto_pivot)
+from .tcp_automatic import AutoPivot
 
 
 DATA = ROOT / ".runs/calibration"
@@ -80,6 +82,7 @@ class CalibrationDashboard:
         self.cancel = threading.Event()
         self.console = None
         self.automatic_session = None
+        self.tcp_watch = None
 
     def status(self, identifier=None):
         sessions = [read(path) for path in sorted(DATA.glob("*/session.json"), reverse=True)[:30]]
@@ -88,6 +91,8 @@ class CalibrationDashboard:
             result["real_active"] = self.real.process is not None and self.real.process.poll() is None
         if identifier == "tcp":
             record, last = pivot_snapshot()
+            if record.get("phase") == "automatic" and result["busy"] != "auto":
+                record.update(phase="failed", error="自动标定已中断，取消本次标定后可重新点选。")
             pending = record.get("phase") == "verifying"
             check = readiness(load_config(CONFIG), idle=not (result["busy"] or result["real_active"])
                               and (pending or (record.get("phase") == "active" and not last)))
@@ -301,6 +306,74 @@ class CalibrationDashboard:
                     self.console.stop()
         return {"ok": True}
 
+    def start_tcp_auto(self, data):
+        point = data.get("click")
+        if (not isinstance(point, list) or len(point) != 2 or
+                not all(type(n) in (float, int) and 0 < n < 1 for n in point)):
+            raise ValueError("请选择外部相机画面中的标记中心")
+        config = load_config(CONFIG)
+        reservation = self.reserve("auto")
+        reservation.__enter__()
+        try:
+            record = begin_auto_pivot(config, data)
+            watch = {"key": secrets.token_urlsafe(24), "at": 0., "ready": threading.Event()}
+            self.tcp_watch = watch
+        except BaseException:
+            reservation.__exit__(None, None, None)
+            raise
+
+        def monitored():
+            return self.tcp_watch is watch and time.monotonic() - watch["at"] < 4.
+
+        def watchdog():
+            while self.tcp_watch is watch and not self.cancel.wait(.25):
+                if not monitored():
+                    with self.command_lock:
+                        if self.tcp_watch is watch and not monitored():
+                            self.cancel.set()
+                            if self.console:
+                                self.console.stop()
+                            return
+
+        def run():
+            try:
+                # A lost or cancelled start response cannot cause unattended movement.
+                if not watch["ready"].wait(5) or self.cancel.is_set() or not monitored():
+                    raise RuntimeError("未收到标定页面的在线信号，已取消")
+                threading.Thread(target=watchdog, name="tcp-page-watch", daemon=True).start()
+                robot = Console(config, allow_motion=True, receipt_source="calibration")
+                try:
+                    with self.command_lock:
+                        self.console = robot
+                    fit = AutoPivot(robot, record, self.cancel, self.command_lock, monitored).run()
+                finally:
+                    with self.command_lock:
+                        self.console = None
+                        robot.close()
+                with self.command_lock:
+                    if self.cancel.is_set() or not monitored():
+                        raise RuntimeError("标定已停止，未应用配置")
+                    save_auto_pivot(dict(record, phase="verifying", fit=fit, message="四个姿态已采齐，正在独立核验"))
+                    self.tcp_watch = None
+            except Exception as exc:
+                if not isinstance(exc, EXPECTED_ERRORS):
+                    logging.exception("Automatic TCP calibration failed")
+                reason = "已停止或页面连接中断，请现场确认停稳" if self.cancel.is_set() else str(exc)
+                save_auto_pivot(dict(record, phase="failed", error=reason[:240] or "自动标定中断"))
+            else:
+                readiness(config, idle=True)
+            finally:
+                self.tcp_watch = None
+                reservation.__exit__(None, None, None)
+
+        try:
+            threading.Thread(target=run, name="tcp-automatic", daemon=True).start()
+        except BaseException:
+            self.tcp_watch = None
+            reservation.__exit__(None, None, None)
+            raise
+        return {"id": record["id"], "watch": watch["key"]}
+
     def start_automatic(self, folder, session, *, resume=False):
         if session["mode"] not in ("wrist", "rgbd"):
             raise ValueError("自动调姿适用于固定棋盘和腕部 D405。外部相机模式需把棋盘刚性安装在末端。")
@@ -383,11 +456,25 @@ class CalibrationDashboard:
     def operate(self, action, data):
         if action == "stop":
             return self.stop()
+        if action == "tcp-auto":
+            return self.start_tcp_auto(data)
+        if action == "tcp-watch":
+            watch = self.tcp_watch
+            if not watch or data.get("watch") != watch["key"] or self.cancel.is_set():
+                return {"active": False}
+            now = time.monotonic()
+            if watch["at"] and now-watch["at"] >= 4.:
+                return {"active": False}
+            watch["at"] = now
+            watch["ready"].set()
+            return {"active": True}
         if action == "auto":
             folder = session_folder(data.get("id"))
             return self.start_automatic(folder, read(folder / "session.json"), resume=data.get("resume") is True)
         with self.reserve(action):
             if action in ("tcp-start", "tcp-tick", "tcp-undo", "tcp-cancel"):
+                if action == "tcp-undo" and pivot_snapshot()[0].get("method") == "d405_aruco23":
+                    raise ValueError("自动四点会话不可混入手动采样，请取消后重新点选")
                 if action == "tcp-tick":
                     last = recent_motions(session_folder(data.get("id")), count=1)
                     if last and last[0].get("error") and data.get("resume_after") != last[0]["at"]:
