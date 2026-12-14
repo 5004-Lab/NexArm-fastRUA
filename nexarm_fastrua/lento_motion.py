@@ -15,6 +15,7 @@ from .console import (Console, GRIPPER_CLOSE_PULSE, GRIPPER_OPEN_PULSE,
 
 WATCHDOG = 3.0
 JAW_SAME_POSE_DEG = 1.0
+TCP_PENDING = "当前标定的夹爪中心 TCP 尚未完成现场核验，已暂停 Lento 真机动作"
 
 
 def vector(value):
@@ -29,6 +30,8 @@ def pulses(state):
 
 
 def check(robot, state):
+    if robot.config.get("tcp_verified") is not True:
+        raise MotionRefused(TCP_PENDING)
     robot.check_joint_readiness(state)
     if (not robot.native or not robot.overlay_signature or
             state.get("fastrua_native_geometry_signature") != robot.native.signature or
@@ -48,6 +51,10 @@ def plan_step(robot, state, action, observed):
     if np.linalg.norm(vector(observed)-origin) > .004:
         raise MotionRefused("观测后机械臂位姿已变化，请重新推理")
     name, arg = action.get("name"), action.get("arg")
+    if action.get("require_open"):
+        opened = robot.vendor_model.angle(5, GRIPPER_OPEN_PULSE)
+        if not abs(state["angles"][5]-opened) <= JAW_SAME_POSE_DEG:
+            raise MotionRefused("抓取前夹爪未张开，取消接近和下探，请核对夹持状态")
     if name == "set_gripper" and arg in ("open", "close"):
         goal = start.copy()
         goal[5] = GRIPPER_OPEN_PULSE if arg == "open" else GRIPPER_CLOSE_PULSE
@@ -185,12 +192,20 @@ class JointSteps:
 
     def dispatch(self, op, data):
         with self.real.lock:
+            if op == "readiness":
+                verified = load_config(self.config).get("tcp_verified") is True
+                return {"tcp_verified":verified, "notice":"" if verified else TCP_PENDING}
             if op == "plan":
                 self.idle()
                 robot = Console(load_config(self.config))
                 try:
                     state = robot.state()
                     target, summary = plan_route(robot, state, data["action"], data["observed"])
+                    if summary.get("jaw") == "close":
+                        opened = robot.vendor_model.angle(5, GRIPPER_OPEN_PULSE)
+                        if (not jaw_already_set(state, summary, self.last_jaw)
+                                and abs(state["angles"][5]-opened) > JAW_SAME_POSE_DEG):
+                            raise MotionRefused("夹爪未充分张开或已有物体，不重复施加夹持力")
                     if summary.get("jaw") and jaw_already_set(state, summary, self.last_jaw):
                         # No ticket, no arm request and no J6 command for a redundant action.
                         self.pending = None

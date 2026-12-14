@@ -168,7 +168,7 @@ async def infer(http, system, prompt, images, *, pointing=False, grammar=GRAMMAR
         raise SceneError("本地量化推理服务暂不可用或返回异常") from None
 
 
-async def decide(http, task, scene, turns, real, *, execute=False, replan_delta=False):
+async def decide(http, task, scene, turns, real, *, execute=False, replan_delta=False, pick=None):
     history = [{"code": x["code"], "receipt": x["receipt"]} for x in turns[-6:]]
     grammar = GRAMMAR
     state = {"tcp_m": scene.tcp, "width_m": scene.width,
@@ -177,6 +177,14 @@ async def decide(http, task, scene, turns, real, *, execute=False, replan_delta=
     if scene.regions:
         state["candidate_regions_xyxy_0_1000_unverified"] = scene.regions
     if execute:
+        if pick:
+            state["pick"] = pick
+            state["pick_rule"] = (
+                "Follow the measured pick stage. locate: ground the red block. approach: hover above it "
+                "at hover_m before descending to grasp_m. A newer required_pose_m replaces an old pose. "
+                "Close once only at the grasp point. proof_lift: move_delta vertically +0.025 m only. "
+                "carrying: lift clear, ground the green tin, transfer above its opening, then release. "
+                "released: inspect both images and finish without moving. If unsure finish stuck.")
         state["view_rule"] = (
             "If the requested object or opening is hard to see, call ground for that object. "
             "A missed grounding can request camera repositioning. Never guess a grasp coordinate. "

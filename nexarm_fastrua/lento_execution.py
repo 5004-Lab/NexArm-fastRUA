@@ -64,7 +64,7 @@ class ReviewedMotion:
         self.waiter.set_result(True)
         return True
 
-    async def step(self, scene, action, turn, update):
+    async def step(self, scene, action, turn, update, *, before_commit=None):
         self.check_connection()
         if scene.depth is None or len(scene.tcp) != 3:
             raise SceneError("本轮缺少已配准的深度或有效位姿，未授权运动")
@@ -94,6 +94,8 @@ class ReviewedMotion:
             shared = (scene.depth > 0) & (fresh.depth > 0) & np.isfinite(scene.depth) & np.isfinite(fresh.depth)
             if (shared.mean() < .1 or np.mean(np.abs(fresh.depth[shared]-scene.depth[shared]) > .025) > .04):
                 raise SceneError("可用深度不足或画面已变化，请检查现场并重新推理")
+            if before_commit is not None:
+                await asyncio.to_thread(before_commit, fresh, step)
             self.check_connection()
             update(message="真机运动中，正在等待停稳回执", hardware_motion=True)
             result = await self.request("commit", ticket)

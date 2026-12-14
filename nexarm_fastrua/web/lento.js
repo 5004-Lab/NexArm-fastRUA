@@ -13,6 +13,7 @@ let mode = 'real', selected = '', token = '', busy = false, status, job, robot, 
 let rendered = '', historyStamp = '', marker = null;
 let execute = false, owner = null, confirming = false;
 let instance = '', activeId = null, reconnecting = false;
+let toolStatus = null;
 const live = new Map();
 const samples = [];
 function transfer(files) {
@@ -75,7 +76,9 @@ function environment(next, reset=true) {
 function controls() {
   const block = busy || !status || !!status.active || !!selected;
   const available = ['ready','sleeping'].includes(status?.model);
-  const allowed = !block && !!token && (mode === 'real' || status?.sim);
+  const allowed = !block && !!token && (mode === 'real' ? toolStatus?.tcp_verified === true : status?.sim);
+  $('#tool-check').hidden = mode !== 'real' || !!selected || toolStatus?.tcp_verified === true;
+  set('#tool-check', toolStatus?.notice || '正在读取真机夹持中心核验状态…');
   $('#run').disabled = !allowed || !available;
   $('#preview').disabled = !allowed || execute;
   $('#stop').disabled = !activeId || busy || !token || !!selected;
@@ -156,14 +159,16 @@ function resultText(t) {
   const r = t.receipt;
   const warning = oldBoxWarning(t);
   if (warning) return warning;
-  if (r.unchanged) return r.reason + '\n实测 TCP  ' + mm(r.fresh_tcp_m || r.tcp_m);
+  if (r.grasp_note && !r.error) return r.grasp_note + '\n实测 TCP  ' + mm(r.fresh_tcp_m || r.tcp_m);
+  if (r.unchanged && !r.error) return r.reason + '\n实测 TCP  ' + mm(r.fresh_tcp_m || r.tcp_m);
   if (r.jaw_contact && r.executed && !r.error)
     return '夹爪接触停稳，保持开度 · 夹持状态待画面判断\n实测 TCP  ' + mm(r.fresh_tcp_m || r.tcp_m);
   if (r.error || r.reason || r.refused) {
     const leg = r.segment ? '\n路径段 ' + r.segment + ' / ' + r.segments + ' · 本段目标 ' + mm(r.goal_m) : '';
     const measured = r.tcp_m ? '\n实测 TCP  ' + mm(r.tcp_m) : '';
     const offset = r.error_mm != null ? ' · 偏差 ' + r.error_mm + ' mm' : '';
-    return (r.error || r.reason || r.refused) + leg + measured + offset;
+    const next = r.required_pose_m ? '\n重新规划目标  ' + mm(r.required_pose_m) : '';
+    return (r.error || r.reason || r.refused) + leg + measured + offset + next;
   }
   if (r.executed) return '已停稳 · 实测 TCP ' + mm(r.fresh_tcp_m?.length===3?r.fresh_tcp_m:r.tcp_m) +
     (r.error_mm!=null?'\n位置偏差 ' + r.error_mm + ' mm':'');
@@ -288,7 +293,11 @@ async function poll() {
 }
 async function device() {
   if (mode==='real' && !selected && !document.hidden) {
-    try {robot = await api('real/status');} catch {robot = null;}
+    [robot, toolStatus] = await Promise.all([
+      api('real/status').catch(()=>null),
+      api('lento/readiness').catch(()=>({notice:'夹持中心核验状态不可用，正在重连'}))
+    ]);
+    if (toolStatus.tcp_verified == null && !activeId) reconnecting = true;
     if (status) render();
   }
   setTimeout(device, 2500);

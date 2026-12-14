@@ -20,6 +20,7 @@ from . import ROOT
 from . import lento_policy as policy
 from .lento_container import GreenBox, box_request, green_box
 from .lento_execution import ReviewedMotion, ViewPlanRejected
+from .lento_grasp import RedPick, red_task, refine_red
 from .lento_views import VIEW_COUNT, require_view, view_goals
 from .lento_workspace import outside, reachable_point
 from .lento_scene import SceneError, Simulator, observe, simulator_available
@@ -118,7 +119,7 @@ class LentoJobs:
         self.update(frame=index, cameras=list(scene.images), tcp=scene.tcp, depth=scene.depth is not None,
                     note=scene.reason, camera=scene.camera)
 
-    async def ground_real(self, http, robot, scene, entry, container, opening, is_box):
+    async def ground_real(self, http, robot, scene, entry, container, opening, is_box, pick):
         job = self.current
         motion = self.motion
         query = entry["action"]["arg"]
@@ -130,6 +131,8 @@ class LentoJobs:
                               reference="opening_center_at_rim_height")
             else:
                 result = await policy.ground(http, query, scene, fast=job["fast"])
+                if pick and pick.stage in ("locate","approach"):
+                    result = await asyncio.to_thread(refine_red, scene, result)
                 result = await asyncio.to_thread(reachable_point, scene, result, job["task"])
             if moves:
                 result.update(view_moves=len(moves), fresh_tcp_m=scene.tcp)
@@ -177,8 +180,11 @@ class LentoJobs:
                 decision.update(label=label, goal_m=goal)
                 self.update(phase="action", message=f"取景 {index+1}/{VIEW_COUNT} · {reason}，{label}")
                 try:
-                    result = await motion.step(scene, {"name":"move_pose", "arg":goal},
-                                               job["turn"], self.update)
+                    move = {"name":"move_pose", "arg":goal}
+                    if pick and pick.stage in ("locate","approach"):
+                        move["require_open"] = True
+                    guard = (lambda fresh, step: pick.precommit(fresh, step, container)) if pick else None
+                    result = await motion.step(scene, move, job["turn"], self.update, before_commit=guard)
                 except ViewPlanRejected as exc:
                     # Re-select from the remaining views only on a rejected preflight.
                     decision["rejected"] = str(exc)
@@ -197,6 +203,8 @@ class LentoJobs:
             self.update(phase="ground", message=f"{label}已停稳，重新定位同一目标")
             await recapture()
             moves[-1].update(frame=job["frame"], tcp_m=scene.tcp)
+            if pick:
+                await asyncio.to_thread(pick.after, scene, move, result)
             if await locate():
                 return scene, opening
             visited.append(scene.tcp)
@@ -212,6 +220,10 @@ class LentoJobs:
         try:
             async with AsyncExitStack() as stack:
                 if real:
+                    if self.motion:
+                        readiness = await self.motion.request("readiness", {})
+                        if readiness.get("tcp_verified") is not True:
+                            raise SceneError(readiness.get("notice") or "真机夹爪中心尚未核验")
                     scene = await observe(http, robot, auth)
                     auth = None
                 else:
@@ -220,6 +232,7 @@ class LentoJobs:
                     self.update(task=info["instruction"], success=info["success"], steps=info["step"])
                 self.capture(scene, 0)
                 container = GreenBox() if self.motion and green_box(job["task"]) else None
+                pick = RedPick() if container and red_task(job["task"]) else None
                 opening = measured_frame = None
                 replanned = set()
                 message = "已获取观测，未调用模型"
@@ -235,7 +248,8 @@ class LentoJobs:
                         self.update(regions=scene.regions)
                     self.update(phase="policy", message="正在生成下一步", turn=i+1)
                     entry = await policy.decide(http, job["task"], scene, job["turns"], real,
-                                                execute=job["execute"], replan_delta="long_delta" in replanned)
+                                                execute=job["execute"], replan_delta="long_delta" in replanned,
+                                                pick=pick.prompt() if pick else None)
                     action = entry["action"]
                     name = action["name"]
                     entry["frame"] = job["frame"]
@@ -246,11 +260,15 @@ class LentoJobs:
                         self.update(phase="ground", message="正在定位目标并检查深度")
                         if self.motion:
                             is_box = box_request(action["arg"], job["task"])
+                            if pick and pick.stage in ("proof_lift","released"):
+                                raise SceneError("夹持验证尚未完成或已松爪，不执行额外搜索动作")
                             if is_box and container is None:
                                 container = GreenBox()
                                 measured_frame = job["frame"]
                                 opening = await asyncio.to_thread(container.locate, scene, measured_frame)
-                            scene, opening = await self.ground_real(http, robot, scene, entry, container, opening, is_box)
+                            scene, opening = await self.ground_real(http, robot, scene, entry, container, opening, is_box, pick)
+                            if pick:
+                                pick.grounded(entry["receipt"])
                             measured_frame = job["frame"]
                             if entry["receipt"].get("view_moves"):
                                 replanned.clear()
@@ -258,6 +276,8 @@ class LentoJobs:
                             entry["receipt"] = await policy.ground(http, action["arg"], scene, fast=job["fast"])
                         message = entry["receipt"].get("error", "已返回目标位置")
                     elif name == "finish":
+                        if pick and action["status"] == "success" and pick.stage != "released":
+                            raise SceneError("尚无夹持、提升和盒口松爪的完整回执，不能报告成功")
                         if not real and action["status"] == "success" and not job.get("success"):
                             message = "LIBERO 尚未判定成功，继续检查观测"
                             entry["receipt"] = {"error": "task_not_complete"}
@@ -267,6 +287,10 @@ class LentoJobs:
                         break
                     elif self.motion:
                         feedback = motion_feedback(scene, action)
+                        if pick and not feedback:
+                            feedback = await asyncio.to_thread(pick.before, scene, action, opening, container)
+                            if pick.stage in ("locate","approach") and name != "set_gripper":
+                                action["require_open"] = True
                         if feedback:
                             entry["receipt"] = feedback
                             cause = feedback["replan"]
@@ -284,7 +308,8 @@ class LentoJobs:
                             feedback["fresh_tcp_m"] = scene.tcp
                             continue
                         try:
-                            entry["receipt"] = await self.motion.step(scene, action, i+1, self.update)
+                            guard = (lambda fresh, step: pick.precommit(fresh, step, container)) if pick else None
+                            entry["receipt"] = await self.motion.step(scene, action, i+1, self.update, before_commit=guard)
                         except SceneError as exc:
                             reason = str(exc)
                             if "outside the measured workspace" in reason:
@@ -306,6 +331,8 @@ class LentoJobs:
                         scene = await observe(http, robot, self.motion.headers["Authorization"])
                         self.capture(scene, job["frame"]+1)
                         entry["receipt"]["fresh_tcp_m"] = scene.tcp
+                        if pick:
+                            await asyncio.to_thread(pick.after, scene, action, entry["receipt"])
                         if not unchanged:
                             message = "已执行并重新观测"
                     elif real:
@@ -328,6 +355,8 @@ class LentoJobs:
             self.update(state="stopped", phase="result", pending=None, message=msg, ended=time.time())
             raise
         except SceneError as exc:
+            if job["turns"] and job["turn"] == len(job["turns"]):
+                job["turns"][-1]["receipt"]["error"] = str(exc)
             self.update(state="failed", phase="result", message=str(exc), ended=time.time())
         except Exception:
             logging.exception("Lento run failed")
@@ -411,6 +440,14 @@ class LentoJobs:
                 return reply({"id": self.current["id"]})
             except (SceneError, ValueError, TypeError, RecursionError):
                 return reply({"error": "请检查任务、轮数和仿真参数"}, 400)
+        if request.method == "GET" and op == "readiness":
+            if not console.robot_key:
+                return reply({"tcp_verified":None, "notice":"等待机械臂会话"})
+            try:
+                client = ReviewedMotion(console.http, console.robot, request.headers["Authorization"], console.robot_key)
+                return reply(await client.request("readiness", {}))
+            except SceneError:
+                return reply({"tcp_verified":None, "notice":"未收到机械臂就绪信息，正在重连"})
         if request.method in ("GET", "HEAD") and op in ("status", "frame", "record"):
             identifier = request.query.get("id")
             job = self.records.get(identifier) if identifier else self.current
