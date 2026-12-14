@@ -170,6 +170,7 @@ watch(sort, () => {
     <a href="#results">全部实验</a><a href="#results/stage">6.8　动作阶段预测</a
     ><a href="#results/context">6.9　情境选择</a
     ><a href="#results/intent" aria-current="page">6.10　空间推进预测</a>
+    <a href="#results/audit">6.11　轨迹证据评估</a>
   </nav>
   <section class="prose intent-study">
     <h2>6.10　操作意图引导的空间推进预测</h2>

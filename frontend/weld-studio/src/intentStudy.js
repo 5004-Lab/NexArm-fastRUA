@@ -23,9 +23,9 @@ export const names = {
 }
 export const phases = ['推进', '换向', '停留']
 export const horizons = { 4: '分段预测', 32: '整段预测' }
-export async function loadIntent(split) {
+export async function loadIntent(split, directory = root) {
   if (!Object.hasOwn(splits, split)) throw Error('未知样本集')
-  const res = await fetch(root + split + '.json')
+  const res = await fetch(directory + split + '.json')
   if (!res.ok) throw Error('读取轨迹失败 ' + res.status)
   const d = await res.json()
   if (
@@ -47,7 +47,7 @@ export async function loadIntent(split) {
   return d
 }
 
-export function orderCases(d, h, k, sort) {
+export function orderCases(d, h, k, sort, method = 'intent') {
   const arms = d[h].byWindow
   return d.references
     .map((r, i) => {
@@ -56,7 +56,7 @@ export function orderCases(d, h, k, sort) {
           (total, [x, y], j) => total + Math.hypot(x - r.xy[32 + j][0], y - r.xy[32 + j][1]) / 32,
           0,
         )
-      const e = ade('intent')
+      const e = ade(method)
       return { i, code: r.code, e, gain: ade(k) - e }
     })
     .sort((a, b) =>

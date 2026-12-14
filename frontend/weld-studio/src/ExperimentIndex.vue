@@ -168,6 +168,7 @@ const counts = computed(() => inventory(props.g.rows))
 <template>
   <section class="prose experiment-index">
     <h2>实验总览</h2>
+    <p><a href="#results/audit">6.11　操作轨迹的跨方法评估</a>　卡尔曼滤波、DLinear、PatchTST、Chronos-2，<a href="#results/audit/legacy">光流往返复核</a>。</p>
     <p><a href="#results/intent">6.10　操作意图引导的空间推进预测</a>　比较整段预测和四点更新，逐段核对推进、换向、停留。<a href="#results/intent/legacy">光流复核</a></p>
     <p><a href="#results/context">6.9　情境驱动的经验选择</a>　核对原帧上的偏差，比较整段预测、每四点更新和逐点更新。</p>
     <p><a href="#results/stage">6.8　动作阶段预测实验</a>　检验推进、换向和停留能否改善局部调速。逐窗对比停留时长、发生时刻及运动误差。</p>
