@@ -121,6 +121,7 @@ function focusError() {
       >
       <a :href="root + split + '.csv'" download>逐窗数据 CSV</a>
       <a :href="root + 'motion.zip'" download>训练记录及预测 ZIP</a>
+      <a href="#trajectory/evidence">复核工具端部</a>
       <a v-if="!legacy" href="#results/audit/legacy">核对光流原帧</a
       ><a v-else href="#results/audit">教学测试集</a>
     </div>

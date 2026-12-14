@@ -12,6 +12,7 @@ import {
 import { studio, load, poll, recent, videoNo, url } from './research.js'
 import { compareVideo } from './videoNumbers.js'
 import Video from './Video.vue'
+const ToolEvidence = defineAsyncComponent(() => import('./ToolEvidence.vue'))
 const MotionAudit = defineAsyncComponent(() => import('./MotionAudit.vue'))
 const IntentStudy = defineAsyncComponent(() => import('./IntentStudy.vue'))
 const ContextStudy = defineAsyncComponent(() => import('./ContextStudy.vue'))
@@ -33,7 +34,7 @@ const essays = {
   conclusion: '结论',
 }
 const endPages = { discussion: '7　讨论', conclusion: '8　结论' }
-const anchors = { case: '6.1　案例分析', ablation: '6.2　消融实验', comparison: '6.3　对比实验', direction: '6.4　方向校正实验', retrieval: '6.5　经验检索实验', corpus: '6.6　教学视频独立评估', phase: '6.7　相位对齐实验', stage: '6.8　动作阶段预测实验', context: '6.9　情境驱动的经验选择', intent: '6.10　操作意图引导的空间推进预测', audit: '6.11　操作轨迹的跨方法评估' }
+const anchors = { case: '6.1　案例分析', ablation: '6.2　消融实验', comparison: '6.3　对比实验', direction: '6.4　方向校正实验', retrieval: '6.5　经验检索实验', corpus: '6.6　教学视频独立评估', phase: '6.7　相位对齐实验', stage: '6.8　动作阶段预测实验', context: '6.9　情境驱动的经验选择', intent: '6.10　操作意图引导的空间推进预测', audit: '6.11　操作轨迹的跨方法评估', evidence: '6.12　工具端部定位复核' }
 
 const modules = [
   ['操作辨识', 'recognition', 'trajectory', 'techniques'],
@@ -386,7 +387,11 @@ onErrorCaptured((e) => {
             >模块方法</a
           >
         </div>
-        <p v-if="stepNotes[topic]" class="step-purpose">{{ stepNotes[topic] }}</p>
+        <nav v-if="topic==='trajectory'" class="trial-tabs" aria-label="观测方法">
+          <a href="#trajectory/evidence" :aria-current="subsection==='evidence'?'page':null">端部观测复核</a>
+          <a href="#trajectory" :aria-current="subsection!=='evidence'?'page':null">首帧光流轨迹</a>
+        </nav>
+        <p v-if="stepNotes[topic] && subsection!=='evidence'" class="step-purpose">{{ stepNotes[topic] }}</p>
         <nav v-if="teachingPage" class="trial-tabs" aria-label="研究批次">
           <a :href="'#' + topic" :aria-current="subsection === 'all' ? 'page' : null">{{ topic === 'net' ? '教学原片' : '阶段预测' }}</a>
           <a v-if="topic !== 'net'" :href="'#' + topic + '/phase'" :aria-current="subsection==='phase'?'page':null">相位对齐</a>
@@ -442,6 +447,7 @@ onErrorCaptured((e) => {
           </div>
           <Video v-if="library && studio.overview.clips.length" :key="route" :tracking="false" />
           <TeachingStudy v-else-if="teachingPage && subsection !== 'pilot'" :initial="teachingPage" :phase="topic!=='net' && subsection==='phase'" :stage="topic!=='net' && subsection==='all'" :key="topic+subsection" />
+          <ToolEvidence v-else-if="(isExperiment || topic==='trajectory') && subsection==='evidence'" :key="topic" :experiment="isExperiment" />
           <MotionAudit v-else-if="isExperiment && subsection==='audit'" />
           <IntentStudy v-else-if="isExperiment && subsection==='intent'" />
           <ContextStudy v-else-if="isExperiment && subsection==='context'" />
