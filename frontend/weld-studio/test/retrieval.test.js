@@ -4,6 +4,7 @@ import {
   arms,
   metrics,
   summarise,
+  phaseSubsets,
   compare,
   validStudy,
   retrievalAgreement,
@@ -20,6 +21,62 @@ test('retrieval agreement pools within the original source before averaging', ()
         { labels: { 节律特征: 'high' }, weight: row.code === 2 ? 0.75 : 0.25 },
       ]
   assert.equal(retrievalAgreement(d, 'rhythm', 'real'), 50)
+})
+
+test('phase report requires one matched rotation run per seed and replayed inputs', () => {
+  const d = fixture()
+  Object.assign(d, {
+    schema: 'teaching-phase-v1',
+    freeze: 'set',
+    fullLock: 'all',
+    pilot: 'pilot',
+    partition: 'test',
+    paired: Object.fromEntries(
+      Object.keys(metrics).map((k) => [k, { noRotation: {}, previous: {} }]),
+    ),
+    rotationRuns: d.seeds.map((seed) => ({
+      seed,
+      group: 'no_rotation',
+      checkpoint: 'off-' + seed,
+    })),
+  })
+  assert.throws(() => validStudy(d, 'phase'))
+  for (const run of d.runs.filter((v) => v.arm === 'real'))
+    for (const r of run.rows) {
+      r.noRotation = r.previous = r.metrics
+      r.comparison = { guide: Array(32), original: Array(32), without: { signal: Array(33) } }
+      r.retrieved = Array.from({ length: 3 }, () => ({ phase: { gain: 0.25 } }))
+    }
+  assert.equal(validStudy(d, 'phase').partition, 'test')
+  assert.equal(summarise(d, true, 'noRotation').real.ade.avg, 6)
+  const rows = exportRows(d)
+  assert.ok(rows.every((r) => r.length === rows[0].length))
+  assert.ok(rows[0].includes('noRotation_ade'))
+  d.rotationRuns[1].seed = d.rotationRuns[0].seed
+  assert.throws(() => validStudy(d, 'phase'))
+})
+
+test('phase subsets group by support and reference duration without counting seeds twice', () => {
+  const d = fixture()
+  for (const r of d.references) r.style = { dwell: r.code / 2 }
+  for (const run of d.runs.filter((v) => v.arm === 'real'))
+    for (const r of run.rows) {
+      r.retrieved = [{ phase: { gain: 1 } }]
+      r.style = { dwell: r.code }
+      r.noRotation = r.metrics
+    }
+  const rows = phaseSubsets(d, true)
+  assert.deepEqual(
+    rows.map((r) => [r.sources, r.count]),
+    [
+      [2, 3],
+      [1, 1],
+      [2, 2],
+    ],
+  )
+  assert.equal(rows[0].pred, 1.25)
+  assert.deepEqual(rows[0].errors[0], [6, 6])
+  assert.equal(phaseSubsets(d, false)[0].pred, 1)
 })
 
 function fixture() {

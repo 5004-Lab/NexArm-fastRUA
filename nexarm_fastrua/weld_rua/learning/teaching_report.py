@@ -11,7 +11,7 @@ from ..files import digest, read, save
 from .state_retrieval import ARMS
 
 
-def paired(runs, refs):
+def paired(runs, refs, controls=("shuffled", "none")):
     # Pair per original first, e.g. runs, windows and seeds are not independent
     # draws from the population of videos.
     videos = sorted({r["source"] for r in refs})
@@ -21,7 +21,7 @@ def paired(runs, refs):
     result = {}
     for metric in runs[0]["rows"][0]["metrics"]:
         means = {}
-        for arm in ARMS:
+        for arm in ("real", *controls):
             values = np.array(
                 [
                     [q["metrics"][metric] for q in v["rows"]]
@@ -31,7 +31,7 @@ def paired(runs, refs):
             )
             means[arm] = mask @ values.mean(0)
         result[metric] = {}
-        for arm in ("shuffled", "none"):
+        for arm in controls:
             gains = means[arm] - means["real"]
             low, high = np.percentile(gains[draws].mean(axis=1), [2.5, 97.5])
             result[metric][arm] = {
@@ -44,17 +44,17 @@ def paired(runs, refs):
     return result
 
 
-def report(root, out, fold):
+def checked_evaluation(root, fold, corpus):
     data = read(root / "study" / (fold + "-evaluation.json"))
     lock = read(root / "study/locked.json")
     if (
         data["freeze"] != digest(root / "study/locked.json")
         or data["partition"] != fold
-        or data["graph"] != digest(root / "corpus/graph.json")
+        or data["graph"] != digest(corpus / "graph.json")
     ):
         raise ValueError("Study lock mismatch")
     refs = data["references"]
-    graph = read(root / "corpus/graph.json")
+    graph = read(corpus / "graph.json")
     if [r["code"] for r in refs] != [
         r["code"] for r in graph["rows"] if r["split"] == fold
     ]:
@@ -83,7 +83,12 @@ def report(root, out, fold):
                     and (train[a] == train[b] or run["assignment"][a] != b)
                 ):
                     raise ValueError("Incorrect routing")
-    data["paired"] = paired(data["runs"], refs)
+    return data
+
+
+def report(root, out, fold):
+    data = checked_evaluation(root, fold, root / "corpus")
+    data["paired"] = paired(data["runs"], data["references"])
     save(out / (fold + ".json"), data)
 
 

@@ -10,10 +10,22 @@ export const metrics = {
 }
 export const mean = (xs) => xs.reduce((s, x) => s + x, 0) / xs.length
 export function validStudy(d, version) {
-  const teaching = version === 'v3'
+  const phase = version === 'phase'
+  const teaching = version === 'v3' || phase
   if (
-    d.schema !== (teaching ? 'teaching-v3' : 'retrieval-' + version) ||
+    d.schema !==
+      (phase ? 'teaching-phase-v1' : teaching ? 'teaching-v3' : 'retrieval-' + version) ||
     !d.finished ||
+    (phase &&
+      (!d.fullLock ||
+        !d.pilot ||
+        d.rotationRuns?.length !== d.seeds.length ||
+        d.rotationRuns.some((r) => !r.checkpoint || r.group !== 'no_rotation') ||
+        new Set(d.rotationRuns.map((r) => r.seed)).size !== d.seeds.length ||
+        d.seeds.some((s) => !d.rotationRuns.some((r) => r.seed === s)) ||
+        Object.keys(metrics).some(
+          (k) => !d.paired?.[k]?.noRotation || !d.paired?.[k]?.previous,
+        ))) ||
     (teaching
       ? !d.freeze || !d.paired || !['test', 'validation'].includes(d.partition)
       : d.replay?.windows !== d.seeds.length * d.validation * Object.keys(arms).length) ||
@@ -35,8 +47,17 @@ export function validStudy(d, version) {
           (r, i) =>
             r.code !== d.references[i].code ||
             r.pred.length !== 32 ||
+            (phase &&
+              arm === 'real' &&
+              (r.comparison?.guide?.length !== 32 ||
+                r.comparison.original?.length !== 32 ||
+                r.comparison.without?.signal?.length !== 33 ||
+                r.retrieved.some((t) => !Number.isFinite(t.phase?.gain)))) ||
             Object.keys(metrics).some(
               (k) =>
+                (phase &&
+                  arm === 'real' &&
+                  (!Number.isFinite(r.noRotation?.[k]) || !Number.isFinite(r.previous?.[k]))) ||
                 !Number.isFinite(r.metrics[k]) ||
                 !Number.isFinite(r.masked[k]) ||
                 (arm === 'real' &&
@@ -49,11 +70,55 @@ export function validStudy(d, version) {
     }
   return d
 }
+// Group on observed support or on reference duration for post-hoc diagnostics only.
+export function phaseSubsets(study, macro) {
+  const runs = study.runs.filter((r) => r.arm === 'real')
+  const supported = runs[0].rows.map((r) => r.retrieved.some((x) => x.phase.gain > 0))
+  const groups = [
+    ['启用横向参考', (ref, i) => supported[i]],
+    ['未启用横向参考', (ref, i) => !supported[i]],
+    ['示范停留 < 0.5 s', (ref) => ref.style.dwell < 0.5],
+    ['示范停留 ≥ 0.5 s', (ref) => ref.style.dwell >= 0.5],
+  ]
+  return groups.flatMap(([label, accept]) => {
+    const indices = study.references
+      .map((ref, i) => i)
+      .filter((i) => accept(study.references[i], i))
+    if (!indices.length) return []
+    const buckets = new Map()
+    for (const i of indices) {
+      const id = study.references[i].source
+      if (!buckets.has(id)) buckets.set(id, [])
+      buckets.get(id).push(i)
+    }
+    const pool = (read) => {
+      const value = (i) => mean(runs.map((r) => read(r.rows[i], study.references[i])))
+      return macro
+        ? mean([...buckets.values()].map((xs) => mean(xs.map(value))))
+        : mean(indices.map(value))
+    }
+    return [
+      {
+        label,
+        count: indices.length,
+        sources: buckets.size,
+        errors: ['amplitude', 'frequency', 'dwell'].map((k) =>
+          ['metrics', 'noRotation'].map((key) => pool((r) => r[key][k])),
+        ),
+        ref: pool((r, ref) => ref.style.dwell),
+        pred: pool((r) => r.style.dwell),
+      },
+    ]
+  })
+}
+
 export function summarise(d, macro = false, field = 'metrics') {
   const keys = d.references.map((r) => r.source)
   const groups = [...new Set(keys)]
   const result = {}
-  for (const arm of field === 'pathOnly' || field === 'guideOnly' ? ['real'] : Object.keys(arms)) {
+  for (const arm of ['pathOnly', 'guideOnly', 'noRotation', 'previous'].includes(field)
+    ? ['real']
+    : Object.keys(arms)) {
     const runs = d.seeds.map((seed) => d.runs.find((r) => r.arm === arm && r.seed === seed))
     const cols = (result[arm] = {})
     for (const k of Object.keys(metrics)) {
@@ -96,6 +161,7 @@ export function retrievalAgreement(d, field, arm) {
 
 export function exportRows(d) {
   const keys = Object.keys(metrics)
+  const extra = d.rotationRuns ? ['noRotation', 'previous'] : []
   return [
     [
       'schema',
@@ -107,6 +173,8 @@ export function exportRows(d) {
       ...keys.map((k) => 'masked_' + k),
       ...keys.map((k) => 'path_only_' + k),
       ...keys.map((k) => 'guide_only_' + k),
+      ...extra.flatMap((c) => keys.map((k) => c + '_' + k)),
+      ...(d.rotationRuns ? ['rotation_control_checkpoint'] : []),
       'response',
       'checkpoint_sha256',
     ],
@@ -121,6 +189,10 @@ export function exportRows(d) {
         ...keys.map((k) => r.masked[k]),
         ...keys.map((k) => r.pathOnly?.[k] ?? ''),
         ...keys.map((k) => r.guideOnly?.[k] ?? ''),
+        ...extra.flatMap((c) => keys.map((k) => r[c]?.[k] ?? '')),
+        ...(d.rotationRuns
+          ? [run.arm === 'real' ? d.rotationRuns.find((z) => z.seed === run.seed).checkpoint : '']
+          : []),
         r.response,
         run.checkpoint,
       ]),

@@ -7,6 +7,7 @@ import { sections } from './methodBank.js'
 const LibraryAudit = defineAsyncComponent(() => import('./LibraryAudit.vue'))
 const props = defineProps({ id: String, number: String, steps: Array })
 const m = String.raw
+const rotationFormula = m`\Delta\phi_i=\operatorname{wrap}(\phi_q-\phi_i),\quad r(t)=\sum_{i=1}^3 w_i c_i A_i^{*}\big[\cos(2\pi f_q t+\phi_i+\Delta\phi_i)-\cos(\phi_i+\Delta\phi_i)\big]`
 const gateFormula = String.raw`w=\frac{\max(0,\langle U,V\rangle_F)}{\|U\|_F^2+\|V\|_F^2},\qquad \widehat Y=p_{32}+(1-w)U+wV`
 const methods = {
   perception: [
@@ -115,6 +116,12 @@ const schema = [
       </section>
       <p v-if="id === 'discovery'">在<a href="#results/corpus">教学视频实验</a>中，节律标签取决于横向极值的显著性和稳定性。至少检测到四个有效极值，再检查同相极值间隔的变异系数、主频附近的能量占比及周期估计的一致性。满足周期要求后，才以 0.65 Hz 区分高低频。持续低速段和直进程度用于区分间歇停留、连续推进及非周期调节。每条关系保留其训练窗口编号。</p>
       <template v-if="id === 'generation'">
+        <h3>观测相位驱动的动作合成</h3>
+        <p>以观测末点为时间零点，联合拟合线性漂移及正余弦分量。当前轨迹的前 32 点给出主频 f<sub>q</sub> 和相位 φ<sub>q</sub>。从训练图谱中检索三段示范，分别估计其主相位 φ<sub>i</sub>，将方向不同的横向摆动旋转到同一衔接相位。</p>
+        <div class="equation"><div class="math" v-html="math(rotationFormula)"></div></div>
+        <p>检索权重 w<sub>i</sub> 表示操作状态的相似度。周期权重 c<sub>i</sub> 由双方的拟合质量、振幅及频率差决定。示范振幅 A<sub>i</sub><sup>*</sup> 限定为当前振幅的 0.45 至 1.65 倍。减去零时刻的值使衔接位移为零。周期依据不足时，相应示范的横向贡献为零。</p>
+        <p>将合成参考送入逐点门控解码器，平滑去趋势的横移分量，并对摆幅低估和节律偏差增加损失。<a href="#results/phase">相位消融</a>另行训练旋转角固定为零的模型，保留频率匹配和幅值处理。</p>
+        <h3>状态检索基线</h3>
         <p>在<a href="#results/corpus">跨原片实验</a>中，先从观测前缀提取速度、幅频、驻留和运动基元分布，再用邻域内的关系重合度及转移相似性重排候选。取三个不同训练来源中的局部动作作为解码参考。打乱组保留检索键，将对应的关系、转移统计和动作参考整体交换到不同原片。通过横向四分位距损失和逐步位移损失，分别监督摆幅和动作变化。</p>
         <p>
           在<a href="#results/retrieval">状态检索实验</a>中，模型根据前 32 个观测点估计局部运动方向、速度和状态转移分布，排除同源示范，按相似度和图邻域支持度选出三条经验路径。

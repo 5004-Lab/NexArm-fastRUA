@@ -168,6 +168,7 @@ const counts = computed(() => inventory(props.g.rows))
 <template>
   <section class="prose experiment-index">
     <h2>实验总览</h2>
+    <p><a href="#results/phase">6.7　相位对齐实验</a>　真实图谱、打乱图谱、无图谱及关闭相位旋转的独立重训。对照原始检索，分析摆幅偏差、换向频率和位置误差。</p>
     <p><a href="#results/corpus">6.6　教学视频独立评估</a>　按教学原片隔离训练、验证和测试。查看窗口筛选、训练图谱、跨原片打乱对照和输入消融。</p>
     <p><a href="#results/retrieval">6.5　经验检索实验</a>　真实图谱、打乱图谱、无图谱各自训练。两轮共 30 次训练单独报告，按原片或窗口汇总。</p>
     <p>

@@ -9,7 +9,8 @@ import { arms, metrics, mean, summarise, compare, validStudy, exportRows } from 
 
 const props = defineProps({ study: Object })
 const emit = defineEmits(['inspect'])
-const fig = props.study ? '6.6' : '6.5'
+const phase = !!props.study?.rotationRuns
+const fig = phase ? '6.7' : props.study ? '6.6' : '6.5'
 const versions = { v2: '节律检索', v1: '轨迹检索' }
 const records = shallowRef({}),
   issues = ref({}),
@@ -206,7 +207,8 @@ const method = computed(() =>
     ><a href="#results/ablation">6.2　消融实验</a><a href="#results/comparison">6.3　对比实验</a
     ><a href="#results/direction">6.4　方向校正实验</a
     ><a href="#results/retrieval" aria-current="page">6.5　经验检索实验</a
-    ><a href="#results/corpus">6.6　教学视频独立评估</a>
+    ><a href="#results/corpus">6.6　教学视频独立评估</a
+    ><a href="#results/phase">6.7　相位对齐实验</a>
   </nav>
   <section class="prose retrieval">
     <div class="agent-row">
@@ -238,7 +240,7 @@ const method = computed(() =>
       <h2>对比实验　状态检索的预测收益</h2>
       <p v-if="study">
         检索库来自 {{ d.trainSources }} 部教学原片的 {{ d.train }} 个训练窗口。当前{{
-          d.partition === 'test' ? '独立测试' : '验证'
+          d.partition === 'test' ? (phase ? '留出复验' : '独立测试') : '验证'
         }}集来自 {{ sourceCount }} 部原片，共 {{ d.validation }} 个窗口。每组训练
         {{ d.seeds.length }} 次，依据验证损失选轮次，冻结权重后评估。
       </p>
@@ -403,6 +405,7 @@ const method = computed(() =>
           {{ fmt(target.times[63]) }} s</span
         >
       </div>
+      <slot name="phase-example" :obs="target" :sample="samples[0]" :seed="seed" />
       <div class="study-scroll">
         <table class="research-table">
           <thead>
@@ -503,11 +506,12 @@ const method = computed(() =>
           </tbody>
         </table>
       </div>
-      <p v-if="study && d.partition === 'test' && macro">
+      <p v-if="study && !phase && d.partition === 'test' && macro">
         固定真实图谱组权重时，两路输入全开、只保留路径向量、只保留动作参考、同时关闭时的频率误差依次为
         0.535、0.522、0.530、0.517 Hz。关闭两路后频率误差下降，路程误差却从 4.965 增至 5.183
         %D。当前经验输入主要改变了移动总量，对换向时机的复现仍有偏差。
       </p>
+      <slot name="channels" :macro="macro" />
       <p v-if="study" class="note">
         动作参考由检索得到。单通道消融衡量固定权重对输入的依赖，独立训练的无图模型用于评价总体收益。
       </p>

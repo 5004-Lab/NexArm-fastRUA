@@ -8,16 +8,26 @@ import Plate from './Plate.vue'
 import MatrixPlot from './MatrixPlot.vue'
 import ForceGraph from './ForceGraph.vue'
 import RetrievalStudy from './RetrievalStudy.vue'
-const props = defineProps({ initial: String })
+import PhaseOverview from './PhaseOverview.vue'
+import PhaseExample from './PhaseExample.vue'
+const props = defineProps({ initial: String, phase: Boolean })
+const labels = { ...arms, noRotation: '关闭相位旋转', previous: '上轮真实图谱' }
+const sectionNumber = props.phase ? '6.7' : '6.6'
+const totalModels = props.phase ? 20 : 15
+const phaseBase = root + 'static/teaching-phase-01/'
 const base = root + 'static/teaching-state-01/'
 const tabs = {
   data: '原片筛选',
   graph: '经验图谱',
   train: '模型训练',
   validation: '验证集',
-  test: '独立测试集',
+  test: props.phase ? '留出集复验' : '独立测试集',
 }
-const splits = { train: '训练集', validation: '验证集', test: '独立测试集' }
+const splits = {
+  train: '训练集',
+  validation: '验证集',
+  test: props.phase ? '留出复验集' : '独立测试集',
+}
 const stages = {
   ...splits,
   no_operation: '缺少操作画面',
@@ -41,8 +51,8 @@ const msg = ref(''),
   measure = ref('frequency')
 let timer,
   disposed = false
-const get = async (name) => {
-  const r = await fetch(base + name + '.json' + (name === 'index' ? '?t=' + Date.now() : ''), {
+const get = async (name, dir = base) => {
+  const r = await fetch(dir + name + '.json' + (name === 'index' ? '?t=' + Date.now() : ''), {
     cache: 'no-store',
   })
   if (!r.ok) throw Error('无法读取 ' + name + ' (' + r.status + ')')
@@ -54,10 +64,17 @@ async function loadSection(f) {
   pending.add(f)
   msg.value = ''
   try {
-    const report = validStudy(await get(f), 'v3')
+    const report = validStudy(
+      await get(f, props.phase ? phaseBase : base),
+      props.phase ? 'phase' : 'v3',
+    )
     if (report.partition !== f) throw Error('评估集不匹配')
     const other = results.value[f === 'test' ? 'validation' : 'test']
-    if (other && other.freeze !== report.freeze) throw Error('评估权重不一致，请刷新页面')
+    if (
+      other &&
+      (other.freeze !== report.freeze || (props.phase && other.fullLock !== report.fullLock))
+    )
+      throw Error('评估权重不一致，请刷新页面')
     results.value = { ...results.value, [f]: report }
   } catch (e) {
     if (section.value === f) msg.value = e.message
@@ -73,9 +90,15 @@ function selectSection(f) {
 async function refresh() {
   try {
     const s = await get('index')
+    if (props.phase) {
+      const phaseStatus = await get('index', phaseBase)
+      Object.assign(s, phaseStatus, { archive: phaseStatus.archive })
+    }
     const first = !status.value
     if (s.graphReady && !graph.value) {
-      const [g, ledger, rows] = await Promise.all(['prior', 'sources', 'windows'].map(get))
+      const [g, ledger, rows] = await Promise.all(
+        ['prior', 'sources', 'windows'].map((name) => get(name)),
+      )
       sources.value = ledger
       windows.value = rows
       graph.value = g
@@ -87,6 +110,8 @@ async function refresh() {
       section.value =
         props.initial === 'test' && !s.completed.includes('test') ? 'train' : props.initial
     } else if (first && s.completed.includes('test')) section.value = 'test'
+    if (first && props.phase && !s.completed.includes('test') && !props.initial)
+      section.value = 'train'
     msg.value = ''
     await loadSection(section.value)
   } catch (e) {
@@ -103,7 +128,7 @@ const progress = computed(() =>
   status.value.completed.includes('test')
     ? '独立评估已完成'
     : status.value.current
-      ? '三组训练及评估'
+      ? '模型训练及评估'
       : status.value.graphReady
         ? '视觉编码'
         : '原片筛选及轨迹质检',
@@ -234,9 +259,9 @@ const curves = computed(() => {
     integer: true,
     lines: active.map((x) =>
       series(
-        arms[x.arm],
+        labels[x.arm],
         x[k].map((v, i) => [i + 1, v]),
-        Object.keys(arms).indexOf(x.arm),
+        Object.keys(labels).indexOf(x.arm),
       ),
     ),
   }))
@@ -303,7 +328,8 @@ const bands = computed(() => study.value?.paired[measure.value])
 <template>
   <nav v-if="!initial || initial === 'data'" class="trial-tabs" aria-label="实验分类">
     <a href="#results">全部实验</a><a href="#results/retrieval">6.5　经验检索实验</a
-    ><a href="#results/corpus" aria-current="page">6.6　教学视频独立评估</a>
+    ><a href="#results/corpus" :aria-current="!phase ? 'page' : null">6.6　教学视频独立评估</a
+    ><a href="#results/phase" :aria-current="phase ? 'page' : null">6.7　相位对齐实验</a>
   </nav>
   <section class="prose teaching-study">
     <p v-if="msg" role="alert">{{ msg }}</p>
@@ -322,9 +348,11 @@ const bands = computed(() => study.value?.paired[measure.value])
           {{ text }}
         </button>
         <a
-          v-if="status.completed.includes('test')"
+          v-if="status.completed.includes('test') && (!phase || status.archive)"
           class="textbtn"
-          :href="base + 'Weld-RUA-teaching-study.zip'"
+          :href="
+            phase ? phaseBase + 'Weld-RUA-phase-study.zip' : base + 'Weld-RUA-teaching-study.zip'
+          "
           download
           >下载结果包</a
         >
@@ -334,11 +362,11 @@ const bands = computed(() => study.value?.paired[measure.value])
         >　原片扫描 {{ status.scanned }} / {{ status.total }}　窗口质检
         {{ status.screened }} 部　入选候选 {{ status.candidates }} 段
         <span v-if="status.current"
-          >　{{ arms[status.current.arm] }} · 种子 {{ status.current.seed }} · 第
+          >　{{ labels[status.current.arm] }} · 种子 {{ status.current.seed }} · 第
           {{ status.current.epoch }} 轮</span
         ><progress
           :value="status.current ? (status.runs || []).length : status.screened"
-          :max="status.current ? 15 : status.total"
+          :max="status.current ? totalModels : status.total"
         />
       </div>
       <template v-if="section === 'data'">
@@ -552,41 +580,56 @@ const bands = computed(() => study.value?.paired[measure.value])
         <Pane v-if="component" title="运动基元转移" name="posterior" graphic
           ><MatrixPlot :chart="transitions" :decimals="2" /><template #caption
             >Fig.
-            6.6d　当前训练窗口中各状态间的预期转移次数，行表示起始状态，列表示后继状态。</template
+            {{
+              sectionNumber
+            }}d　当前训练窗口中各状态间的预期转移次数，行表示起始状态，列表示后继状态。</template
           ></Pane
         >
         <Pane title="操作模式的节律分布" name="rhythm-count" graphic
           ><MatrixPlot :chart="distribution" integer /><template #caption
-            >Fig. 6.6e　{{
+            >Fig. {{ sectionNumber }}e　{{
               splits[fold]
             }}中的入选窗口数。形态证据不充分时保留周期摆动或间歇调整的粗粒度标签。</template
           ></Pane
         >
       </template>
       <template v-else-if="section === 'train'">
-        <h2>按原片隔离的连续预测</h2>
-        <p>
-          模型读取观测前缀内的图像和前 32
-          个轨迹点，按当前速度、节律和状态转移召回三部不同训练原片中的示范。路径向量加入注意力层，局部参考位移进入逐点门控解码器。训练目标加入横向四分位距误差和逐点速度误差。
-        </p>
-        <p>
-          每个随机种子下三组采用相同初始化和批次顺序，分别更新末层低秩适配器及连续解码器。每轮记录验证损失，在
-          20 轮中选择验证损失最低的权重。所有模型锁定后才评估独立测试集。<span
-            v-if="status.completed.includes('test')"
-            >15 份模型均在第 4–11 轮达到最小验证损失，平均值为 1.848，第 20 轮升至 1.919。</span
-          >
-        </p>
+        <template v-if="phase">
+          <h2>相位条件下的连续动作生成</h2>
+          <p>
+            用观测前 32
+            点确定当前摆动的主频和相位。对三条训练示范分别估计横向谐波，在衔接点旋转到当前相位，再按匹配权重和周期可信度合成动作参考。周期证据不足时关闭对应的横向参考。
+          </p>
+          <p>
+            真实、打乱、无图三组共享平滑解码器、幅度损失和节律损失。额外一组只关闭相位旋转，保留同一批示范及频率匹配。每组五个种子，每次训练
+            20 轮，按验证损失选轮，锁定权重后评估。复用 6.6 的留出原片。
+          </p>
+        </template>
+        <template v-else>
+          <h2>按原片隔离的连续预测</h2>
+          <p>
+            模型读取观测前缀内的图像和前 32
+            个轨迹点，按当前速度、节律和状态转移召回三部不同训练原片中的示范。路径向量加入注意力层，局部参考位移进入逐点门控解码器。训练目标加入横向四分位距误差和逐点速度误差。
+          </p>
+          <p>
+            每个随机种子下三组采用相同初始化和批次顺序，分别更新末层低秩适配器及连续解码器。每轮记录验证损失，在
+            20 轮中选择验证损失最低的权重。所有模型锁定后才评估独立测试集。<span
+              v-if="status.completed.includes('test')"
+              >15 份模型均在第 4–11 轮达到最小验证损失，平均值为 1.848，第 20 轮升至 1.919。</span
+            >
+          </p>
+        </template>
         <div class="row">
           <label
             >种子
             <select v-model="seed">
               <option v-for="s in [17, 29, 42, 73, 101]" :value="s">{{ s }}</option>
             </select></label
-          ><span>已保存 {{ status.runs?.length || 0 }} / 15 份权重</span>
+          ><span>已保存 {{ status.runs?.length || 0 }} / {{ totalModels }} 份权重</span>
         </div>
         <Pane v-if="curves[0].lines.length" title="训练收敛" name="training" graphic
           ><Plate :panels="curves" :columns="2" /><template #caption
-            >Fig. 6.6f　种子 {{ seed }}，各组采用相同的组合目标。</template
+            >Fig. {{ sectionNumber }}f　种子 {{ seed }}，各组采用相同的组合目标。</template
           ></Pane
         >
         <div v-if="status.runs?.length" class="study-scroll">
@@ -602,7 +645,7 @@ const bands = computed(() => study.value?.paired[measure.value])
             </thead>
             <tbody>
               <tr v-for="r in status.runs">
-                <th>{{ arms[r.arm] }}</th>
+                <th>{{ labels[r.arm] }}</th>
                 <td>{{ r.seed }}</td>
                 <td>{{ r.epoch }}</td>
                 <td>{{ fmt(r.validationLoss[r.epoch - 1], 4) }}</td>
@@ -615,9 +658,28 @@ const bands = computed(() => study.value?.paired[measure.value])
       <p v-else-if="!study && !msg" role="status">正在读取逐窗预测…</p>
       <template v-else-if="study">
         <RetrievalStudy :key="section" :study="study" @inspect="inspect">
-          <template #interpretation>
+          <template #phase-example="slot">
+            <PhaseExample v-if="phase" v-bind="slot" />
+          </template>
+          <template #channels="{ macro }">
+            <p v-if="phase && macro && study.partition === 'test'">
+              固定权重时，关闭路径向量使停留误差从 0.536 降至 0.512 s，同时低速错时率从 34.43% 降至
+              33.44%。只关闭动作参考时停留误差升至 0.542
+              s。路径向量对停留预测可能有干扰，仍需单独重训验证。
+            </p>
+          </template>
+          <template #interpretation="{ macro }">
+            <PhaseOverview v-if="phase" :study="study" :macro="macro" />
             <h2>跨原片的收益是否稳定？</h2>
-            <p v-if="study.partition === 'validation'">
+            <p v-if="phase">
+              以下区间固定按原片等权计算，未校正多重比较。上一轮还使用了不同的解码器和损失，关闭旋转重训用于分离旋转的贡献。
+              <span v-if="study.partition === 'test'"
+                >相对无图组，平均位置误差下降 1.16%，仅半数原片改善。终点误差下降
+                3.16%，但对打乱图谱的优势不确定。停留误差增加
+                12.03%，五个种子均退化。相对关闭旋转组，七个差值的区间均包含零。</span
+              >
+            </p>
+            <p v-else-if="study.partition === 'validation'">
               本组原片用于选取权重。相比无图组，真实图谱在验证集的路程误差降低
               10.51%，但位置、摆幅、频率和停留时长误差均未下降。独立测试集另行报告。
             </p>
@@ -646,7 +708,7 @@ const bands = computed(() => study.value?.paired[measure.value])
                 </thead>
                 <tbody>
                   <tr v-for="(b, k) in bands">
-                    <th>{{ arms[k] }}</th>
+                    <th>{{ labels[k] }}</th>
                     <td>{{ fmt(b.delta, 5) }}</td>
                     <td>[{{ fmt(b.lo, 5) }}, {{ fmt(b.hi, 5) }}]</td>
                     <td>{{ b.wins }} / {{ b.n }}</td>
@@ -661,10 +723,12 @@ const bands = computed(() => study.value?.paired[measure.value])
               <MatrixPlot :chart="agreement" :decimals="2" label="同类示范的检索权重 / %" />
               <template #caption
                 >Fig.
-                6.6g　将三条检索路径中与目标同类的权重相加，按原片等权汇总。整窗标签仅用于事后核对。该指标衡量检索关联性，不代表动作生成精度。</template
+                {{
+                  sectionNumber
+                }}g　将三条检索路径中与目标同类的权重相加，按原片等权汇总。整窗标签仅用于事后核对。该指标衡量检索关联性，不代表动作生成精度。</template
               >
             </Pane>
-            <p v-if="study.partition === 'test'">
+            <p v-if="!phase && study.partition === 'test'">
               在自动标签下，真实图谱比打乱组给同类模式多分配 19.42 个百分点的权重，给同类节律多分配
               13.99 个百分点。分组查看时，高频往复的频率误差低于无图组，间歇停留和非周期调节则更高。
             </p>

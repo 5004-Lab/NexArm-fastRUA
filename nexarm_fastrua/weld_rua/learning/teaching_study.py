@@ -80,21 +80,23 @@ def mini(tensors, idx):
 
 
 @torch.no_grad()
-def evaluate_loss(net, data):
+def evaluate_loss(net, data, criterion=objective):
     total = 0.0
     net.eval()
     size = len(data[0])
     for start in range(0, size, BATCH):
         *args, y, limit = mini(data, slice(start, start + BATCH))
-        total += float(objective(net(*args), y, limit)) * len(y)
+        total += float(criterion(net(*args), y, limit)) * len(y)
     return total / size
 
 
-def fit(base, out, mem, visual, train, val, arm, seed):
+def fit(
+    base, out, mem, visual, train, val, arm, seed, *, policy=Policy, criterion=objective
+):
     start = time.time()
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
-    net = Policy(base, mem.features.shape[1] + 1).cuda()
+    net = policy(base, mem.features.shape[1] + 1).cuda()
     pars = {k: v for k, v in net.named_parameters() if v.requires_grad}
     opt = torch.optim.AdamW(
         [
@@ -124,7 +126,7 @@ def fit(base, out, mem, visual, train, val, arm, seed):
         for i in range(0, len(order), BATCH):
             *args, y, threshold = mini(training, order[i : i + BATCH])
             opt.zero_grad(set_to_none=True)
-            loss = objective(net(*args), y, threshold)
+            loss = criterion(net(*args), y, threshold)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(
                 list(pars.values()), 1.0, error_if_nonfinite=True
@@ -133,7 +135,7 @@ def fit(base, out, mem, visual, train, val, arm, seed):
             total += float(loss.detach()) * len(y)
         schedule.step()
         losses.append(total / len(train))
-        value = evaluate_loss(net, validation)
+        value = evaluate_loss(net, validation, criterion)
         history.append(value)
         if value < best:
             selected, best = epoch, value
@@ -208,7 +210,7 @@ def rollout(net, rows, mem, visual, entry):
     return dict(entry, rows=out)
 
 
-def evaluate(base, folder, mem, visual, rows, fold, lock):
+def evaluate(base, folder, mem, visual, rows, fold, lock, *, policy=Policy):
     references = [
         {
             "code": r["code"],
@@ -228,7 +230,7 @@ def evaluate(base, folder, mem, visual, rows, fold, lock):
         path = folder / f"{entry['arm']}-{entry['seed']}.pt"
         if digest(path) != entry["checkpoint"]:
             raise ValueError("Training lock mismatch")
-        net = Policy(base, mem.features.shape[1] + 1).cuda().eval()
+        net = policy(base, mem.features.shape[1] + 1).cuda().eval()
         weights = torch.load(path, map_location="cpu", weights_only=True)
         if set(weights) != {k for k, v in net.named_parameters() if v.requires_grad}:
             raise ValueError("Adapter mismatch")
@@ -248,10 +250,8 @@ def evaluate(base, folder, mem, visual, rows, fold, lock):
     print(fold, len(rows), len(runs), flush=True)
 
 
-def run(base, root):
+def load_corpus(base, root):
     corpus = root / "corpus"
-    folder = root / "study"
-    folder.mkdir(exist_ok=True)
     graph = read(corpus / "graph.json")
     verify(graph["rows"])
     frozen = torch.load(root / "frozen.pt", map_location="cpu", weights_only=True)
@@ -268,13 +268,32 @@ def run(base, root):
     train, val, test = (
         [r for r in graph["rows"] if r["split"] == split] for split in FOLDS
     )
-    mem = TeachingMemory(train, read(corpus / "prior.json"), graph["kinetic"])
+    return (
+        train,
+        val,
+        test,
+        read(corpus / "prior.json"),
+        graph["kinetic"],
+        visual,
+        frozen["graph"],
+        frozen["base"],
+        graph["prior_sha256"],
+    )
+
+
+def run(base, root):
+    folder = root / "study"
+    folder.mkdir(exist_ok=True)
+    train, val, test, prior, hmm, visual, graph_hash, base_hash, prior_hash = (
+        load_corpus(base, root)
+    )
+    mem = TeachingMemory(train, prior, hmm)
     meta = {
         "schema": "teaching-v3",
         "corpus": root.name,
-        "graph": frozen["graph"],
-        "base": frozen["base"],
-        "prior": graph["prior_sha256"],
+        "graph": graph_hash,
+        "base": base_hash,
+        "prior": prior_hash,
         "gpu": torch.cuda.get_device_name(),
         "train": len(train),
         "trainSources": len(set(mem.sources)),

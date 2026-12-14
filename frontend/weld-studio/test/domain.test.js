@@ -24,7 +24,8 @@ test('the three research modules use action-level titles with reproducible figur
   assert.match(source('StudyMethods.vue'), /ConceptImage/)
   const methodology = source('StudyMethods.vue')
   const equations = Array.from(methodology.matchAll(/\bm\x60([^\x60]+)\x60/g), (m) => m[1])
-  assert.equal(equations.length, 9)
+  assert.equal(equations.length, Object.keys(subheads).length + 1)
+  assert.match(methodology, /math\(rotationFormula\)/)
   for (const e of equations) assert.doesNotThrow(() => katex.renderToString(e, { throwOnError: true }))
   for (const step of Object.keys(subheads)) {
     for (const i of [1, 3])
