@@ -37,6 +37,32 @@ def jaw_geometry(robot):
     return np.mean(offsets, axis=0), offsets[0][1] - offsets[1][1]
 
 
+def _face_frame(points):
+    """Fit the visible pad plane, retaining its translation from the tool origin."""
+    # Both open fingers can be coplanar while several mm apart in camera/tool Z.
+    # Trim background and vertical pad walls before estimating the normal.
+    subset = points[::max(1, len(points)//3000)]
+    xy1 = np.column_stack((subset[:, :2], np.ones(len(subset))))
+    z = subset[:, 2]
+    mask = np.ones(len(z), dtype=bool)
+    for _ in range(5):
+        coeff, _, rank, _ = np.linalg.lstsq(xy1[mask], z[mask], rcond=None)
+        if rank < 3:
+            raise MotionRefused("夹指表面有效覆盖不足")
+        residual = np.abs(z - xy1 @ coeff)
+        mask = residual <= np.percentile(residual, 70)
+    normal = np.array([-coeff[0], -coeff[1], 1.])
+    normal /= np.linalg.norm(normal)
+    if normal[2] < math.cos(math.radians(12)):
+        raise MotionRefused("夹指表面倾角异常，无法确定前缘")
+    forward = np.array([1., 0., 0.]) - normal[0] * normal
+    forward /= np.linalg.norm(forward)
+    basis = np.column_stack((forward, np.cross(normal, forward), normal))
+    aligned = points @ basis
+    plane = np.median(subset[mask] @ normal)
+    return aligned[np.abs(aligned[:, 2] - plane) < 1.5], basis
+
+
 def jaw_centre(rgb, depth, k, mount, geometry, robot, feedback):
     """Measure both distal lips. Neither target TCP nor a projected TCP pixel seeds the fit."""
     offset, span = geometry
@@ -63,10 +89,7 @@ def jaw_centre(rgb, depth, k, mount, geometry, robot, feedback):
     points = xyz[support]
     if len(points) < 350:
         raise MotionRefused("两侧夹指的原始深度不足")
-    # Seek the observed plane, without snapping its height to the CAD surface.
-    counts, edges = np.histogram(points[:, 2], bins=np.arange(-35, 36))
-    peak = edges[counts.argmax()] + .5
-    face = points[np.abs(points[:, 2]-peak) < 1.5]
+    face, basis = _face_frame(points)
     if len(face) < 320 or np.ptp(face[:, 0]) < 8:
         raise MotionRefused("未识别出稳定的夹指表面")
     front = np.percentile(face[:, 0], 99.6)
@@ -99,7 +122,7 @@ def jaw_centre(rgb, depth, k, mount, geometry, robot, feedback):
             or abs(delta[1] - max(6., span)) > 12):
         raise MotionRefused("左右夹指深度、前缘或开度不一致")
     # Both jaws translate oppositely in Y. Their midpoint cancels the opening.
-    centre = np.mean(tips, axis=0) - offset
+    centre = basis @ (np.mean(tips, axis=0) - offset)
     if not math.isfinite(float(np.linalg.norm(centre))):
         raise MotionRefused("夹持中心坐标无效")
     return centre

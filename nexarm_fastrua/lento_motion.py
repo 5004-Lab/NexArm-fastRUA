@@ -44,8 +44,8 @@ def check(robot, state):
         raise MotionRefused("缺少实测工作空间或桌面高度")
 
 
-def plan_step(robot, state, action, observed):
-    """Use the same measured joint path as supervised Fast-RUA, one short step only."""
+def plan_route(robot, state, action, observed):
+    """Package Fast-RUA's native motion plan for the Lento review ticket."""
     check(robot, state)
     start = pulses(state)
     origin = robot.target(np.asarray(state["tcp"], float)/1000)
@@ -60,7 +60,7 @@ def plan_step(robot, state, action, observed):
         goal = start.copy()
         goal[5] = GRIPPER_OPEN_PULSE if arg == "open" else GRIPPER_CLOSE_PULSE
         angles = robot.check_joint_command(state, goal)
-        return goal, {"jaw":arg, "tcp_m":origin.tolist(), "jaw_target_deg":float(angles[5])}
+        return [(goal, None)], {"jaw":arg, "tcp_m":origin.tolist(), "jaw_target_deg":float(angles[5])}
     if name not in ("move_pose", "move_delta"):
         raise MotionRefused("只支持位置和夹爪指令")
     xyz = vector(arg)
@@ -73,55 +73,31 @@ def plan_step(robot, state, action, observed):
     if not 0 < limit <= .04:
         raise MotionRefused("现场步长配置无效")
     planner = Hover(robot, None, dest, [], None, False)
-    # The operator must see the complete checked route before any joint can move.
-    # Divide the remaining distance evenly. A 49 mm route should not end
-    # in a 9 mm move dominated by backlash and the previous leg's residual.
-    sections = math.ceil(distance/limit)
-    for factor in (1., .75, .5, .25):
-        goal = robot.target(origin + (dest-origin)*(factor/sections))
-        try:
-            target = planner.pulse_goal(state, goal)
-            if planner.check_joint_segment(start, target, origin, goal) > .004:
-                continue
-            path = planner.segment_positions(start, target)
-            if (np.min(path[:, 2]) < robot.config["table_z_m"]+.020 or
-                    np.linalg.norm(path[-1]-goal) > .003):
-                continue
-            for point in path:
-                robot.target(point)
-            angles = robot.check_joint_command(state, target)
-            return target, {"tcp_m":origin.tolist(), "goal_m":goal.round(5).tolist(),
-                            "requested_m":dest.round(5).tolist(), "joints_deg":angles[:5],
-                            "partial":bool(np.linalg.norm(dest-goal) > .001)}
-        except (ValueError, MotionRefused):
-            continue
-    raise MotionRefused("当前姿态没有通过限位、碰撞和桌面净空检查的短步路径")
-
-
-def plan_route(robot, state, action, observed):
-    target, summary = plan_step(robot, state, action, observed)
-    if summary.get("jaw"):
-        return [(target, None)], summary
-    requested = np.asarray(summary["requested_m"])
-    origin = np.asarray(summary["tcp_m"])
-    route = []
-    waypoints = []
-    while True:
-        point = np.asarray(summary["goal_m"])
-        route.append((target, point))
-        waypoints.append({"xyz_m":point.tolist(), "joints_deg":summary["joints_deg"]})
-        if not summary["partial"]:
-            break
-        angles = np.rint(target*robot.native.slope + robot.native.intercept).astype(int)
-        state = {**state, "feedback":np.c_[target, angles].tolist()}
-        xyz = robot.native.pose(state)[:3, 3]
-        if np.linalg.norm(requested-xyz) >= np.linalg.norm(requested-summary["tcp_m"])-.0005:
-            raise MotionRefused("无法规划持续接近目标的关节路径")
-        state["tcp"] = (xyz*1000).tolist()
-        if np.linalg.norm(requested-xyz) < .001:
-            break
-        target, summary = plan_step(robot, state, {"name":"move_pose","arg":requested.tolist()}, xyz.tolist())
-    return route, {"tcp_m":origin.tolist(), "goal_m":requested.tolist(),
+    route, waypoints = [], []
+    # The site step size and the approved envelope still apply to Lento.
+    # Fast-RUA chooses the IK solution and all intermediate joint paths.
+    try:
+        current = origin
+        for end in np.linspace(origin, dest, math.ceil(distance/limit)+1)[1:]:
+            for point, target in planner.plan_motion(state, current, end, None):
+                path = planner.segment_positions(start, target)
+                if (planner.check_joint_segment(start, target, current, point) > .004
+                        or np.min(path[:, 2]) < robot.config["table_z_m"]+.020
+                        or np.linalg.norm(path[-1]-point) > .003):
+                    raise MotionRefused("路径偏离目标或桌面净空不足")
+                for sample in path:
+                    robot.target(sample)
+                angles = robot.check_joint_command(state, target)
+                route.append((target, point))
+                waypoints.append({"xyz_m":point.tolist(), "joints_deg":angles[:5]})
+                native_angles = np.rint(target*robot.native.slope + robot.native.intercept).astype(int)
+                state = {**state, "feedback":np.c_[target, native_angles].tolist()}
+                start = target
+                current = robot.native.pose(state)[:3, 3]
+                state["tcp"] = (current*1000).tolist()
+    except (ValueError, MotionRefused) as exc:
+        raise MotionRefused("当前姿态没有通过限位、碰撞和桌面净空检查的短步路径") from exc
+    return route, {"tcp_m":origin.tolist(), "goal_m":dest.tolist(),
                    "joints_deg":waypoints[-1]["joints_deg"], "waypoints":waypoints}
 
 
@@ -160,13 +136,17 @@ def move_waypoint(robot, hover, state, target, goal, cancelled):
     current = pulses(state)
     target = target.copy()
     target[5] = current[5]
-    hover.check_joint_segment(current, target)
-    for point in hover.segment_positions(current, target):
-        robot.target(point)
-        if point[2] < robot.config["table_z_m"]+.020:
-            raise MotionRefused("当前路径的桌面净空不足")
+
+    def validate_segment(first, last):
+        if cancelled() or not robot.owned or not np.array_equal(last[:5], target[:5]):
+            raise MotionRefused("本段已停止或与审核路径不匹配")
+        for point in hover.segment_positions(first, last):
+            robot.target(point)
+            if point[2] < robot.config["table_z_m"]+.020:
+                raise MotionRefused("当前路径的桌面净空不足")
+
     start = np.asarray(state["tcp"])/1000
-    measured = hover.execute_segment(state, target)
+    measured = hover.follow_route(state, [(goal, target)], validate_segment)
     report = measured.get("fastrua_motion_outcome") or {}
     if (cancelled() or not robot.owned or not measured.get("armed")
             or not report.get("settled") or report.get("status") not in ("settled_pose","arrived")

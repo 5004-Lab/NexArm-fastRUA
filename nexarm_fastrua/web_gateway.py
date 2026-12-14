@@ -43,18 +43,29 @@ def application(base,host,port,sim_port=18881,*,history_database=None,console_so
             if receipts and code == 200 and self.command == 'GET' and self.path == '/api/state':
                 value['tool_pose'] = receipts.geometry.live_pose(value)
                 value['console_motion'] = manual.status
+                motion = manual.status
+                report = value.get('fastrua_motion_outcome') or {}
+                if (motion.get('action') == 'move-target' and motion.get('status') == 'settled'
+                        and report.get('settled') and report.get('status') in ('settled_pose', 'arrived')
+                        and (report.get('target') or [])[:5] == motion.get('target_positions', [])[:5]
+                        and (value.get('result') or '').startswith('关节运动已停稳')):
+                    value['result'] = motion['message']
             return super().reply(code, value, **headers)
 
         def relay(self, path, body=None):
             action = path.removeprefix('/api/')
-            if manual is not None and body is not None and action in MOTION_ACTIONS:
+            if manual is not None and body is not None and (action in MOTION_ACTIONS or action == 'preview-target'):
                 try:
                     payload = json.loads(body)
+                    if not isinstance(payload, dict):
+                        raise ValueError('控制参数无效')
+                    if action in ('move-target', 'preview-target'):
+                        return self.reply(200, manual.start(action, self.headers.get('X-Operator'), xyz=payload.get('xyz')))
                     opening = payload.get('jaw') if action == 'jog' and isinstance(payload, dict) else None
                     if action == 'park' or opening is not None:
                         return self.reply(200, manual.start(action, self.headers.get('X-Operator'), opening))
                     if manual.status.get('active'):
-                        return self.reply(409, {'error':'机械臂正在执行复位或夹爪操作'})
+                        return self.reply(409, {'error':'机械臂正在执行其他工作台操作'})
                 except calibration.EXPECTED_ERRORS as error:
                     return self.reply(409, {'error':str(error)})
             if receipts is None or body is None or action not in MOTION_ACTIONS:
