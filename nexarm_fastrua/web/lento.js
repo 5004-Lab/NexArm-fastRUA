@@ -140,12 +140,11 @@ function resultText(t) {
     const leg = r.segment ? '\n路径段 ' + r.segment + ' / ' + r.segments + ' · 本段目标 ' + mm(r.goal_m) : '';
     const measured = r.tcp_m ? '\n实测 TCP  ' + mm(r.tcp_m) : '';
     const offset = r.error_mm != null ? ' · 偏差 ' + r.error_mm + ' mm' : '';
-    const corrections = r.corrections != null ? '\n到位修正 ' + r.corrections + ' 次' : '';
-    return (r.error || r.reason || r.refused) + leg + measured + offset + corrections;
+    return (r.error || r.reason || r.refused) + leg + measured + offset;
   }
-  if (r.executed) return (r.reached?'已到位':'已停稳') + ' · TCP ' + mm(r.tcp_m) + ' · 夹爪 ' + r.jaw_ticks + ' 计数' +
-    (r.error_mm!=null?'\n位置偏差 ' + r.error_mm + ' mm · 修正 ' + r.corrections + ' 次':'');
-  if (r.xy) return names[r.camera] + ' · ' + r.query + '\n' + r.engine + (r.xyz_m ? '\n基座 XYZ  ' + mm(r.xyz_m) : '\n归一化坐标  ' + r.xy.join(' / '));
+  if (r.executed) return '已停稳 · 实测 TCP ' + mm(r.fresh_tcp_m?.length===3?r.fresh_tcp_m:r.tcp_m) +
+    (r.error_mm!=null?'\n位置偏差 ' + r.error_mm + ' mm':'');
+  if (r.xy) return names[r.camera] + ' · ' + r.query + '\n' + r.engine + (r.selection?' · '+r.selection:'') + (r.xyz_m ? '\n基座 XYZ  ' + mm(r.xyz_m) : '\n归一化坐标  ' + r.xy.join(' / '));
   if (r.tcp_m) return (r.blocked ? '路径受阻' : r.reached ? '已到达' : '仿真反馈') + ' · ' + (r.steps || 0) + ' 步\nTCP  ' + mm(r.tcp_m) + '\n夹爪开度  ' + (r.width_m*1000).toFixed(1) + ' mm';
   return '等待反馈…';
 }

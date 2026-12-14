@@ -18,6 +18,7 @@ from aiohttp import web
 from . import ROOT
 from . import lento_policy as policy
 from .lento_execution import ReviewedMotion
+from .lento_workspace import outside, reachable_point
 from .lento_scene import SceneError, Simulator, observe, simulator_available
 
 MODELS = Path(os.environ.get("LENTO_MODELS", "/mnt/disk_2T/wangji/models"))
@@ -102,6 +103,7 @@ class LentoJobs:
                     scene, info = await sim.step()
                     self.update(task=info["instruction"], success=info["success"], steps=info["step"])
                 self.capture(scene, 0)
+                rejected_frame = None
                 message = "已获取观测，未调用模型"
                 for i in (() if preview else (range(job["limit"]) if job["limit"] else count())):
                     if self.motion and i:
@@ -122,6 +124,10 @@ class LentoJobs:
                     if name == "ground":
                         self.update(phase="ground", message="正在定位目标并检查深度")
                         entry["receipt"] = await policy.ground(http, action["arg"], scene, fast=job["fast"])
+                        if self.motion:
+                            entry["receipt"] = await asyncio.to_thread(reachable_point, scene, entry["receipt"], job["task"])
+                            if entry["receipt"].get("outside_workspace"):
+                                raise SceneError(entry["receipt"]["error"])
                         message = entry["receipt"].get("error", "已返回目标位置")
                     elif name == "finish":
                         if not real and action["status"] == "success" and not job.get("success"):
@@ -132,14 +138,35 @@ class LentoJobs:
                         entry["receipt"] = {"reason": message}
                         break
                     elif self.motion:
-                        entry["receipt"] = await self.motion.step(scene, action, i+1, self.update)
+                        if name in ("move_pose","move_delta") and len(scene.tcp)==3:
+                            xyz = action["arg"] if name=="move_pose" else [
+                                a+b for a,b in zip(scene.tcp,action["arg"])]
+                            offset = outside(scene.workspace, xyz)
+                            if offset:
+                                reason = "规划位置超出实测工作区，未发送动作。基座坐标需调整 " + offset
+                                entry["receipt"] = {"error":reason, "executed":False, "requested_m":xyz}
+                                if rejected_frame == job["frame"]:
+                                    raise SceneError(reason)
+                                rejected_frame = job["frame"]
+                                message = "原位置不可达，正在根据实测位置重新规划"
+                                self.update(message=message)
+                                continue
+                        try:
+                            entry["receipt"] = await self.motion.step(scene, action, i+1, self.update)
+                        except SceneError as exc:
+                            reason = str(exc)
+                            if "outside the measured workspace" in reason:
+                                reason = "机器人端拒绝了超出实测工作区的位置或路径，请将目标移入可达区域"
+                            entry["receipt"] = {"error":reason}
+                            raise SceneError(reason) from None
                         if entry["receipt"].get("error"):
                             if entry["receipt"].get("tcp_m"):
                                 self.update(tcp=entry["receipt"]["tcp_m"])
                             raise SceneError(entry["receipt"]["error"])
-                        self.update(phase="observe", message="本步已停稳，正在重新采集")
+                        self.update(phase="observe", message="已停稳，正在重新采集实测位姿和画面")
                         scene = await observe(http, robot, self.motion.headers["Authorization"])
                         self.capture(scene, job["frame"]+1)
+                        entry["receipt"]["fresh_tcp_m"] = scene.tcp
                         message = "已执行并重新观测"
                     elif real:
                         message = "已生成动作预览，未向机械臂发送指令"

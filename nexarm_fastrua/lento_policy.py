@@ -161,6 +161,15 @@ async def decide(http, task, scene, turns, real, *, execute=False):
     if scene.regions:
         state["candidate_regions_xyxy_0_1000_unverified"] = scene.regions
     if execute:
+        state["feedback_rule"] = ("A measured_pose reports a stationary pose, not guaranteed arrival. "
+                                  "Use fresh_tcp_m and the latest camera views for the next decision. "
+                                  "Never repeatedly press down. Only close if the intended grasp region is "
+                                  "visibly between the fingers. If uncertain, stop or reobserve.")
+        if scene.workspace is not None:
+            state["workspace_min_max_xyz_m"] = scene.workspace.tolist()
+            state["workspace_rule"] = ("Use only reachable measured points. Use the returned xyz_m, "
+                                       "not original_xyz_m. Never clamp a point to the workspace or switch objects. "
+                                       "If a pose was rejected, use the latest measured point or finish stuck.")
         state.update(mode="NexArm supervised joint execution", hardware_motion=True,
                      observation="Each approved pose is routed through checked waypoints. "
                      "Check measured TCP and images. Do not infer successful grasp from gripper motion. "
