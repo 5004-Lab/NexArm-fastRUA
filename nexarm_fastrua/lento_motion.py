@@ -10,9 +10,9 @@ import time
 import numpy as np
 
 from .cli import load_config
-from .bridge_motion import TRANSIT_TICKS
+from .bridge_motion import PRECISION_TICKS, TRANSIT_TICKS
 from .console import (Console, GRIPPER_CLOSE_PULSE, GRIPPER_OPEN_PULSE,
-                      MotionRefused, joint_motion_timeout)
+                      MotionRefused, joint_motion_timeout, matching_motion_target)
 
 WATCHDOG = 3.0
 
@@ -66,8 +66,11 @@ def plan_step(robot, state, action, observed):
         raise MotionRefused("现场步长配置无效")
     planner = Hover(robot, None, dest, [], None, False)
     # The operator must see the complete checked route before any joint can move.
+    # Divide the remaining distance evenly. A 49 mm route should not end
+    # in a 9 mm move dominated by backlash and the previous leg's residual.
+    sections = math.ceil(distance/limit)
     for factor in (1., .75, .5, .25):
-        goal = robot.target(origin + (dest-origin)*min(1., limit*factor/distance))
+        goal = robot.target(origin + (dest-origin)*(factor/sections))
         try:
             target = planner.pulse_goal(state, goal)
             if planner.check_joint_segment(start, target, origin, goal) > .004:
@@ -112,6 +115,81 @@ def plan_route(robot, state, action, observed):
         target, summary = plan_step(robot, state, {"name":"move_pose","arg":requested.tolist()}, xyz.tolist())
     return route, {"tcp_m":origin.tolist(), "goal_m":requested.tolist(),
                    "joints_deg":waypoints[-1]["joints_deg"], "waypoints":waypoints}
+
+
+def checked_command(robot, hover, state, target):
+    check(robot, state)
+    if not robot.owned:
+        raise MotionRefused("机械臂控制权已释放")
+    current = pulses(state)
+    target = target.copy()
+    target[5] = current[5]
+    hover.check_joint_segment(current, target)
+    path = hover.segment_positions(current, target)
+    if np.min(path[:, 2]) < robot.config["table_z_m"]+.020:
+        raise MotionRefused("当前路径的桌面净空不足")
+    for point in path:
+        robot.target(point)
+    angles = robot.check_joint_command(state, target)
+    return {"angles":[*angles[:5], None]}, joint_motion_timeout(np.max(np.abs(target-current)))
+
+
+def move_waypoint(robot, hover, state, target, final, receipt, cancelled):
+    """Separate the checked approach from precision acquisition at the destination."""
+    command, timeout = checked_command(robot, hover, state, target)
+    if not final:
+        command["completion_tolerance_ticks"] = TRANSIT_TICKS
+    elif state.get("fastrua_pose_settling"):
+        # The bridge's native Fast-RUA stationary receipt ends only the approach.
+        # A fault, lost lease or incomplete trajectory always propagates.
+        receipt["phase"] = "approach"
+        robot.post("move-joints", {**command, "completion_mode":"settled_pose"})
+        measured = robot.wait_motion(timeout=timeout, target=target, settle_to_pose=True)
+        report = measured.get("fastrua_motion_outcome") or {}
+        if (cancelled() or not robot.owned or not measured.get("armed") or
+                not report.get("settled") or report.get("status") not in ("settled_pose","arrived") or
+                not matching_motion_target(report, target)):
+            raise MotionRefused("末段未收到本次指令的有效停稳回执")
+        revision = measured.get("revision")
+        if revision is None:
+            raise MotionRefused("停稳回执缺少编码器采样时间")
+        deadline = time.monotonic() + 1.
+        while True:
+            if cancelled() or time.monotonic() >= deadline:
+                raise MotionRefused("未取得新的编码器位置，停止精调")
+            state_now = robot.state()
+            if state_now.get("revision", 0) > revision:
+                break
+            time.sleep(.04)
+        check(robot, state_now)
+        if not robot.owned or not state_now.get("armed") or cancelled():
+            raise MotionRefused("控制权已释放")
+        start = pulses(state)[:5]
+        current = pulses(state_now)[:5]
+        remaining = np.abs(target[:5]-current)
+        initial = np.abs(target[:5]-start)
+        receipt["approach_residual"] = (current-target[:5]).tolist()
+        if np.max(remaining) <= PRECISION_TICKS:
+            # Do not command the same position again when both samples
+            # already meet the bridge's precision criterion.
+            if np.max(np.abs(pulses(measured)[:5]-target[:5])) > PRECISION_TICKS:
+                raise MotionRefused("停稳后的反馈不一致，请检查实际位置")
+            receipt["phase"] = "encoder_confirmed"
+            return state_now
+        if (np.max(remaining) >= np.max(initial) or
+                np.any((remaining > PRECISION_TICKS) & (remaining >= initial))):
+            raise MotionRefused("关节未持续接近目标，已停止，请检查是否受阻")
+        # Recheck all geometry from live feedback, not the predicted start.
+        command, timeout = checked_command(robot, hover, state_now, target)
+    if cancelled() or not robot.owned:
+        raise MotionRefused("本步已取消")
+    receipt["phase"] = "precision" if final else "transit"
+    robot.post("move-joints", command)
+    measured = robot.wait_motion(timeout=timeout, target=target)
+    report = measured.get("fastrua_motion_outcome") or {}
+    if not (matching_motion_target(report, target) and report.get("settled") and report.get("arrived")):
+        raise MotionRefused("未收到匹配本次指令的到位回执")
+    return measured
 
 
 class JointSteps:
@@ -222,32 +300,15 @@ class JointSteps:
                     check(robot, state)
                     if cancelled() or not robot.owned:
                         raise MotionRefused("本步已停止")
-                    current = pulses(state)
-                    target = target.copy()
-                    target[5] = current[5]
-                    hover.check_joint_segment(current, target)
-                    path = hover.segment_positions(current, target)
-                    if np.min(path[:, 2]) < robot.config["table_z_m"]+.020:
-                        raise MotionRefused("当前路径的桌面净空不足")
-                    for point in path:
-                        robot.target(point)
-                    angles = robot.check_joint_command(state, target)
-                    # Intermediate vertices use the bridge's native transit contract.
-                    # Leave precision arrival at the final destination unchanged.
-                    command = {"angles":[*angles[:5], None]}
-                    if index < len(route):
-                        command["completion_tolerance_ticks"] = TRANSIT_TICKS
-                    receipt.update(segment=index, segments=len(route), goal_m=goal.tolist())
-                    robot.post("move-joints", command)
-                    timeout = joint_motion_timeout(np.max(np.abs(target-current)))
-                    measured = robot.wait_motion(timeout=timeout, target=target)
+                    # Never report a previous waypoint's distance as this one's.
+                    receipt = {"segment":index, "segments":len(route), "goal_m":goal.tolist(),
+                               "executed":None, "reached":False, "settled":False}
+                    measured = move_waypoint(robot, hover, state, target, index==len(route), receipt, cancelled)
                     actual = (np.asarray(measured["tcp"])/1000).round(5)
                     outcome = measured.get("fastrua_motion_outcome") or {}
-                    receipt.update(executed=True, tcp_m=actual.tolist(), settled=bool(outcome.get("settled")),
-                                   reached=bool(outcome.get("arrived")), corrections=outcome.get("corrections",0),
+                    receipt.update(executed=True, tcp_m=actual.tolist(), settled=True, reached=True,
+                                   corrections=outcome.get("corrections",0),
                                    error_mm=round(float(np.linalg.norm(actual-goal)*1000),1))
-                    if not outcome.get("arrived"):
-                        raise MotionRefused("未收到关节到位回执")
             if cancelled():
                 raise MotionRefused("操作员停止或通信超时，请检查实际位置")
             tcp = robot.target(np.asarray(measured["tcp"])/1000)
@@ -272,6 +333,9 @@ class JointSteps:
                     if "segment" in receipt:
                         receipt["residual"] = outcome.get("residual")
                         receipt["corrections"] = outcome.get("corrections")
+                        if "tcp_m" in receipt:
+                            offset = np.subtract(receipt["tcp_m"], receipt["goal_m"])
+                            receipt["error_mm"] = round(float(np.linalg.norm(offset)*1000),1)
                         receipt["reached"] = False
                         receipt["settled"] = bool(outcome.get("settled"))
                 except Exception:

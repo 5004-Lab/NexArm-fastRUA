@@ -136,7 +136,13 @@ function cameras() {
 }
 function resultText(t) {
   const r = t.receipt;
-  if (r.error || r.reason || r.refused) return (r.error || r.reason || r.refused) + (r.tcp_m ? '\n实测 TCP  ' + mm(r.tcp_m) : '');
+  if (r.error || r.reason || r.refused) {
+    const leg = r.segment ? '\n路径段 ' + r.segment + ' / ' + r.segments + ' · 本段目标 ' + mm(r.goal_m) : '';
+    const measured = r.tcp_m ? '\n实测 TCP  ' + mm(r.tcp_m) : '';
+    const offset = r.error_mm != null ? ' · 偏差 ' + r.error_mm + ' mm' : '';
+    const corrections = r.corrections != null ? '\n到位修正 ' + r.corrections + ' 次' : '';
+    return (r.error || r.reason || r.refused) + leg + measured + offset + corrections;
+  }
   if (r.executed) return (r.reached?'已到位':'已停稳') + ' · TCP ' + mm(r.tcp_m) + ' · 夹爪 ' + r.jaw_ticks + ' 计数' +
     (r.error_mm!=null?'\n位置偏差 ' + r.error_mm + ' mm · 修正 ' + r.corrections + ' 次':'');
   if (r.xy) return names[r.camera] + ' · ' + r.query + '\n' + r.engine + (r.xyz_m ? '\n基座 XYZ  ' + mm(r.xyz_m) : '\n归一化坐标  ' + r.xy.join(' / '));
