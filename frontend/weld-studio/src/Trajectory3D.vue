@@ -4,6 +4,7 @@ import { fmt } from './research.js'
 
 const props = defineProps({
   code: String,
+  referenceName:String, modelName:String, controlName:String,
   times: Array,
   observed: Array, // 32 points [x, y]
   target: Array, // 32 points [x, y]
@@ -106,7 +107,7 @@ const seriesList = computed(() => {
   if (props.target?.length) {
     list.push({
       key: 'target',
-      name: '光流参照',
+      name: props.referenceName || '光流参照',
       color: '#111111',
       dash: '',
       width: 2.3,
@@ -116,7 +117,7 @@ const seriesList = computed(() => {
   if (props.pred?.length) {
     list.push({
       key: 'pred',
-      name: '图条件策略',
+      name: props.modelName || '图条件策略',
       color: '#0072BD',
       dash: '',
       width: 2.5,
@@ -126,7 +127,7 @@ const seriesList = computed(() => {
   if (props.control?.length) {
     list.push({
       key: 'control',
-      name: '独立无图',
+      name: props.controlName || '独立无图',
       color: '#D95319',
       dash: '5 3',
       width: 1.8,

@@ -9,6 +9,8 @@ import MatrixPlot from './MatrixPlot.vue'
 import Trajectory3D from './Trajectory3D.vue'
 const DigitalTwin3D = defineAsyncComponent(() => import('./DigitalTwin3D.vue'))
 import { compare, measures } from './forecast.js'
+import ContextPaths from './ContextPaths.vue'
+import { contextData, sameWindow } from './contextStudy.js'
 import TrialTable from './TrialTable.vue'
 import DirectionStudy from './DirectionStudy.vue'
 import { decode, fetchHead } from './direction.js'
@@ -66,6 +68,24 @@ const caseModels = computed(() =>
 const study = computed(() => compare(props.g, props.p, props.s))
 const current = computed(() => props.p?.rows.find((x) => x.code === key.value) || props.p?.rows[0])
 const r = computed(() => props.g.rows.find((x) => x.code === current.value?.code))
+const audit = ref(null),
+  original = ref(false),
+  loadIssue = ref('')
+watch(
+  experiment,
+  async (active) => {
+    if (active)
+      try {
+        audit.value = await contextData('legacy')
+      } catch (err) {
+        loadIssue.value = err.message
+      }
+  },
+  { immediate: true },
+)
+const auditIndex = computed(() =>
+  r.value && experiment.value ? sameWindow(audit.value, r.value) : -1,
+)
 const n = computed(() => props.p?.epoch)
 const steps = computed(() =>
   [
@@ -136,6 +156,9 @@ function sample() {
         ['direction', '6.4　方向校正实验'],
         ['retrieval', '6.5　经验检索实验'],
         ['corpus', '6.6　教学视频独立评估'],
+        ['phase', '6.7　相位对齐实验'],
+        ['stage', '6.8　动作阶段预测实验'],
+        ['context', '6.9　情境驱动的经验选择'],
       ]"
       :href="id === 'all' ? '#results' : '#results/' + id"
       :aria-current="tab === id || (id === 'case' && tab === 'analysis') ? 'page' : null"
@@ -365,7 +388,7 @@ function sample() {
         <div>
           <ForceGraph :graph="caseGraph" title="案例的经验关系" />
         </div>
-        <h3>后续动作预测</h3>
+        <h3>先导模型整段预测</h3>
         <p>
           以图像和前 32 点为观测，预测后 32 点。该窗的图条件 ADE 为
           {{ fmt(current.model.ade, 5) }}，推理去图后为 {{ fmt(current.without.ade, 5) }}。{{
@@ -400,19 +423,27 @@ function sample() {
           ms。工件映射使用完整观测定向，仅用于离线仿真，不代表真实空间精度。</template
         >
       </Pane>
-      <Pane title="图像平面续写" :name="current.code + '-forecast'" graphic>
-        <Plate :panels="path" :columns="2" />
-        <template #caption
-          >{{ !experiment && corrected ? '方向校正 · ' : '' }}{{ r.code }} ·
-          以图像宽、高分别归一化。预测误差相对原片光流轨迹计算。</template
-        >
-      </Pane>
-      <Pane title="操作轨迹的时空分布" :name="current.code + '-phase'" graphic>
-        <Trajectory3D v-bind="twin" />
-        <template #caption
-          >第三轴可切换归一化时间和片段秒数。旋转视角可区分投影重合但发生时刻不同的轨迹点。</template
-        >
-      </Pane>
+      <div class="agent-row" v-if="auditIndex >= 0">
+        <label><input type="checkbox" v-model="original" /> 查看原轮次曲线</label>
+        <a href="#results/context">情境选择实验 · 全部测试窗</a>
+      </div>
+      <p v-if="loadIssue && experiment" role="status">{{ loadIssue }}</p>
+      <ContextPaths v-if="auditIndex >= 0 && !original" :data="audit" :index="auditIndex" legacy />
+      <template v-else>
+        <Pane title="图像平面续写" :name="current.code + '-forecast'" graphic>
+          <Plate :panels="path" :columns="2" />
+          <template #caption
+            >{{ !experiment && corrected ? '方向校正 · ' : '' }}{{ r.code }} ·
+            以图像宽、高分别归一化。预测误差相对原片光流轨迹计算。</template
+          >
+        </Pane>
+        <Pane title="操作轨迹的时空分布" :name="current.code + '-phase'" graphic>
+          <Trajectory3D v-bind="twin" />
+          <template #caption
+            >第三轴可切换归一化时间和片段秒数。旋转视角可区分投影重合但发生时刻不同的轨迹点。</template
+          >
+        </Pane>
+      </template>
       <a v-if="experiment" href="#learning" @click="remember">在数字孪生中查看该片段</a>
       <details v-else-if="s.status === 'complete' && s.prior && p.id === s.id">
         <summary>在线推理</summary>

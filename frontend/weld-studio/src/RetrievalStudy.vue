@@ -213,6 +213,7 @@ const method = computed(() =>
     ><a href="#results/corpus">6.6　教学视频独立评估</a
     ><a href="#results/phase">6.7　相位对齐实验</a
     ><a href="#results/stage">6.8　动作阶段预测实验</a>
+    <a href="#results/context">6.9　情境驱动的经验选择</a>
   </nav>
   <section class="prose retrieval">
     <div class="agent-row">

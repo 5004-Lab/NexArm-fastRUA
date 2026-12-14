@@ -1,5 +1,6 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { contextData, sameWindow, modes, arms } from './contextStudy.js'
+import { computed, ref, shallowRef } from 'vue'
 import { fmt, csv } from './research.js'
 import { measures, avg } from './forecast.js'
 import CleaningEffect from './CleaningEffect.vue'
@@ -7,7 +8,13 @@ import Plate from './Plate.vue'
 import Pane from './Pane.vue'
 import MatrixPlot from './MatrixPlot.vue'
 import { series } from './paper.js'
-const props = defineProps({ study: Object, ablation: Boolean, run: Object, qc: Object, epoch: Number })
+const props = defineProps({
+  study: Object,
+  ablation: Boolean,
+  run: Object,
+  qc: Object,
+  epoch: Number,
+})
 const key = ref('ade')
 const models = computed(() => (props.ablation ? props.study.ablations : props.study.all))
 const chart = computed(() => ({
@@ -23,9 +30,29 @@ const baseline = computed(
     models.value.slice(1).find((m) => m.name === choice.value) ||
     (props.ablation ? models.value.at(-1) : models.value[1]),
 )
+const audit = shallowRef(null),
+  view = ref(32),
+  branch = ref('trend'),
+  issue = ref('')
+if (!props.ablation)
+  contextData('legacy')
+    .then((v) => {
+      audit.value = v
+    })
+    .catch((e) => {
+      issue.value = e.message
+    })
+const indices = computed(() => props.study.refs.map((r) => sameWindow(audit.value, r)))
+const ready = computed(() => audit.value && indices.value.every((i) => i >= 0))
+const fresh = computed(() => ready.value && view.value !== 0)
 const spatial = computed(() => {
-  const { refs, model } = props.study
-  const b = baseline.value
+  const { refs } = props.study
+  const take = (k) => ({
+    name: arms[k],
+    tracks: indices.value.map((i) => audit.value.examples[view.value][k][i]),
+  })
+  const model = fresh.value ? take(view.value === 32 ? branch.value : 'real') : props.study.model
+  const b = fresh.value ? take(view.value === 32 ? 'previous' : 'hold') : baseline.value
   if (!b || b === model) return []
   const panels = refs.map((r, i) => {
     const pivot = r.xy[31]
@@ -129,9 +156,7 @@ const out = () =>
       在相同的
       {{ study.refs.length }}
       个验证窗口上，将图条件策略同已有的
-      {{
-        models.length - 1
-      }}
+      {{ models.length - 1 }}
       种对照方法比较。基线按该版本保存的预测计算，切换训练轮次只更新本文策略。各方法可用的输入及训练预算不同。表内排序描述预测误差，不单独归因于某一种结构。
     </p>
     <div class="study-scroll">
@@ -159,7 +184,11 @@ const out = () =>
             <td v-for="[k] in metrics" :class="{ opt: m[k] === best(k) }">{{ fmt(m[k], 4) }}</td>
             <td>
               {{
-                m === study.model ? '—' : ablation ? fmt(m.diff, 5) : m.wins + ' / ' + study.refs.length
+                m === study.model
+                  ? '—'
+                  : ablation
+                    ? fmt(m.diff, 5)
+                    : m.wins + ' / ' + study.refs.length
               }}
             </td>
           </tr>
@@ -168,7 +197,8 @@ const out = () =>
     </div>
     <p v-if="ablation && models.length > 1">
       相对完整策略，<span v-for="m in models.slice(1)" :key="m.name"
-        >{{ m.name }}使 ADE {{ m.diff >= 0 ? '增加' : '减少' }} {{ fmt(Math.abs(m.diff), 5) }}。</span
+        >{{ m.name }}使 ADE {{ m.diff >= 0 ? '增加' : '减少' }}
+        {{ fmt(Math.abs(m.diff), 5) }}。</span
       >{{
         models.slice(1).some((m) => m.fde < study.model.fde)
           ? '部分干预降低了末点误差，无法据此认定完整模型更优。'
@@ -188,7 +218,24 @@ const out = () =>
       graphic
     >
       <div class="agent-row">
-        <label
+        <label v-if="ready"
+          >对照方式
+          <select v-model.number="view" aria-label="多窗预测方式">
+            <option v-for="k in [1, 4, 32]" :key="k" :value="k">{{ modes[k] }}</option>
+            <option :value="0">原轮次曲线</option>
+          </select></label
+        >
+        <label v-if="ready && view === 32"
+          >整段模型
+          <select v-model="branch" aria-label="整段模型">
+            <option v-for="k in ['real', 'detail', 'trend', 'multiscale']" :key="k" :value="k">
+              {{ arms[k] }}
+            </option>
+          </select></label
+        >
+        <a v-if="ready" href="#results/context/legacy">逐帧核对</a>
+        <span v-if="issue">{{ issue }}</span>
+        <label v-if="!fresh"
           >参照方法
           <select v-model="choice" aria-label="轨迹对照方法">
             <option value="">末点保持</option>
@@ -196,10 +243,17 @@ const out = () =>
           </select>
         </label>
       </div>
+      <p v-if="fresh">6.9 情境模型 · 种子 42　{{ modes[view] }}。上方表格保留历史训练轮次。</p>
       <Plate :panels="spatial" :columns="3" />
       <template #caption
         >各窗以第 32 点为原点，纵轴向上。灰线为前缀，黑线为光流参照。{{
-          baseline.name === '末点保持' ? '末点保持在各窗均为原点。' : ''
+          fresh
+            ? view === 32
+              ? '新版与原第 8 轮各预测整段。'
+              : '新版及末点保持均每 ' + view + ' 点更新，属于滚动预测。'
+            : baseline.name === '末点保持'
+              ? '末点保持在各窗均为原点。'
+              : ''
         }}末两图分别给出所有窗口在横、纵方向上的逐步平均绝对误差。W、H 为图像宽、高。</template
       >
     </Pane>
@@ -221,7 +275,11 @@ const out = () =>
         ></template
       >
     </Pane>
-    <Pane title="逐步误差" :name="ablation ? 'ablation-distribution' : 'baseline-distribution'" graphic>
+    <Pane
+      title="逐步误差"
+      :name="ablation ? 'ablation-distribution' : 'baseline-distribution'"
+      graphic
+    >
       <Plate :panels="traces" :columns="2" />
       <template #caption
         ><span v-if="study.groups.length > 1"
@@ -235,10 +293,14 @@ const out = () =>
       <summary>评价指标定义</summary>
       <p>
         <a href="https://ieeexplore.ieee.org/abstract/document/10974234">机器人示范轨迹比较</a
-        >采用动态时间规整和离散 Fréchet 距离。DTW 累加沿途的偏差，dF 反映最佳保序匹配中最大的局部偏差。
+        >采用动态时间规整和离散 Fréchet 距离。DTW 累加沿途的偏差，dF
+        反映最佳保序匹配中最大的局部偏差。
       </p>
       <p>
-        参照<a href="https://www.nature.com/articles/s41467-026-75091-9" target="_blank" rel="noopener"
+        参照<a
+          href="https://www.nature.com/articles/s41467-026-75091-9"
+          target="_blank"
+          rel="noopener"
           >轨迹预测评价</a
         >报告平均和末点位移误差。形状比较采用<a
           href="https://arxiv.org/abs/1703.01541"

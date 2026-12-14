@@ -12,6 +12,7 @@ import {
 import { studio, load, poll, recent, videoNo, url } from './research.js'
 import { compareVideo } from './videoNumbers.js'
 import Video from './Video.vue'
+const ContextStudy = defineAsyncComponent(() => import('./ContextStudy.vue'))
 const TeachingStudy = defineAsyncComponent(() => import('./TeachingStudy.vue'))
 const RetrievalStudy = defineAsyncComponent(() => import('./RetrievalStudy.vue'))
 const AgentStudy = defineAsyncComponent(() => import('./AgentStudy.vue'))
@@ -30,7 +31,7 @@ const essays = {
   conclusion: '结论',
 }
 const endPages = { discussion: '7　讨论', conclusion: '8　结论' }
-const anchors = { case: '6.1　案例分析', ablation: '6.2　消融实验', comparison: '6.3　对比实验', direction: '6.4　方向校正实验', retrieval: '6.5　经验检索实验', corpus: '6.6　教学视频独立评估', phase: '6.7　相位对齐实验', stage: '6.8　动作阶段预测实验' }
+const anchors = { case: '6.1　案例分析', ablation: '6.2　消融实验', comparison: '6.3　对比实验', direction: '6.4　方向校正实验', retrieval: '6.5　经验检索实验', corpus: '6.6　教学视频独立评估', phase: '6.7　相位对齐实验', stage: '6.8　动作阶段预测实验', context: '6.9　情境驱动的经验选择' }
 
 const modules = [
   ['操作辨识', 'recognition', 'trajectory', 'techniques'],
@@ -439,6 +440,7 @@ onErrorCaptured((e) => {
           </div>
           <Video v-if="library && studio.overview.clips.length" :key="route" :tracking="false" />
           <TeachingStudy v-else-if="teachingPage && subsection !== 'pilot'" :initial="teachingPage" :phase="topic!=='net' && subsection==='phase'" :stage="topic!=='net' && subsection==='all'" :key="topic+subsection" />
+          <ContextStudy v-else-if="isExperiment && subsection==='context'" />
           <TeachingStudy v-else-if="isExperiment && subsection==='stage'" stage key="stage" />
           <TeachingStudy v-else-if="isExperiment && subsection==='phase'" phase key="phase" />
           <TeachingStudy v-else-if="isExperiment && subsection === 'corpus'" :key="showSourceSplit" :initial="showSourceSplit ? 'data' : undefined" />

@@ -338,6 +338,7 @@ const bands = computed(() => study.value?.paired[measure.value])
     ><a href="#results/corpus" :aria-current="!followup ? 'page' : null">6.6　教学视频独立评估</a
     ><a href="#results/phase" :aria-current="phase ? 'page' : null">6.7　相位对齐实验</a>
     <a href="#results/stage" :aria-current="stage ? 'page' : null">6.8　动作阶段预测实验</a>
+    <a href="#results/context">6.9　情境驱动的经验选择</a>
   </nav>
   <section class="prose teaching-study">
     <p v-if="msg" role="alert">{{ msg }}</p>
