@@ -10,14 +10,15 @@ import { arms, metrics, mean, summarise, compare, validStudy, exportRows } from 
 const props = defineProps({ study: Object })
 const emit = defineEmits(['inspect'])
 const phase = !!props.study?.rotationRuns
-const fig = phase ? '6.7' : props.study ? '6.6' : '6.5'
+const stage = !!props.study?.stageRuns
+const fig = stage ? '6.8' : phase ? '6.7' : props.study ? '6.6' : '6.5'
 const versions = { v2: '节律检索', v1: '轨迹检索' }
 const records = shallowRef({}),
   issues = ref({}),
   version = ref(props.study ? 'v3' : 'v2')
 const seed = ref(42),
   windowId = ref(0),
-  metric = ref('frequency'),
+  metric = ref(stage ? 'dwell' : 'frequency'),
   macro = ref(!!props.study)
 const keys = Object.keys(arms),
   colors = [0, 1, 3]
@@ -59,6 +60,8 @@ const stylesByGroup = computed(() => {
     return { label: metrics[k][0], actual, forecasts, bias: forecasts[0] - actual }
   })
 })
+const stateOnly = computed(() => summarise(d.value, macro.value, 'stateOnly').real)
+const muteState = computed(() => summarise(d.value, macro.value, 'muteState').real)
 const masked = computed(() => summarise(d.value, macro.value, 'masked'))
 const target = computed(() => d.value.references[windowId.value])
 const selected = computed(() =>
@@ -105,7 +108,7 @@ const matrix = computed(() => ({
 }))
 const histories = computed(() => [
   {
-    title: '(a) 训练目标',
+    title: '训练目标',
     xlabel: 'Epoch',
     ylabel: 'Loss',
     integer: true,
@@ -118,7 +121,7 @@ const histories = computed(() => [
     ),
   },
   {
-    title: '(b) 独立重训',
+    title: '独立重训',
     xlabel: '种子序号',
     ylabel: metrics[metric.value][0],
     integer: true,
@@ -143,7 +146,7 @@ const traces = computed(() => {
     )
   return [
     {
-      title: '(a) 图像平面轨迹',
+      title: '图像平面轨迹',
       xlabel: 'x / W',
       ylabel: '−y / H',
       equal: true,
@@ -158,13 +161,13 @@ const traces = computed(() => {
       ],
     },
     {
-      title: '(b) 横向摆动',
+      title: '横向摆动',
       xlabel: 't / s',
       ylabel: '位移 / %D',
       lines: curves((i) => styles[i].signal.map((v, j) => [t[j], v])),
     },
     {
-      title: '(c) 低速停留累积',
+      title: '低速停留累积',
       xlabel: 't / s',
       ylabel: '停留 / s',
       lines: curves((i) => {
@@ -173,7 +176,7 @@ const traces = computed(() => {
       }),
     },
     {
-      title: '(d) 逐点位置误差',
+      title: '逐点位置误差',
       xlabel: 't / s',
       ylabel: '归一化距离',
       lines: curves((i) =>
@@ -208,7 +211,8 @@ const method = computed(() =>
     ><a href="#results/direction">6.4　方向校正实验</a
     ><a href="#results/retrieval" aria-current="page">6.5　经验检索实验</a
     ><a href="#results/corpus">6.6　教学视频独立评估</a
-    ><a href="#results/phase">6.7　相位对齐实验</a>
+    ><a href="#results/phase">6.7　相位对齐实验</a
+    ><a href="#results/stage">6.8　动作阶段预测实验</a>
   </nav>
   <section class="prose retrieval">
     <div class="agent-row">
@@ -240,7 +244,7 @@ const method = computed(() =>
       <h2>对比实验　状态检索的预测收益</h2>
       <p v-if="study">
         检索库来自 {{ d.trainSources }} 部教学原片的 {{ d.train }} 个训练窗口。当前{{
-          d.partition === 'test' ? (phase ? '留出复验' : '独立测试') : '验证'
+          d.partition === 'test' ? (phase || stage ? '留出复验' : '独立测试') : '验证'
         }}集来自 {{ sourceCount }} 部原片，共 {{ d.validation }} 个窗口。每组训练
         {{ d.seeds.length }} 次，依据验证损失选轮次，冻结权重后评估。
       </p>
@@ -477,7 +481,9 @@ const method = computed(() =>
       </div>
       <h2>消融实验　经验输入的通道贡献</h2>
       <p>
-        固定真实图谱组的权重、检索排序和输入观测，分别屏蔽两个输入通道。同时关闭时，当前窗口的轨迹平均改变
+        固定真实图谱组的权重、检索排序和输入观测，分别屏蔽{{
+          stage ? '三' : '两'
+        }}个输入通道。同时关闭时，当前窗口的轨迹平均改变
         {{
           fmt(samples[0].response, 5)
         }}。下表汇总当前集合的全部窗口和种子，单列独立训练的无图模型。
@@ -490,6 +496,8 @@ const method = computed(() =>
               <th>正常检索</th>
               <th>仅路径向量</th>
               <th>仅动作参考</th>
+              <th v-if="stage">仅阶段输入</th>
+              <th v-if="stage">关闭阶段输入</th>
               <th>同时关闭</th>
               <th>无图重训</th>
             </tr>
@@ -500,13 +508,15 @@ const method = computed(() =>
               <td>{{ show(summary.real[k], k) }}</td>
               <td>{{ show(pathOnly[k], k) }}</td>
               <td>{{ show(guideOnly[k], k) }}</td>
+              <td v-if="stage">{{ show(stateOnly[k], k) }}</td>
+              <td v-if="stage">{{ show(muteState[k], k) }}</td>
               <td>{{ show(masked.real[k], k) }}</td>
               <td>{{ show(summary.none[k], k) }}</td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p v-if="study && !phase && d.partition === 'test' && macro">
+      <p v-if="study && !phase && !stage && d.partition === 'test' && macro">
         固定真实图谱组权重时，两路输入全开、只保留路径向量、只保留动作参考、同时关闭时的频率误差依次为
         0.535、0.522、0.530、0.517 Hz。关闭两路后频率误差下降，路程误差却从 4.965 增至 5.183
         %D。当前经验输入主要改变了移动总量，对换向时机的复现仍有偏差。

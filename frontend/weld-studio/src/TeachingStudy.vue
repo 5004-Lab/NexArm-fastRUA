@@ -8,25 +8,32 @@ import Plate from './Plate.vue'
 import MatrixPlot from './MatrixPlot.vue'
 import ForceGraph from './ForceGraph.vue'
 import RetrievalStudy from './RetrievalStudy.vue'
+import StageOverview from './StageOverview.vue'
+import StageExample from './StageExample.vue'
 import PhaseOverview from './PhaseOverview.vue'
 import PhaseExample from './PhaseExample.vue'
-const props = defineProps({ initial: String, phase: Boolean })
-const labels = { ...arms, noRotation: '关闭相位旋转', previous: '上轮真实图谱' }
-const sectionNumber = props.phase ? '6.7' : '6.6'
-const totalModels = props.phase ? 20 : 15
-const phaseBase = root + 'static/teaching-phase-01/'
+const props = defineProps({ initial: String, phase: Boolean, stage: Boolean })
+const followup = props.phase || props.stage
+const labels = {
+  ...arms,
+  ...(props.stage ? { noState: '关闭图谱阶段输入' } : { noRotation: '关闭相位旋转' }),
+  previous: '上轮真实图谱',
+}
+const sectionNumber = props.stage ? '6.8' : props.phase ? '6.7' : '6.6'
+const totalModels = followup ? 20 : 15
+const phaseBase = root + (props.stage ? 'static/teaching-stage-01/' : 'static/teaching-phase-01/')
 const base = root + 'static/teaching-state-01/'
 const tabs = {
   data: '原片筛选',
   graph: '经验图谱',
   train: '模型训练',
   validation: '验证集',
-  test: props.phase ? '留出集复验' : '独立测试集',
+  test: followup ? '留出集复验' : '独立测试集',
 }
 const splits = {
   train: '训练集',
   validation: '验证集',
-  test: props.phase ? '留出复验集' : '独立测试集',
+  test: followup ? '留出复验集' : '独立测试集',
 }
 const stages = {
   ...splits,
@@ -48,7 +55,7 @@ const msg = ref(''),
   seed = ref(42),
   order = ref(''),
   search = ref(''),
-  measure = ref('frequency')
+  measure = ref(props.stage ? 'dwell' : 'frequency')
 let timer,
   disposed = false
 const get = async (name, dir = base) => {
@@ -65,14 +72,14 @@ async function loadSection(f) {
   msg.value = ''
   try {
     const report = validStudy(
-      await get(f, props.phase ? phaseBase : base),
-      props.phase ? 'phase' : 'v3',
+      await get(f, followup ? phaseBase : base),
+      props.stage ? 'stage' : props.phase ? 'phase' : 'v3',
     )
     if (report.partition !== f) throw Error('评估集不匹配')
     const other = results.value[f === 'test' ? 'validation' : 'test']
     if (
       other &&
-      (other.freeze !== report.freeze || (props.phase && other.fullLock !== report.fullLock))
+      (other.freeze !== report.freeze || (followup && other.fullLock !== report.fullLock))
     )
       throw Error('评估权重不一致，请刷新页面')
     results.value = { ...results.value, [f]: report }
@@ -90,7 +97,7 @@ function selectSection(f) {
 async function refresh() {
   try {
     const s = await get('index')
-    if (props.phase) {
+    if (followup) {
       const phaseStatus = await get('index', phaseBase)
       Object.assign(s, phaseStatus, { archive: phaseStatus.archive })
     }
@@ -110,7 +117,7 @@ async function refresh() {
       section.value =
         props.initial === 'test' && !s.completed.includes('test') ? 'train' : props.initial
     } else if (first && s.completed.includes('test')) section.value = 'test'
-    if (first && props.phase && !s.completed.includes('test') && !props.initial)
+    if (first && followup && !s.completed.includes('test') && !props.initial)
       section.value = 'train'
     msg.value = ''
     await loadSection(section.value)
@@ -253,7 +260,7 @@ const curves = computed(() => {
   if (now?.seed === seed.value && !active.some((x) => x.arm === now.arm))
     active.push({ ...now, validationLoss: now.validation })
   return ['losses', 'validationLoss'].map((k, j) => ({
-    title: j ? '(b) 验证目标' : '(a) 训练目标',
+    title: j ? '验证目标' : '训练目标',
     xlabel: 'Epoch',
     ylabel: 'Loss',
     integer: true,
@@ -328,8 +335,9 @@ const bands = computed(() => study.value?.paired[measure.value])
 <template>
   <nav v-if="!initial || initial === 'data'" class="trial-tabs" aria-label="实验分类">
     <a href="#results">全部实验</a><a href="#results/retrieval">6.5　经验检索实验</a
-    ><a href="#results/corpus" :aria-current="!phase ? 'page' : null">6.6　教学视频独立评估</a
+    ><a href="#results/corpus" :aria-current="!followup ? 'page' : null">6.6　教学视频独立评估</a
     ><a href="#results/phase" :aria-current="phase ? 'page' : null">6.7　相位对齐实验</a>
+    <a href="#results/stage" :aria-current="stage ? 'page' : null">6.8　动作阶段预测实验</a>
   </nav>
   <section class="prose teaching-study">
     <p v-if="msg" role="alert">{{ msg }}</p>
@@ -348,10 +356,14 @@ const bands = computed(() => study.value?.paired[measure.value])
           {{ text }}
         </button>
         <a
-          v-if="status.completed.includes('test') && (!phase || status.archive)"
+          v-if="status.completed.includes('test') && (!followup || status.archive)"
           class="textbtn"
           :href="
-            phase ? phaseBase + 'Weld-RUA-phase-study.zip' : base + 'Weld-RUA-teaching-study.zip'
+            stage
+              ? phaseBase + 'Weld-RUA-stage-study.zip'
+              : phase
+                ? phaseBase + 'Weld-RUA-phase-study.zip'
+                : base + 'Weld-RUA-teaching-study.zip'
           "
           download
           >下载结果包</a
@@ -594,7 +606,18 @@ const bands = computed(() => study.value?.paired[measure.value])
         >
       </template>
       <template v-else-if="section === 'train'">
-        <template v-if="phase">
+        <template v-if="stage">
+          <h2>动作阶段驱动的连续调速</h2>
+          <p>
+            由前 32 点估计当前运动状态。沿三条训练路径的状态转移矩阵往前推算 32
+            步，将状态概率、示范阶段和速度送入阶段预测器。模型分配低速时段，按推进和换向概率调节其余步长，再累积位移生成轨迹。
+          </p>
+          <p>
+            真实图谱、打乱图谱、无图谱各训练五次。第四组只移除图谱送给阶段预测器的特征，保留历史观测、路径向量和相位参考。每次训练
+            20 轮，依据验证集损失选轮。全部 20 份权重锁定后才计算留出误差。
+          </p>
+        </template>
+        <template v-else-if="phase">
           <h2>相位条件下的连续动作生成</h2>
           <p>
             用观测前 32
@@ -659,6 +682,7 @@ const bands = computed(() => study.value?.paired[measure.value])
       <template v-else-if="study">
         <RetrievalStudy :key="section" :study="study" @inspect="inspect">
           <template #phase-example="slot">
+            <StageExample v-if="stage" v-bind="slot" />
             <PhaseExample v-if="phase" v-bind="slot" />
           </template>
           <template #channels="{ macro }">
@@ -669,9 +693,19 @@ const bands = computed(() => study.value?.paired[measure.value])
             </p>
           </template>
           <template #interpretation="{ macro }">
+            <StageOverview v-if="stage" :study="study" :macro="macro" />
             <PhaseOverview v-if="phase" :study="study" :macro="macro" />
             <h2>跨原片的收益是否稳定？</h2>
-            <p v-if="phase">
+            <p v-if="stage">
+              所有区间始终以原片为统计单位。本轮复用 6.7
+              的留出集，比较上轮时包含解码器及训练目标的变化。关闭图谱阶段输入重训用于单独检验这条输入通道。
+              <span v-if="study.partition === 'test'"
+                >相较无图组，真实图谱的平均位置误差降低 1.78%，路程误差降低
+                3.62%。但相较打乱图谱，两者差值的区间都包含零，摆幅误差还增加了
+                6.51%。本轮未观察到稳定的图谱增益。</span
+              >
+            </p>
+            <p v-else-if="phase">
               以下区间固定按原片等权计算，未校正多重比较。上一轮还使用了不同的解码器和损失，关闭旋转重训用于分离旋转的贡献。
               <span v-if="study.partition === 'test'"
                 >相对无图组，平均位置误差下降 1.16%，仅半数原片改善。终点误差下降
@@ -728,7 +762,7 @@ const bands = computed(() => study.value?.paired[measure.value])
                 }}g　将三条检索路径中与目标同类的权重相加，按原片等权汇总。整窗标签仅用于事后核对。该指标衡量检索关联性，不代表动作生成精度。</template
               >
             </Pane>
-            <p v-if="!phase && study.partition === 'test'">
+            <p v-if="!followup && study.partition === 'test'">
               在自动标签下，真实图谱比打乱组给同类模式多分配 19.42 个百分点的权重，给同类节律多分配
               13.99 个百分点。分组查看时，高频往复的频率误差低于无图组，间歇停留和非周期调节则更高。
             </p>

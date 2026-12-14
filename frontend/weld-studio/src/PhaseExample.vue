@@ -29,13 +29,13 @@ const charts = computed(() => {
   }
   return [
     {
-      title: '(a) 输入参考',
+      title: '输入参考',
       xlabel: '预测时距 / s',
       ylabel: '横移 / %D',
       lines: [guide('未旋转', c.original, 1), guide('已对齐', c.guide, 0)],
     },
     {
-      title: '(b) 生成动作',
+      title: '生成动作',
       xlabel: '观测后时间 / s',
       ylabel: '去趋势横移 / %D',
       lines: [

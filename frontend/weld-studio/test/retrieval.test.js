@@ -1,3 +1,4 @@
+import { stageStats } from '../src/stageStats.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -147,4 +148,58 @@ test('teaching reports require frozen evaluation, split identity and paired resu
   assert.equal(validStudy(d, 'v3').partition, 'test')
   d.partition = 'train'
   assert.throws(() => validStudy(d, 'v3'))
+})
+
+test('stage estimates keep original video weights and require matched controls', () => {
+  const d = fixture()
+  const seq = (v) => Array(32).fill(v)
+  const c = [
+    [0.5, 0, 0],
+    [0, 0.25, 0],
+    [0, 0, 0.25],
+  ]
+  Object.assign(d, {
+    schema: 'teaching-stage-v1',
+    freeze: 'fixed',
+    fullLock: 'locked',
+    pilot: 'prior',
+    partition: 'test',
+    trainMedian: 0.2,
+    stageRuns: d.seeds.map((seed) => ({ seed, checkpoint: 'hash', group: 'no_state' })),
+    paired: Object.fromEntries(Object.keys(metrics).map((k) => [k, { noState: {}, previous: {} }])),
+  })
+  for (const r of d.references)
+    Object.assign(r, {
+      constantSeconds: r.code,
+      times: Array.from({ length: 64 }, (_, i) => i / 32),
+      state: seq(0),
+      speed: seq(1),
+      style: { dwell: 0 },
+    })
+  for (const run of d.runs)
+    for (const r of run.rows) {
+      r.style = { dwell: 0 }
+      r.stage = {
+        prob: seq([1, 0, 0]),
+        prior: seq([0, 0, 0]),
+        state: seq(0),
+        speed: seq(1),
+        offState: seq(0),
+        offSpeed: seq(1),
+        confusion: c,
+        headConfusion: c,
+        fraction: 0.125,
+      }
+      r.noState = r.previous = r.muteState = r.stateOnly = r.raw = r.metrics
+    }
+  validStudy(d, 'stage')
+  const stats = stageStats(d, true)
+  assert.equal(stats.constant, 1.25)
+  assert.equal(stats.rows[0].macro, 1)
+  assert.equal(stats.rows[0].headError, 0.125)
+  assert.equal(summarise(d, true, 'noState').real.dwell.avg, 6)
+  const rows = exportRows(d)
+  assert.ok(rows.every((r) => r.length === rows[0].length))
+  d.runs[0].rows[0].stage.prob.pop()
+  assert.throws(() => validStudy(d, 'stage'))
 })

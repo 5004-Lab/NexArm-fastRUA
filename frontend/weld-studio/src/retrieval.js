@@ -11,11 +11,31 @@ export const metrics = {
 export const mean = (xs) => xs.reduce((s, x) => s + x, 0) / xs.length
 export function validStudy(d, version) {
   const phase = version === 'phase'
-  const teaching = version === 'v3' || phase
+  const stage = version === 'stage'
+  const teaching = version === 'v3' || phase || stage
   if (
     d.schema !==
-      (phase ? 'teaching-phase-v1' : teaching ? 'teaching-v3' : 'retrieval-' + version) ||
+      (stage
+        ? 'teaching-stage-v1'
+        : phase
+          ? 'teaching-phase-v1'
+          : teaching
+            ? 'teaching-v3'
+            : 'retrieval-' + version) ||
     !d.finished ||
+    (stage &&
+      (!d.fullLock ||
+        !d.pilot ||
+        !Number.isFinite(d.trainMedian) ||
+        d.stageRuns?.length !== d.seeds.length ||
+        d.seeds.some(
+          (s) => !d.stageRuns.some((v) => v.seed === s && v.group === 'no_state' && v.checkpoint),
+        ) ||
+        d.references.some(
+          (r) =>
+            r.state?.length !== 32 || r.speed?.length !== 32 || !Number.isFinite(r.constantSeconds),
+        ) ||
+        Object.keys(metrics).some((m) => !d.paired?.[m]?.noState || !d.paired?.[m]?.previous))) ||
     (phase &&
       (!d.fullLock ||
         !d.pilot ||
@@ -47,6 +67,25 @@ export function validStudy(d, version) {
           (r, i) =>
             r.code !== d.references[i].code ||
             r.pred.length !== 32 ||
+            (stage &&
+              (!Number.isFinite(r.style?.dwell) ||
+                r.stage?.prob?.length !== 32 ||
+                r.stage.state?.length !== 32 ||
+                r.stage.speed?.length !== 32 ||
+                r.stage.confusion?.length !== 3 ||
+                r.stage.headConfusion?.length !== 3 ||
+                r.stage.prior?.length !== 32 ||
+                !Number.isFinite(r.stage.fraction) ||
+                (arm === 'real' &&
+                  (r.stage.offSpeed?.length !== 32 || r.stage.offState?.length !== 32)) ||
+                Object.keys(metrics).some(
+                  (k) =>
+                    !Number.isFinite(r.previous?.[k]) ||
+                    (arm === 'real' &&
+                      ['noState', 'raw', 'stateOnly', 'muteState'].some(
+                        (f) => !Number.isFinite(r[f]?.[k]),
+                      )),
+                ))) ||
             (phase &&
               arm === 'real' &&
               (r.comparison?.guide?.length !== 32 ||
@@ -116,7 +155,16 @@ export function summarise(d, macro = false, field = 'metrics') {
   const keys = d.references.map((r) => r.source)
   const groups = [...new Set(keys)]
   const result = {}
-  for (const arm of ['pathOnly', 'guideOnly', 'noRotation', 'previous'].includes(field)
+  for (const arm of [
+    'pathOnly',
+    'guideOnly',
+    'noRotation',
+    'noState',
+    'raw',
+    'stateOnly',
+    'muteState',
+    'previous',
+  ].includes(field)
     ? ['real']
     : Object.keys(arms)) {
     const runs = d.seeds.map((seed) => d.runs.find((r) => r.arm === arm && r.seed === seed))
@@ -161,7 +209,11 @@ export function retrievalAgreement(d, field, arm) {
 
 export function exportRows(d) {
   const keys = Object.keys(metrics)
-  const extra = d.rotationRuns ? ['noRotation', 'previous'] : []
+  const extra = d.stageRuns
+    ? ['previous', 'noState', 'stateOnly', 'muteState', 'raw']
+    : d.rotationRuns
+      ? ['noRotation', 'previous']
+      : []
   return [
     [
       'schema',
@@ -175,6 +227,15 @@ export function exportRows(d) {
       ...keys.map((k) => 'guide_only_' + k),
       ...extra.flatMap((c) => keys.map((k) => c + '_' + k)),
       ...(d.rotationRuns ? ['rotation_control_checkpoint'] : []),
+      ...(d.stageRuns
+        ? [
+            'state_control_checkpoint',
+            'target_seconds',
+            'generated_seconds',
+            'predicted_fraction',
+            'constant_seconds',
+          ]
+        : []),
       'response',
       'checkpoint_sha256',
     ],
@@ -192,6 +253,15 @@ export function exportRows(d) {
         ...extra.flatMap((c) => keys.map((k) => r[c]?.[k] ?? '')),
         ...(d.rotationRuns
           ? [run.arm === 'real' ? d.rotationRuns.find((z) => z.seed === run.seed).checkpoint : '']
+          : []),
+        ...(d.stageRuns
+          ? [
+              run.arm === 'real' ? d.stageRuns.find((z) => z.seed === run.seed).checkpoint : '',
+              d.references[i].style.dwell,
+              r.style.dwell,
+              r.stage.fraction,
+              d.references[i].constantSeconds,
+            ]
           : []),
         r.response,
         run.checkpoint,

@@ -9,7 +9,7 @@ export const subheads = {
   net: '时序属性图谱构建',
   encoding: '经验路径联合编码',
   training: '经验条件策略微调',
-  learning: '并行相位轨迹解码',
+  learning: '阶段驱动连续调速',
 }
 export const stepNotes = {
   recognition: '按时间戳将讲解和字幕定位到示范画面，选取操作连续且交互点可见的区间。',
@@ -20,8 +20,8 @@ export const stepNotes = {
   net: '以片段为索引，将情境、动作和意图假设关联到相应的基元统计，形成可追溯的经验路径。',
   encoding: '将每条经验路径的语义描述和 24 维运动属性投影到同一特征空间。',
   training:
-    '将训练图谱的路径表示注入 Fast-RUA，以示范后半段为监督信号，联合微调低秩适配器和动作预测头。',
-  learning: '同时查询 32 个未来相位，解码样条残差，再用观测方向校正轨迹。原始预测和校正预测分开报告。',
+    '将训练图谱中的路径和时序转移送入模型，以示范后半段的阶段、时长和轨迹为监督信号，联合更新低秩适配器和动作预测头。',
+  learning: '从图谱转移概率预测推进、换向和停留时机，调节步速并累积成连续轨迹。',
 }
 const chapter = (title, objective, input, output, keys, signals, equation) => [
   title,
