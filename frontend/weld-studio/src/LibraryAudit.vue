@@ -214,10 +214,10 @@ const exportRows = () =>
   <template v-if="data.length">
     <h2>5.1　视频来源</h2>
     <p>
-      全库按编号读取
+      本文以焊接教学视频作为连续操作的研究样本。全库按编号读取
       {{ data.length.toLocaleString() }} 条记录，教学原片和研究片段分层统计。每条视频在时长的 5% 至 95%
       之间等距取六帧，共解码 {{ frameCount.toLocaleString() }} 帧。以 192 × 108
-      灰度图统计两端亮度占比，比较弧光和暗部对画面可见性的影响。该指标描绘曝光分布，不单独决定样本是否入选。
+      灰度图统计两端亮度占比，比较高光和暗部对画面可见性的影响。该指标描绘曝光分布，不单独决定样本是否入选。
     </p>
     <div class="study-scroll">
       <table class="research-table">

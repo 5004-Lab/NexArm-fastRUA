@@ -138,7 +138,7 @@ watch(data, () => {
   <div v-else-if="!detail" class="overview workspace">
     <section class="dock flow">
       <div class="dock-title">
-        <b>运枪手法识别数据集</b><button class="textbtn" @click="reload">更新数据</button>
+        <b>操作模式识别数据集</b><button class="textbtn" @click="reload">更新数据</button>
       </div>
       <div class="scroll">
         <table>
@@ -214,12 +214,12 @@ watch(data, () => {
       </div>
     </section>
     <section class="dock">
-      <div class="dock-title"><b>手法分布</b><span>自动标签 · 单位为段</span></div>
+      <div class="dock-title"><b>操作模式分布</b><span>自动标签 · 单位为段</span></div>
       <div class="scroll">
         <table class="numeric">
           <thead>
             <tr>
-              <th>运枪手法</th>
+              <th>操作模式</th>
               <th>训练</th>
               <th>验证</th>
               <th>合计</th>
@@ -264,8 +264,8 @@ watch(data, () => {
           <option value="">全部视频</option>
           <option v-for="s in sources" :key="s.id" :value="s.id">{{ s.number }}</option>
         </select>
-        <select aria-label="手法" v-model="label">
-          <option value="">全部手法</option>
+        <select aria-label="操作模式" v-model="label">
+          <option value="">全部操作模式</option>
           <option v-for="k in data.classes" :key="k" :value="k">{{ data.labels[k] }}</option>
         </select>
         <select aria-label="划分" v-model="filter">
@@ -352,7 +352,7 @@ watch(data, () => {
               </tr>
             </tbody>
           </table>
-          <Plate :panels="plots" label="片段运枪轨迹" :legend="false" />
+          <Plate :panels="plots" label="片段操作轨迹" :legend="false" />
         </div>
         <p v-else class="empty">{{ selected.reason || '没有有效轨迹' }}</p>
       </section>

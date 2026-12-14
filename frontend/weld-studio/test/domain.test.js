@@ -2,16 +2,22 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import katex from 'katex'
-import { sections, subheads } from '../src/methodBank.js'
+import { sections, subheads, paperTitle, stepNotes } from '../src/methodBank.js'
 import { steps } from '../src/methods.js'
 import { localGraph, paths } from '../src/agentStudy.js'
 
 const source = (name) => readFileSync(new URL('../src/' + name, import.meta.url), 'utf8')
 
-test('the three research modules expose the welding methods with reproducible figures', () => {
+test('the three research modules use action-level titles with reproducible figures', () => {
   const titles = ['perception', 'discovery', 'generation'].map((k) => sections[k][0])
-  assert.match(titles[0], /运枪/)
-  for (const t of [...titles, ...Object.values(subheads)]) assert.doesNotMatch(t, /与|结果$/)
+  assert.match(titles[0], /交互点.*操作/)
+  assert.match(titles[1], /运动基元.*经验/)
+  assert.match(titles[2], /Fast-RUA.*动作生成/)
+  assert.match(paperTitle, /Fast-RUA/)
+  assert.deepEqual(Object.keys(stepNotes), Object.keys(subheads))
+  for (const name of Object.values(subheads)) assert.ok(name.length >= 7 && name.length <= 9)
+  for (const t of [...titles, ...Object.values(subheads)])
+    assert.doesNotMatch(t, /与|结果$|运枪|手法|焊枪/)
   assert.match(source('App.vue'), /StudyMethods/)
   assert.match(source('StudyMethods.vue'), /LibraryAudit/)
   assert.match(source('StudyMethods.vue'), /ConceptImage/)

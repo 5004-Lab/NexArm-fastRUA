@@ -172,7 +172,7 @@ function exportPoints() {
             <dd>{{ r.quote?.text || '该时段无直接引用' }}</dd>
           </template>
           <template v-if="topic !== 'recognition' && topic !== 'trajectory'">
-            <dt>手法</dt>
+            <dt>操作模式</dt>
             <dd>
               <strong>{{ r.decision.label }}</strong
               >　{{ r.decision.reason }}
@@ -207,7 +207,7 @@ function exportPoints() {
       </div>
     </div>
     <template v-if="topic === 'techniques' || topic === 'perception'">
-      <h3>运枪手法特征</h3>
+      <h3>操作节律特征</h3>
       <div v-if="r.motion?.signatures" class="study-scroll" style="margin-bottom: 10px">
         <table class="research-table">
           <thead>

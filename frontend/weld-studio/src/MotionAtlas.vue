@@ -105,9 +105,9 @@ const clock = computed(() => props.r.motion)
       ></Pane
     >
     <details>
-      <summary>手法分布矩阵</summary>
+      <summary>操作模式分布矩阵</summary>
       <div class="pair">
-        <Pane title="手法标签变化" name="semantic-shift" graphic>
+        <Pane title="操作模式标签变化" name="semantic-shift" graphic>
           <MatrixPlot :chart="cross" label="行 · 视觉初判　列 · 跨模态判别 / 窗" integer />
           <template #caption>记录两次语义判断的联合频数，未使用人工真值。</template></Pane
         >

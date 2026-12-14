@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, onUnmounted, defineAsyncComponent } from 'vue'
+import { computed, ref, watch, onUnmounted, defineAsyncComponent } from 'vue'
 import { csv, fmt, downloadJson, url } from './research.js'
 import { curves, predictionPanels, methods } from './agentStudy.js'
 import Pane from './Pane.vue'
@@ -10,6 +10,8 @@ import Trajectory3D from './Trajectory3D.vue'
 const DigitalTwin3D = defineAsyncComponent(() => import('./DigitalTwin3D.vue'))
 import { compare, measures } from './forecast.js'
 import TrialTable from './TrialTable.vue'
+import ExperimentIndex from './ExperimentIndex.vue'
+const emit = defineEmits(['chooseRun'])
 import { localGraph } from './agentStudy.js'
 import ForceGraph from './ForceGraph.vue'
 
@@ -17,11 +19,25 @@ const props = defineProps({ topic: String, s: Object, g: Object, p: Object })
 const epoch = defineModel('epoch', { type: Number })
 const key = ref(sessionStorage.getItem('agent-code-' + props.g.id) || '07-0246-001'),
   hash = ref(location.hash)
+watch(
+  () => props.g.id,
+  (id) => {
+    key.value = sessionStorage.getItem('agent-code-' + id) || '07-0246-001'
+  },
+)
 const update = () => (hash.value = location.hash)
 window.addEventListener('hashchange', update)
 onUnmounted(() => window.removeEventListener('hashchange', update))
 const experiment = computed(() => props.topic === 'results')
-const tab = computed(() => hash.value.split('/')[1] || 'case')
+const tab = computed(() => {
+  const section = hash.value.split('/')[1]
+  return ['case', 'ablation', 'comparison'].includes(section) ? section : 'all'
+})
+const showAll = computed(() => experiment.value && tab.value === 'all')
+const caseModels = computed(() =>
+  study.value ? [...new Set([...study.value.ablations, ...study.value.all])] : [],
+)
+
 const study = computed(() => compare(props.g, props.p, props.s))
 const current = computed(() => props.p?.rows.find((x) => x.code === key.value) || props.p?.rows[0])
 const r = computed(() => props.g.rows.find((x) => x.code === current.value?.code))
@@ -62,7 +78,7 @@ const twin = computed(() => ({
   transformer: benchTransformer.value,
 }))
 function changeCase(e) {
-  key.value = e.target.value
+  key.value = typeof e === 'string' ? e : e.target.value
   sessionStorage.setItem('agent-code-' + props.g.id, key.value)
 }
 function remember() {
@@ -77,15 +93,17 @@ function sample() {
   <nav v-if="experiment" class="trial-tabs">
     <a
       v-for="[id, h] in [
+        ['all', '全部实验'],
         ['case', '6.1　案例分析'],
         ['ablation', '6.2　消融实验'],
         ['comparison', '6.3　对比实验'],
       ]"
-      :href="'#results/' + id"
+      :href="id === 'all' ? '#results' : '#results/' + id"
       :aria-current="tab === id || (id === 'case' && tab === 'analysis') ? 'page' : null"
       >{{ h }}</a
     >
   </nav>
+  <ExperimentIndex v-if="showAll" :s="s" :g="g" @select="emit('chooseRun', $event)" />
   <template v-if="topic === 'training'">
     <div class="study-scroll">
       <table class="research-table">
@@ -202,6 +220,44 @@ function sample() {
     <template v-else>
       <section v-if="experiment" class="prose">
         <h2>6.1　案例分析</h2>
+        <p>
+          在第 {{ n }} 轮的
+          {{ study.refs.length }}
+          个留出窗口中，用同一组图像坐标比较后续位置。选择片段编号可查阅其操作证据、经验关系和全部预测误差。
+        </p>
+        <div class="study-scroll">
+          <table class="research-table">
+            <caption>
+              留出样本的逐窗评价　图谱条件策略
+            </caption>
+            <thead>
+              <tr>
+                <th>片段</th>
+                <th>操作模式</th>
+                <th v-for="[k, label, hint] in measures" :key="k" :title="hint">{{ label }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="(item, i) in study.refs"
+                :key="item.code"
+                :class="{ highlight: item.code === r.code }"
+              >
+                <th>
+                  <button
+                    class="textbtn"
+                    :aria-pressed="item.code === r.code"
+                    @click="changeCase(item.code)"
+                  >
+                    {{ item.code }}
+                  </button>
+                </th>
+                <td>{{ item.decision.label }}</td>
+                <td v-for="[k] in measures" :key="k">{{ fmt(study.model.windows[i][k], 5) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <div class="case-video">
           <video
             :key="r.code"
@@ -234,9 +290,7 @@ function sample() {
         <h3>示范中的运动规律</h3>
         <p v-if="r.motion?.signatures">
           在 {{ fmt(r.motion.duration, 2) }} s 内，交互点平均速率为每秒
-          {{
-            fmt(r.motion.speed.reduce((a, b) => a + b, 0) / r.motion.speed.length, 4)
-          }}
+          {{ fmt(r.motion.speed.reduce((a, b) => a + b, 0) / r.motion.speed.length, 4) }}
           个图像对角线长度，横向幅度为
           {{ fmt(r.motion.signatures.lateral_amp, 4) }} 个图像对角线长度，往复频率为
           {{ fmt(r.motion.signatures.osc_freq_hz, 2) }} Hz，驻留占比为
@@ -265,7 +319,7 @@ function sample() {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="m in study.ablations">
+              <tr v-for="m in caseModels" :key="m.name">
                 <th>{{ m.name }}</th>
                 <td v-for="[k] in measures">{{ fmt(m.windows[selectedIndex][k], 5) }}</td>
               </tr>
@@ -286,7 +340,7 @@ function sample() {
           >{{ r.code }} · 以图像宽、高分别归一化。预测误差相对原片光流轨迹计算。</template
         >
       </Pane>
-      <Pane title="运枪轨迹的时空分布" :name="current.code + '-phase'" graphic>
+      <Pane title="操作轨迹的时空分布" :name="current.code + '-phase'" graphic>
         <Trajectory3D v-bind="twin" />
         <template #caption
           >第三轴可切换归一化时间和片段秒数。旋转视角可区分投影重合但发生时刻不同的轨迹点。</template
@@ -297,6 +351,17 @@ function sample() {
         <summary>在线推理</summary>
         <OnlinePanel :s="s" :p="p" :key="s.id" />
       </details>
+      <template v-if="showAll">
+        <TrialTable
+          v-for="ab in [true, false]"
+          :key="String(ab) + s.id"
+          :run="s"
+          :qc="g.cleaning"
+          :epoch="n"
+          :study="study"
+          :ablation="ab"
+        />
+      </template>
     </template>
   </template>
   <p v-else>正在读取该轮的预测记录。</p>

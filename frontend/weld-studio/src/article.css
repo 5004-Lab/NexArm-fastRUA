@@ -854,3 +854,28 @@ main.article {
     break-after: avoid;
   }
 }
+
+.article .agent-page .trials .study-scroll,
+.article .agent-page .experiment-index .study-scroll {
+  max-height: none;
+}
+.article .agent-page .prose tr.highlight :is(td, th) {
+  background: #e6f3fd;
+  font-weight: 600;
+}
+.article .experiment-index .archive :is(th, td) {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.article .agent-page .trials h2 {
+  margin-top: 32px;
+}
+
+.toc nav .method-title {
+  text-wrap: balance;
+}
+@media (min-width: 1510px) {
+  .toc nav .method-title {
+    letter-spacing: 0;
+  }
+}

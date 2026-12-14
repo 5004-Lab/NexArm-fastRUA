@@ -32,7 +32,7 @@ const panels = computed(() =>
 )
 </script>
 <template>
-  <Pane v-if="panels.length" title="四类手法的横向响应" graphic name="stroke-median">
+  <Pane v-if="panels.length" title="四类操作模式的横向响应" graphic name="stroke-median">
     <Plate :panels="panels" :columns="2" :legend="false" />
     <template #caption>各类片段按相对时间对齐，实线为逐点中位数。</template>
   </Pane>

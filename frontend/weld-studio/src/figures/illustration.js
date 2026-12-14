@@ -241,7 +241,7 @@ export function miniGraph(x, y, scale = 1) {
     [160, 119],
     [245, 63],
   ]
-  const dots = ['片段', '手法', '情境', '动作', '边界', '相位', '意图']
+  const dots = ['片段', '模式', '情境', '动作', '边界', '相位', '意图']
   const colors = [white, blue, green, '#ffdc89', cream, '#d6e3bc', '#ffbf94']
   return h('g', { transform: 'translate(' + x + ' ' + y + ') scale(' + scale + ')' }, [
     ...[

@@ -33,13 +33,16 @@ async function refresh() {
     const get = (params) => request('agent-study', params, null, ctl.signal)
     const next = await get({ id: selected.value })
     if (!next) throw Error('当前无图条件实验记录。')
-    if (next.id !== s.value?.id) {
-      epoch.value = 0
-      p.value = null
-    }
-    if (next.graph !== s.value?.graph || !g.value) g.value = await get({ id: next.id, part: 'graph' })
     if (ctl.signal.aborted) return
-    s.value = next
+    const changed = next.id !== s.value?.id
+    if (changed && epoch.value) {
+      epoch.value = 0
+      return
+    }
+    const graph =
+      next.graph !== s.value?.graph || !g.value ? await get({ id: next.id, part: 'graph' }) : g.value
+    if (ctl.signal.aborted) return
+    let prediction = changed ? null : p.value
     const n = epoch.value || next.epoch
     if (
       mode.value &&
@@ -50,10 +53,15 @@ async function refresh() {
     ) {
       const pred = await get({ id: next.id, part: 'predictions', epoch: n })
       if (ctl.signal.aborted) return
-      if (pred.id !== next.id || pred.corpus !== g.value.id || pred.epoch !== n)
+      if (pred.id !== next.id || pred.corpus !== graph.id || pred.epoch !== n)
         throw Error('实验版本不一致')
-      p.value = pred
+      prediction = pred
     }
+    // Publish a consistent snapshot of the chosen run only after all version checks pass.
+    if (graph.id !== next.corpus) throw Error('实验图谱版本不一致')
+    g.value = graph
+    p.value = prediction
+    s.value = next
     err.value = ''
   } catch (e) {
     if (!ctl.signal.aborted) err.value = e.message
@@ -97,7 +105,7 @@ refresh()
           返回最新实验
         </button>
       </p>
-      <div v-if="training || selected" class="agent-row">
+      <div v-if="training || selected || topic === 'results'" class="agent-row">
         <label
           >实验记录
           <select v-model="selected" aria-label="训练记录">
@@ -105,7 +113,7 @@ refresh()
             <option v-for="id in s.runs" :value="id">{{ id }}</option>
           </select></label
         >
-        <span>{{ s.id }} · {{ g.kinetic ? '异构运动拓扑' : '历史语义模型' }}</span>
+        <span>{{ s.id }} · {{ g.kinetic ? '时序经验图谱' : '历史语义模型' }}</span>
         <template v-if="training"
           ><label> <input v-model="rebuild" type="checkbox" />重新提炼示范</label
           ><label
@@ -116,7 +124,7 @@ refresh()
           </button></template
         >
         <a v-else href="#training">离线训练记录</a
-        ><a v-if="topic !== 'learning'" href="#learning">在线生成</a>
+        ><a v-if="topic !== 'learning'" href="#learning">连续动作生成</a>
         <button class="textbtn" @click="downloadJson(s.id, s)">导出记录</button>
       </div>
       <p v-if="studio.busy?.stage === 'agent_extract'" role="status">
@@ -150,6 +158,12 @@ refresh()
         </p>
       </template>
       <ActionResults
+        @choose-run="
+          (id) => {
+            epoch = 0
+            selected = id
+          }
+        "
         v-if="mode || topic === 'overview'"
         :topic="topic"
         :g="g"

@@ -119,11 +119,11 @@ const posterior = (t) => t.motion.posterior.map((r) => r.indexOf(Math.max(...r))
 export function intro({ t }) {
   return G(
     box(2, 2, 1436, 616),
-    strip(2, 2, 1436, 53, '从焊工的局部判断到可观测的运枪节律', blue),
+    strip(2, 2, 1436, 53, '从局部情境辨识操作节律', blue),
     image(operator, 22, 100, 395, 264),
-    title(220, 396, '焊工在操作中调整节律', 24),
+    title(220, 396, '操作者根据局部变化调整动作', 24),
     left(46, 445, '示范中的观察对象', 22, 700),
-    left(46, 487, '相对于接头边缘的动作位置', 22),
+    left(46, 487, '相对于操作边界的位置', 22),
     left(46, 527, '换向前后的推进及短暂停留', 22),
     block(396, 261, 467, 261, 17),
     dotbox(480, 83, 419, 449, '#647d48', green),
@@ -141,7 +141,7 @@ export function intro({ t }) {
     left(528, 471, '何时换向？在何处停留？', 22),
     block(902, 261, 967, 261, 17),
     title(1190, 106, '同一示范的两种描述', 24),
-    tag(988, 137, 405, 57, '手法类别　' + t.decision.label, sky, 22, 700),
+    tag(988, 137, 405, 57, '操作模式　' + t.decision.label, sky, 22, 700),
     title(1190, 237, '横向位移随时间的变化', 22),
     wave(1073, 278, 304, 150, t, 'd_proj', palette[0], '横向位移 / D', 3),
     lst(1198, 520, 'D 为图像对角线长度', 21),
@@ -162,7 +162,7 @@ export function framework(st, frames) {
     title(723, 105, 'B　' + steps[1]),
     title(1197, 105, 'C　' + steps[2]),
     image(fillet, 35, 145, 204, 136),
-    lst(137, 306, '运枪示意', 20),
+    lst(137, 306, '操作示意', 20),
     tag(260, 144, 190, 47, '示范视频 V'),
     tag(260, 205, 190, 47, '时标讲解 D'),
     tag(260, 266, 190, 47, '画面字幕'),
@@ -178,7 +178,7 @@ export function framework(st, frames) {
     xy(1064, 152, 155, 113, t),
     tag(1246, 144, 154, 55, '局部图像', white, 21),
     tag(1246, 207, 154, 51, '轨迹特征', white, 21),
-    tag(1246, 266, 154, 51, '手法类别', gold, 21, 700),
+    tag(1246, 266, 154, 51, '操作模式', gold, 21, 700),
     line(2, 352, 1438, 352),
     line(2, 405, 1438, 405),
     tip(268, 378, '示范片段　⟨ Dᵢ , Pᵢ , ŷᵢ ⟩'),
@@ -193,7 +193,7 @@ export function framework(st, frames) {
     dotbox(19, 462, 337, 292, '#668853', '#f8fbf5'),
     dotbox(375, 462, 320, 292, '#668853', '#f8fbf5'),
     miniGraph(66, 524, 0.98),
-    lst(186, 705, '手法、情境及意图假设', 21),
+    lst(186, 705, '操作模式、情境及意图假设', 21),
     sequence(407, 506, 255, 38, posterior(t), state),
     lst(534, 575, '四态运动序列', 20),
     t.motion.dwell.map((v, i) =>
@@ -284,7 +284,7 @@ export function perception({ t, train }, frames) {
     block(614, 747, 614, 779, 13),
     tag(470, 780, 291, 54, '视觉语言模型判别', gold, 22, 700),
     block(769, 733, 822, 733, 16),
-    title(1116, 602, '训练窗的手法分布', 23),
+    title(1116, 602, '训练片段的模式分布', 23),
     types.map((name, i) => {
       const n = train.filter((r) => r.decision.label === name).length
       return G(
@@ -301,7 +301,7 @@ export function perception({ t, train }, frames) {
         left(969 + n * 50, 643 + i * 44, n + ' 窗', 19),
       )
     }),
-    tag(841, 808, 552, 48, '输出　' + t.code + '　手法判别为' + t.decision.label, white, 22, 700),
+    tag(841, 808, 552, 48, '输出　' + t.code + '　操作模式为' + t.decision.label, white, 22, 700),
   )
 }
 export function discovery({ t, labels }) {
@@ -312,7 +312,7 @@ export function discovery({ t, labels }) {
     shell('模块二　' + groupTitles('discovery'), steps.slice(3, 6), green, 660, 530),
     left(22, 139, '输入　片段 ' + t.code + '　·　' + t.decision.label, 23, 700),
     inset(21, 202, 163, 151, '12 216 707 650'),
-    lst(101, 378, '持枪姿态示意', 19),
+    lst(101, 378, '操作姿态示意', 19),
     tag(194, 178, 131, 60, '局部画面', white, 21),
     tag(194, 266, 131, 60, '示范讲解', white, 21),
     tag(194, 354, 131, 60, '交互点运动', white, 21),
@@ -360,7 +360,7 @@ export function discovery({ t, labels }) {
     lst(430, 806, '伴随', 19),
     lst(692, 703, '意图假设', 19),
     role(76, 737, '片段', t.code, white),
-    role(276, 653, '手法', t.decision.label, blue),
+    role(276, 653, '模式', t.decision.label, blue),
     role(276, 809, '情境', c.scene.replace('情境', ''), green),
     role(575, 728, '动作', c.move, gold),
     role(802, 728, '意图', c.intent, '#f6b895'),
@@ -486,11 +486,11 @@ export function generation(st) {
   )
 }
 export const figures = {
-  overview: [1, 620, '焊工操作经验的可观测性', intro],
-  framework: [2, 892, '焊工运枪经验的提取、表征及轨迹预测框架', framework],
-  perception: [3, 928, '基于交互点跟踪的多模态运枪手法识别过程', perception],
-  discovery: [4, 928, '以运动基元为属性的操作经验图谱构建过程', discovery],
-  generation: [5, 928, '经验图谱引导的 Fast-RUA 连续轨迹预测结构', generation],
+  overview: [1, 620, '操作经验的可观测性', intro],
+  framework: [2, 892, '操作经验图谱引导的 Fast-RUA 动作生成框架', framework],
+  perception: [3, 928, groupTitles('perception'), perception],
+  discovery: [4, 928, groupTitles('discovery'), discovery],
+  generation: [5, 928, groupTitles('generation'), generation],
 }
 export function drawPlate(topic, study, frames) {
   const [num, height, name, render] = figures[topic]

@@ -134,7 +134,7 @@ const featureStats = computed(() =>
     </div>
     <Pane
       v-if="topic === 'perception' && typical.length"
-      title="运枪手法的类内代表片段"
+      title="操作模式的类内代表片段"
       graphic
       name="technique-medoids"
       ><Plate :panels="typical" :columns="2" /><template #caption

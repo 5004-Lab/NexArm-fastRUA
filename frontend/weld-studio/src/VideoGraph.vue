@@ -169,7 +169,7 @@ const ends = computed(() =>
         <thead>
           <tr>
             <th>工况</th>
-            <th>候选手法</th>
+            <th>候选操作模式</th>
             <th>命中 / 该工况窗口</th>
             <th>独立原片</th>
             <th>证据</th>
@@ -220,12 +220,12 @@ const ends = computed(() =>
     </details>
   </template>
   <template v-if="topic === 'encoding' && p">
-    <Pane title="手法嵌入矩阵 K" graphic name="graph-tokens">
+    <Pane title="操作模式嵌入矩阵 K" graphic name="graph-tokens">
       <svg
         viewBox="0 0 1080 220"
         xmlns="http://www.w3.org/2000/svg"
         role="img"
-        aria-label="四类手法嵌入"
+        aria-label="四类操作模式嵌入"
         style="
           width: 100%;
           font:

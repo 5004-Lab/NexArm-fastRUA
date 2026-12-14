@@ -232,7 +232,7 @@ const line = computed(() => {
           : []),
       ]
     : [
-        series('运枪轨迹', t.map(xy)),
+        series('操作轨迹', t.map(xy)),
         ...(advanceSamples.value.length
           ? [series('判别区间', advanceSamples.value.map(xy), 1, { dash: '', width: 3.2 })]
           : []),
@@ -340,7 +340,7 @@ function downloadResults() {
       '视频编号',
       '开始 / s',
       '结束 / s',
-      '候选手法',
+      '候选操作模式',
       ...summary.map(([, name, unit]) => name + ' / ' + unit),
       '局部区间起点 / s',
       '局部区间终点 / s',
@@ -393,12 +393,12 @@ function downloadTrace() {
   <p v-if="listError || recordError || err" class="error" role="alert">
     {{ listError || recordError || err }}
   </p>
-  <p v-if="!index && !listError" role="status">正在读取运枪分析记录…</p>
+  <p v-if="!index && !listError" role="status">正在读取操作分析记录…</p>
   <section class="motion" v-if="index">
     <div class="motion-bank dock">
       <div class="dock-title">
         <select :value="filter" @change="selectGroup($event.target.value)" aria-label="按识别结果筛选">
-          <option value="">全部手法</option>
+          <option value="">全部操作模式</option>
           <option v-for="k in groups" :key="k" :value="k" :disabled="!counts[k]">
             {{ labels[k] }} · {{ counts[k] }}
           </option>
@@ -447,7 +447,7 @@ function downloadTrace() {
       </div>
     </div>
     <p v-if="loading || busy" role="status" class="notice">{{ busy ? '识别中' : '载入结果…' }}</p>
-    <p v-else-if="!video && !busy && !recordError">该视频暂无手法识别结果。</p>
+    <p v-else-if="!video && !busy && !recordError">该视频暂无操作模式识别结果。</p>
     <p v-else-if="video && !part" class="notice">无有效运动片段。</p>
     <template v-if="video && part">
       <div
@@ -641,7 +641,7 @@ function downloadTrace() {
               <tr>
                 <th>视频编号</th>
                 <th>时间区间 / s</th>
-                <th>候选手法</th>
+                <th>候选操作模式</th>
                 <th v-for="[k, name, unit] in summary" :key="k">{{ name }} / {{ unit }}</th>
               </tr>
             </thead>

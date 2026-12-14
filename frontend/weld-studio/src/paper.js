@@ -1,7 +1,17 @@
 // Journal plate conventions shared across observation, modelling and evaluation.
 // Each line owns its x coordinates. Missing measurements break a path.
-export const colour = ['#0072bd', '#d95319', '#262e38', '#7e2f8e', '#9aaaba', '#77ac30', '#4dbeee']
-export const pattern = ['', '12 4 2 4', '3 5', '10 5', '', '6 3', '2 3']
+export const colour = [
+  '#0072bd',
+  '#d95319',
+  '#262e38',
+  '#7e2f8e',
+  '#9aaaba',
+  '#568820',
+  '#2595a7',
+  '#a72b48',
+  '#91671e',
+]
+export const pattern = ['', '12 4 2 4', '3 5', '10 5', '', '6 3', '2 3', '10 4 3 4', '5 2 2 2']
 export function series(name, data, i = 0, options = {}) {
   return {
     name,

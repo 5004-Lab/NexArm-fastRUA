@@ -66,15 +66,7 @@ const spatial = computed(() => {
   return panels
 })
 const traces = computed(() => {
-  const selected = props.ablation
-    ? models.value
-    : [
-        props.study.model,
-        ...models.value
-          .slice(1)
-          .sort((a, b) => a.ade - b.ade)
-          .slice(0, 3),
-      ]
+  const selected = models.value
   const folds = props.study.model.omissions
   const band = (f) => folds[0].map((_, i) => [i + 1, f(...folds.map((v) => v[i]))])
   const ribbon = folds.length ? [...band(Math.min), ...band(Math.max).reverse()] : []
@@ -127,12 +119,20 @@ const out = () =>
   <section class="prose trials">
     <h2>{{ ablation ? '6.2　消融实验' : '6.3　对比实验' }}</h2>
     <p v-if="ablation">
-      运动编码是否在语义路径之外提供了额外信息？固定同一轮策略，依次屏蔽数值编码和完整图输入，再以独立训练的无图策略检验模型适应的影响。前两项检验推理依赖，最后一项改变训练条件。逐点回归同时改变网络结构，列入对比实验。
+      固定第 {{ epoch }} 轮策略，{{
+        models.some((m) => m.name === '屏蔽运动编码')
+          ? '先移除运动属性，再屏蔽完整图输入，分别考察数值编码和全部经验信息的作用。'
+          : '屏蔽完整图输入，考察模型对经验信息的依赖。'
+      }}独立无图重训用于评价改变训练条件后的预测收益。
     </p>
     <p v-else>
       在相同的
       {{ study.refs.length }}
-      个验证窗口上，将图条件策略同静止假设、运动外推、序列网络和多模态预测比较。各方法可用的输入及训练预算不同。表内排序描述预测误差，不单独归因于某一种结构。
+      个验证窗口上，将图条件策略同已有的
+      {{
+        models.length - 1
+      }}
+      种对照方法比较。基线按该版本保存的预测计算，切换训练轮次只更新本文策略。各方法可用的输入及训练预算不同。表内排序描述预测误差，不单独归因于某一种结构。
     </p>
     <div class="study-scroll">
       <table class="research-table">
@@ -167,8 +167,9 @@ const out = () =>
       </table>
     </div>
     <p v-if="ablation && models.length > 1">
-      相对完整模型，{{ models[1].name }}使 ADE {{ models[1].diff >= 0 ? '增加' : '减少' }}
-      {{ fmt(Math.abs(models[1].diff), 5) }}。{{
+      相对完整策略，<span v-for="m in models.slice(1)" :key="m.name"
+        >{{ m.name }}使 ADE {{ m.diff >= 0 ? '增加' : '减少' }} {{ fmt(Math.abs(m.diff), 5) }}。</span
+      >{{
         models.slice(1).some((m) => m.fde < study.model.fde)
           ? '部分干预降低了末点误差，无法据此认定完整模型更优。'
           : '这些干预均未降低末点误差。'
@@ -182,7 +183,7 @@ const out = () =>
     </p>
     <Pane
       v-if="!ablation && spatial.length"
-      title="留出片段的运枪轨迹预测"
+      title="留出片段的操作轨迹预测"
       :name="'held-out-' + baseline.name"
       graphic
     >
@@ -226,7 +227,7 @@ const out = () =>
         ><span v-if="study.groups.length > 1"
           >阴影为完整模型逐部移除验证原片后，各步平均误差的最小至最大范围。仅改变汇总样本，模型权重不变。</span
         >左图按预测步对片段取平均，右图合并所有逐点距离。{{
-          ablation ? '各变体使用相同窗口。' : '为便于辨读，曲线仅列本文及 ADE 最低的三种对照。'
+          ablation ? '各变体使用相同窗口。' : '展示该版本全部对照方法的逐步误差和累计分布。'
         }}</template
       ></Pane
     >

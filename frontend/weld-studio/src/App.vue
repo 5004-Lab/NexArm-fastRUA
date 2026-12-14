@@ -15,7 +15,7 @@ import Video from './Video.vue'
 const AgentStudy = defineAsyncComponent(() => import('./AgentStudy.vue'))
 const Literature = defineAsyncComponent(() => import('./Literature.vue'))
 import StudyMethods from './StudyMethods.vue'
-import { sections } from './methodBank.js'
+import { sections, stepNotes, paperTitle } from './methodBank.js'
 import './article.css'
 const introductions = ['perception', 'discovery', 'generation']
 const chapterNumbers = ['4.1', '4.2', '4.3']
@@ -31,9 +31,9 @@ const endPages = { discussion: '7　讨论', conclusion: '8　结论' }
 const anchors = { case: '6.1　案例分析', ablation: '6.2　消融实验', comparison: '6.3　对比实验' }
 
 const modules = [
-  ['运枪辨识', 'recognition', 'trajectory', 'techniques'],
-  ['经验图谱', 'detect', 'patterns', 'net'],
-  ['轨迹生成', 'encoding', 'training', 'learning'],
+  ['操作辨识', 'recognition', 'trajectory', 'techniques'],
+  ['经验表征', 'detect', 'patterns', 'net'],
+  ['动作生成', 'encoding', 'training', 'learning'],
 ].map(([short, ...ids], i) => ({
   short,
   title: sections[introductions[i]][0],
@@ -80,7 +80,7 @@ const page = computed(() =>
     : datasetPage.value
       ? ['dataset', '数据集']
       : isExperiment.value
-        ? ['results', '实验分析']
+        ? ['results', '实验结果']
         : library.value
           ? [route.value, '视频资料']
           : chapter.value.steps[stepIndex.value],
@@ -118,10 +118,10 @@ function readTab() {
   return 'analysis'
 }
 const anchor = ref(readTab())
-const subsection = ref(location.hash.split('/')[1] || 'case')
+const subsection = ref(location.hash.split('/')[1] || 'all')
 function syncAnchor() {
   anchor.value = readTab()
-  subsection.value = location.hash.split('/')[1] || 'case'
+  subsection.value = location.hash.split('/')[1] || 'all'
   nextTick(position)
 }
 function position() {
@@ -134,7 +134,11 @@ function go() {
   hash.value = location.hash.slice(1).split('/')[0] || 'overview'
   syncAnchor()
 }
-watch(heading, (item) => (document.title = item + ' · Weld-RUA'), { immediate: true })
+watch(
+  heading,
+  (item) => (document.title = (topic.value === 'overview' ? paperTitle : item) + ' · Weld-RUA'),
+  { immediate: true },
+)
 const err = ref(''),
   drawer = ref(false)
 const files = ref([]),
@@ -253,7 +257,7 @@ onErrorCaptured((e) => {
           >{{ ch.short }}</a
         >
         <a href="#dataset" :aria-current="datasetPage ? 'page' : null">数据集</a>
-        <a href="#results" :aria-current="isExperiment ? 'page' : null">实验分析</a>
+        <a href="#results" :aria-current="isExperiment ? 'page' : null">实验结果</a>
       </nav>
       <a class="trace-access" href="#teaching">视频资料库</a>
       <button class="hamburger textbtn" :aria-expanded="drawer" @click="drawer = !drawer">
@@ -327,7 +331,7 @@ onErrorCaptured((e) => {
             ><b>5</b>数据集构建</a
           >
           <a class="experiment-entry" href="#results" :aria-current="isExperiment ? 'page' : null"
-            ><b>6</b>实验分析</a
+            ><b>6</b>实验结果</a
           >
           <a
             class="method-step"
@@ -372,6 +376,7 @@ onErrorCaptured((e) => {
             >模块方法</a
           >
         </div>
+        <p v-if="stepNotes[topic]" class="step-purpose">{{ stepNotes[topic] }}</p>
         <Paper :key="topic" v-if="essays[topic]" :topic="topic" />
         <Literature v-else-if="topic === 'literature'" />
         <StudyMethods
@@ -427,6 +432,13 @@ onErrorCaptured((e) => {
 </template>
 
 <style>
+.step-purpose {
+  margin: 0 0 16px;
+  line-height: 1.8;
+  color: #29445a;
+  font-size: 16px;
+  max-width: 70em;
+}
 .stage-name,
 .area-name {
   font-size: 14px;
