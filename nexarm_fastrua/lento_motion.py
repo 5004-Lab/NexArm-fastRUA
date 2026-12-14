@@ -14,6 +14,7 @@ from .console import (Console, GRIPPER_CLOSE_PULSE, GRIPPER_OPEN_PULSE,
                       MotionRefused, matching_motion_target)
 
 WATCHDOG = 3.0
+JAW_SAME_POSE_DEG = 1.0
 
 
 def vector(value):
@@ -50,8 +51,8 @@ def plan_step(robot, state, action, observed):
     if name == "set_gripper" and arg in ("open", "close"):
         goal = start.copy()
         goal[5] = GRIPPER_OPEN_PULSE if arg == "open" else GRIPPER_CLOSE_PULSE
-        robot.check_joint_command(state, goal)
-        return goal, {"jaw":arg, "tcp_m":origin.tolist()}
+        angles = robot.check_joint_command(state, goal)
+        return goal, {"jaw":arg, "tcp_m":origin.tolist(), "jaw_target_deg":float(angles[5])}
     if name not in ("move_pose", "move_delta"):
         raise MotionRefused("只支持位置和夹爪指令")
     xyz = vector(arg)
@@ -125,7 +126,20 @@ def same_pose(robot, state, initial):
     current, opening = pose_snapshot(robot, state)
     rotation = current[:3, :3].T @ previous[:3, :3]
     return (np.linalg.norm(current[:3,3]-previous[:3,3]) <= .003 and
-            (np.trace(rotation)-1)/2 >= math.cos(math.radians(1.)) and abs(opening-jaw) <= 1.)
+            (np.trace(rotation)-1)/2 >= math.cos(math.radians(1.)) and abs(opening-jaw) <= JAW_SAME_POSE_DEG)
+
+
+def jaw_already_set(state, step, previous):
+    """Avoid driving the fingers again. This says nothing about grasp success."""
+    actual = float(state["angles"][5])
+    target = step["jaw_target_deg"]
+    if not (math.isfinite(actual) and math.isfinite(target)):
+        raise MotionRefused("夹爪开度反馈无效")
+    if abs(actual - target) <= JAW_SAME_POSE_DEG:
+        return True
+    # A contact stop can be far from the empty-jaw end position.
+    return (previous is not None and previous[0] == step["jaw"] == "close"
+            and abs(actual - previous[1]) <= JAW_SAME_POSE_DEG)
 
 
 def move_waypoint(robot, hover, state, target, goal, cancelled):
@@ -161,6 +175,7 @@ class JointSteps:
     def __init__(self, real, manual, config):
         self.real, self.manual, self.config = real, manual, config
         self.pending = self.active = None
+        self.last_jaw = None
         self.result = {}
 
     def idle(self):
@@ -176,6 +191,10 @@ class JointSteps:
                 try:
                     state = robot.state()
                     target, summary = plan_route(robot, state, data["action"], data["observed"])
+                    if summary.get("jaw") and jaw_already_set(state, summary, self.last_jaw):
+                        # No ticket, no arm request and no J6 command for a redundant action.
+                        self.pending = None
+                        return {"step":dict(summary, unchanged=True, jaw_angle_deg=float(state["angles"][5]))}
                     ticket = secrets.token_hex(24)
                     self.pending = (ticket, target, summary, pose_snapshot(robot, state))
                     return {"ticket":ticket, "step":summary}
@@ -259,6 +278,8 @@ class JointSteps:
             jaw = summary.get("jaw")
             if jaw:
                 measured = robot.move_jaw(state, int(target[5]), closing=jaw=="close", fine_close=True)
+                check(robot, measured)
+                receipt.update(jaw=jaw, jaw_contact=bool(measured.get("jaw_contact")))
             else:
                 for index, (target, goal) in enumerate(route, 1):
                     state = robot.state()
@@ -311,6 +332,10 @@ class JointSteps:
                 except Exception:
                     receipt["error"] = "控制权释放异常，请检查机械臂"
             with self.real.lock:
+                if summary.get("jaw"):
+                    self.last_jaw = None
+                    if receipt.get("jaw_contact") and receipt.get("executed") and not receipt.get("error"):
+                        self.last_jaw = (summary["jaw"], receipt["jaw_angle_deg"])
                 self.active = None
                 self.manual.status = {"active":False, "action":"lento", "message":receipt.get("error","单步已停稳")}
                 self.result = {"ticket":job["ticket"], "receipt":receipt}

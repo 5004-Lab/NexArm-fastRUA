@@ -59,6 +59,14 @@ class ReviewedMotion:
         if scene.depth is None or len(scene.tcp) != 3:
             raise SceneError("本轮缺少已配准的深度或有效位姿，未授权运动")
         plan = await self.request("plan", {"action":action, "observed":scene.tcp})
+        step = plan["step"]
+        if step.get("unchanged"):
+            if (action["name"] != "set_gripper" or step.get("jaw") != action["arg"]
+                    or plan.get("ticket")):
+                raise SceneError("夹爪状态与本次请求不匹配，未执行动作")
+            label = "合爪" if action["arg"] == "close" else "张爪"
+            return {**step, "executed":False, "holding":None,
+                    "reason":f"保持当前开度，未重复{label}。待画面判断夹持状态"}
         ticket = {"ticket":plan["ticket"]}
         self.turn = turn
         self.waiter = asyncio.get_running_loop().create_future()
@@ -77,7 +85,7 @@ class ReviewedMotion:
             if (shared.mean() < .1 or np.mean(np.abs(fresh.depth[shared]-scene.depth[shared]) > .025) > .04):
                 raise SceneError("可用深度不足或画面已变化，请检查现场并重新推理")
             self.check_connection()
-            update(message="真机运动中，正在等待编码器回执", hardware_motion=True)
+            update(message="真机运动中，正在等待停稳回执", hardware_motion=True)
             result = await self.request("commit", ticket)
             end = time.monotonic()+42*max(1,len(plan["step"].get("waypoints", [])))
             while result.get("running"):

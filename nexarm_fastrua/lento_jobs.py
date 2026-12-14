@@ -192,12 +192,19 @@ class LentoJobs:
                             if entry["receipt"].get("tcp_m"):
                                 self.update(tcp=entry["receipt"]["tcp_m"])
                             raise SceneError(entry["receipt"]["error"])
-                        replanned.clear()
-                        self.update(phase="observe", message="已停稳，正在重新采集实测位姿和画面")
+                        unchanged = entry["receipt"].get("unchanged")
+                        if unchanged:
+                            message = entry["receipt"]["reason"]
+                        else:
+                            replanned.clear()
+                            message = "已停稳，正在重新采集实测位姿和画面"
+                        self.update(phase="observe", message=message)
+                        self.motion.check_connection()
                         scene = await observe(http, robot, self.motion.headers["Authorization"])
                         self.capture(scene, job["frame"]+1)
                         entry["receipt"]["fresh_tcp_m"] = scene.tcp
-                        message = "已执行并重新观测"
+                        if not unchanged:
+                            message = "已执行并重新观测"
                     elif real:
                         message = "已生成动作预览，未向机械臂发送指令"
                         entry["receipt"] = {"executed": False, "reason": message}

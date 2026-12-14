@@ -177,6 +177,21 @@ async def decide(http, task, scene, turns, real, *, execute=False, replan_delta=
     if scene.regions:
         state["candidate_regions_xyxy_0_1000_unverified"] = scene.regions
     if execute:
+        state["jaw_angle_deg"] = scene.jaw_angle_deg
+        state["jaw_rule"] = (
+            "Higher jaw angle means more closed. Inspect both images for an object already between "
+            "the fingers before issuing a jaw action. An unchanged receipt means no action was sent. "
+            "A contact stop or angle alone cannot prove grasp or release. Never squeeze again or open "
+            "just to retry. If unsure what is held, finish stuck.")
+        last_jaw = next((t["receipt"] for t in reversed(turns) if t["receipt"].get("jaw")), None)
+        if last_jaw:
+            state["last_jaw"] = {key:last_jaw.get(key) for key in
+                                 ("jaw", "jaw_angle_deg", "jaw_contact", "unchanged", "holding")}
+            if last_jaw.get("unchanged"):
+                state["jaw_rule"] += (
+                    " The requested jaw position is already held. Do not repeat it. "
+                    "Look for the destination only if the correct object is visibly held. "
+                    "Do not claim success without visible placement.")
         if replan_delta:
             grammar = REPLAN_GRAMMAR
             state["next_step"] = (

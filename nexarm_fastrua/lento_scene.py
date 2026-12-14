@@ -47,6 +47,7 @@ class Scene:
     width: float | None = None
     regions: list | None = None
     workspace: np.ndarray | None = None
+    jaw_angle_deg: float | None = None
 
     def locate(self, x, y):
         if self.depth is None or self.pose is None or self.k is None:
@@ -127,6 +128,10 @@ async def observe(client, robot, authorization):
         raise SceneError("未取得新鲜 RGB 图像，请检查外部相机与 D405")
     tcp = [round(float(v)/1000, 5) for v in (after.get("tcp") or [])] if after.get("connected") else []
     scene = Scene(images, tcp, "wrist" if "wrist" in images else "external")
+    angles = after.get("angles") or []
+    if (after.get("connected") and len(angles) == 6 and type(angles[5]) in (int, float)
+            and np.isfinite(angles[5])):
+        scene.jaw_angle_deg = float(angles[5])
     scene.workspace = read_workspace(RUNTIME / "calibration")
     if not wrist[0] or not depth[0] or abs(wrist[1] - depth[1]) > .045:
         scene.reason = "未取得同步 D405 RGB-D，仅提供二维定位"

@@ -136,6 +136,9 @@ function cameras() {
 }
 function resultText(t) {
   const r = t.receipt;
+  if (r.unchanged) return r.reason + '\n实测 TCP  ' + mm(r.fresh_tcp_m || r.tcp_m);
+  if (r.jaw_contact && r.executed && !r.error)
+    return '夹爪接触停稳，保持开度 · 夹持状态待画面判断\n实测 TCP  ' + mm(r.fresh_tcp_m || r.tcp_m);
   if (r.error || r.reason || r.refused) {
     const leg = r.segment ? '\n路径段 ' + r.segment + ' / ' + r.segments + ' · 本段目标 ' + mm(r.goal_m) : '';
     const measured = r.tcp_m ? '\n实测 TCP  ' + mm(r.tcp_m) : '';
