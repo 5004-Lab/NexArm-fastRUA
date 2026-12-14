@@ -162,7 +162,7 @@ async def decide(http, task, scene, turns, real, *, execute=False):
         state["candidate_regions_xyxy_0_1000_unverified"] = scene.regions
     if execute:
         state.update(mode="NexArm supervised joint execution", hardware_motion=True,
-                     step_limit_m=.04, observation="Each approved step may cover only part of the goal. "
+                     observation="Each approved pose is routed through checked waypoints. "
                      "Check measured TCP and images. Do not infer successful grasp from gripper motion. "
                      "If the path is unclear, stop. Use only the measured robot base frame.")
     prompt = "Task: " + task + "\nTool history: " + json.dumps(history, ensure_ascii=False)

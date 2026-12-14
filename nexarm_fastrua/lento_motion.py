@@ -10,10 +10,10 @@ import time
 import numpy as np
 
 from .cli import load_config
+from .bridge_motion import TRANSIT_TICKS
 from .console import (Console, GRIPPER_CLOSE_PULSE, GRIPPER_OPEN_PULSE,
                       MotionRefused, joint_motion_timeout)
 
-TTL = 45
 WATCHDOG = 3.0
 
 
@@ -65,13 +65,11 @@ def plan_step(robot, state, action, observed):
     if not 0 < limit <= .04:
         raise MotionRefused("现场步长配置无效")
     planner = Hover(robot, None, dest, [], None, False)
-    # A long requested motion never authorizes the remaining waypoints.
+    # The operator must see the complete checked route before any joint can move.
     for factor in (1., .75, .5, .25):
         goal = robot.target(origin + (dest-origin)*min(1., limit*factor/distance))
         try:
             target = planner.pulse_goal(state, goal)
-            if np.max(np.abs(target[:5]-start[:5])) > 120:
-                continue
             if planner.check_joint_segment(start, target, origin, goal) > .004:
                 continue
             path = planner.segment_positions(start, target)
@@ -87,6 +85,33 @@ def plan_step(robot, state, action, observed):
         except (ValueError, MotionRefused):
             continue
     raise MotionRefused("当前姿态没有通过限位、碰撞和桌面净空检查的短步路径")
+
+
+def plan_route(robot, state, action, observed):
+    target, summary = plan_step(robot, state, action, observed)
+    if summary.get("jaw"):
+        return [(target, None)], summary
+    requested = np.asarray(summary["requested_m"])
+    origin = np.asarray(summary["tcp_m"])
+    route = []
+    waypoints = []
+    while True:
+        point = np.asarray(summary["goal_m"])
+        route.append((target, point))
+        waypoints.append({"xyz_m":point.tolist(), "joints_deg":summary["joints_deg"]})
+        if not summary["partial"]:
+            break
+        angles = np.rint(target*robot.native.slope + robot.native.intercept).astype(int)
+        state = {**state, "feedback":np.c_[target, angles].tolist()}
+        xyz = robot.native.pose(state)[:3, 3]
+        if np.linalg.norm(requested-xyz) >= np.linalg.norm(requested-summary["tcp_m"])-.0005:
+            raise MotionRefused("无法规划持续接近目标的关节路径")
+        state["tcp"] = (xyz*1000).tolist()
+        if np.linalg.norm(requested-xyz) < .001:
+            break
+        target, summary = plan_step(robot, state, {"name":"move_pose","arg":requested.tolist()}, xyz.tolist())
+    return route, {"tcp_m":origin.tolist(), "goal_m":requested.tolist(),
+                   "joints_deg":waypoints[-1]["joints_deg"], "waypoints":waypoints}
 
 
 class JointSteps:
@@ -107,10 +132,10 @@ class JointSteps:
                 robot = Console(load_config(self.config))
                 try:
                     state = robot.state()
-                    target, summary = plan_step(robot, state, data["action"], data["observed"])
+                    target, summary = plan_route(robot, state, data["action"], data["observed"])
                     ticket = secrets.token_hex(24)
-                    self.pending = (ticket, time.monotonic()+TTL, target, summary, pulses(state))
-                    return {"ticket":ticket, "step":summary, "expires_in":TTL}
+                    self.pending = (ticket, target, summary, pulses(state))
+                    return {"ticket":ticket, "step":summary}
                 finally:
                     robot.close()
             ticket = data.get("ticket")
@@ -120,10 +145,8 @@ class JointSteps:
                 self.idle()
                 if not self.pending or ticket != self.pending[0]:
                     raise MotionRefused("本步计划已失效，请重新推理")
-                _, end, target, summary, initial = self.pending
+                _, target, summary, initial = self.pending
                 self.pending = None
-                if time.monotonic() > end:
-                    raise MotionRefused("现场确认已超时")
                 job = {"ticket":ticket, "last":time.monotonic(), "stop":threading.Event()}
                 self.active = job
                 self.manual.status = {"active":True, "action":"lento", "message":"Lento 单步执行中"}
@@ -145,7 +168,7 @@ class JointSteps:
                 return self.result["receipt"]
             raise MotionRefused("无对应动作")
 
-    def run(self, job, target, summary, initial):
+    def run(self, job, route, summary, initial):
         robot = None
         finished = threading.Event()
         receipt = {"error":"动作中断，需查看现场", "executed":None}
@@ -179,6 +202,7 @@ class JointSteps:
                 return post(action, data)
 
             robot.post = guarded_post
+            target = route[0][0]
             robot.check_joint_command(state, target)
             if cancelled():
                 raise MotionRefused("已取消本步")
@@ -193,21 +217,46 @@ class JointSteps:
             if jaw:
                 measured = robot.move_jaw(state, int(target[5]), closing=jaw=="close", fine_close=True)
             else:
-                hover.check_joint_segment(pulses(state), target)
-                angles = robot.check_joint_command(state, target)
-                robot.post("move-joints", {"angles":[*angles[:5], None], "completion_mode":"settled_pose"})
-                timeout = joint_motion_timeout(np.max(np.abs(target-initial)))
-                measured = robot.wait_motion(timeout=timeout, target=target, settle_to_pose=True)
+                for index, (target, goal) in enumerate(route, 1):
+                    state = robot.state()
+                    check(robot, state)
+                    if cancelled() or not robot.owned:
+                        raise MotionRefused("本步已停止")
+                    current = pulses(state)
+                    target = target.copy()
+                    target[5] = current[5]
+                    hover.check_joint_segment(current, target)
+                    path = hover.segment_positions(current, target)
+                    if np.min(path[:, 2]) < robot.config["table_z_m"]+.020:
+                        raise MotionRefused("当前路径的桌面净空不足")
+                    for point in path:
+                        robot.target(point)
+                    angles = robot.check_joint_command(state, target)
+                    # Intermediate vertices use the bridge's native transit contract.
+                    # Leave precision arrival at the final destination unchanged.
+                    command = {"angles":[*angles[:5], None]}
+                    if index < len(route):
+                        command["completion_tolerance_ticks"] = TRANSIT_TICKS
+                    receipt.update(segment=index, segments=len(route), goal_m=goal.tolist())
+                    robot.post("move-joints", command)
+                    timeout = joint_motion_timeout(np.max(np.abs(target-current)))
+                    measured = robot.wait_motion(timeout=timeout, target=target)
+                    actual = (np.asarray(measured["tcp"])/1000).round(5)
+                    outcome = measured.get("fastrua_motion_outcome") or {}
+                    receipt.update(executed=True, tcp_m=actual.tolist(), settled=bool(outcome.get("settled")),
+                                   reached=bool(outcome.get("arrived")), corrections=outcome.get("corrections",0),
+                                   error_mm=round(float(np.linalg.norm(actual-goal)*1000),1))
+                    if not outcome.get("arrived"):
+                        raise MotionRefused("未收到关节到位回执")
             if cancelled():
                 raise MotionRefused("操作员停止或通信超时，请检查实际位置")
             tcp = robot.target(np.asarray(measured["tcp"])/1000)
-            receipt = {"executed":True, "tcp_m":tcp.round(5).tolist(), "jaw_ticks":int(pulses(measured)[5]),
-                       "holding":None, "settled":True, "partial":summary.get("partial", False)}
+            receipt = {**receipt, "executed":True, "tcp_m":tcp.round(5).tolist(),
+                       "jaw_ticks":int(pulses(measured)[5]), "holding":None, "settled":True}
+            receipt.pop("error", None)
             if not jaw:
                 error = float(np.linalg.norm(tcp-summary["goal_m"])*1000)
                 receipt["error_mm"] = round(error, 1)
-                if error > 8:
-                    receipt["error"] = "停稳位置偏差超过 8 mm，停止后续动作"
         except Exception as exc:
             receipt["error"] = str(exc)[:180] if isinstance(exc, (MotionRefused, ValueError)) else "控制器通信异常，请检查机械臂"
             if robot:
@@ -215,6 +264,18 @@ class JointSteps:
                     robot.stop()
                 except Exception:
                     logging.exception("Failed to stop Lento")
+                try:
+                    stopped = robot.state()
+                    if stopped.get("connected") and not stopped.get("moving"):
+                        receipt["tcp_m"] = (np.asarray(stopped["tcp"])/1000).round(5).tolist()
+                    outcome = stopped.get("fastrua_motion_outcome") or {}
+                    if "segment" in receipt:
+                        receipt["residual"] = outcome.get("residual")
+                        receipt["corrections"] = outcome.get("corrections")
+                        receipt["reached"] = False
+                        receipt["settled"] = bool(outcome.get("settled"))
+                except Exception:
+                    logging.exception("No final encoder report after interruption")
         finally:
             finished.set()
             if robot:

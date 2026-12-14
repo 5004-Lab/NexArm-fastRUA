@@ -176,6 +176,31 @@ class Workbench(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status,404)
         self.assertFalse(self.robot_calls)
 
+    async def test_automatic_motion_requires_live_owner_and_no_per_step_confirmation(self):
+        from nexarm_fastrua.lento_execution import ReviewedMotion
+        client=ReviewedMotion(None,"http://127.0.0.1","auth","key",automatic=True)
+        calls=[]
+        async def fake_edge(op, data):
+            calls.append(op)
+            if op=="plan":
+                return {"step":{"jaw":"open"}, "ticket":"token"}
+            return {"settled":True,"executed":True}
+        client.request=fake_edge
+        scene=Scene({},[.1,0,.2],"wrist",depth=np.ones((5,5)))
+        self.assertFalse(client.heartbeat({"owner":"wrong"}))
+        with self.assertRaises(SceneError):
+            await client.step(scene,{},1,lambda **kw:None)
+        self.assertEqual(calls,[])
+        self.assertTrue(client.heartbeat({"owner":client.owner}))
+        with patch("nexarm_fastrua.lento_execution.observe",new=AsyncMock(return_value=scene)):
+            for i in range(2):
+                result=await asyncio.wait_for(client.step(scene,{},i+1,lambda **kw:None),1)
+                self.assertTrue(result["executed"])
+        self.assertEqual(calls,["plan","commit","plan","commit"])
+        client.last_seen-=10
+        with self.assertRaises(SceneError):
+            client.check_connection()
+
     async def test_changed_observation_or_stop_prevents_commit(self):
         from nexarm_fastrua.lento_execution import ReviewedMotion
         for stop in (True,False):

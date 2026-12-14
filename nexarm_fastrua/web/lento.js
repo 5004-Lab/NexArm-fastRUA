@@ -43,21 +43,23 @@ async function api(path, body) {
   return data;
 }
 function environment(next, reset=true) {
-  execute = next === 'execute';
+  execute = next !== 'sim';
   mode = execute ? 'real' : next;
   const sim = mode === 'sim';
   $('#sim-input').hidden = !sim;
   $('#real-input').hidden = sim;
   $('#task').disabled = sim;
   $('#seed').disabled = !sim;
-  $('#real').setAttribute('aria-pressed', !sim && !execute);
   $('#execute').setAttribute('aria-pressed', execute);
   $('#sim').setAttribute('aria-pressed', sim);
-  set('#guard', sim ? 'MuJoCo 闭环 · 不连接真机' : execute ? '现场逐步确认 · 每步最多 40 mm' : '只读相机与位姿 · 不下发动作');
-  set('#preview', sim ? '预览场景' : '采集观测');
-  set('#run', sim ? '运行仿真' : execute ? '推理并规划' : '开始推理');
-  $('#limit').max = sim || execute ? 20 : 4;
-  if (reset) $('#limit').value = sim ? 8 : execute ? 15 : 3;
+  set('#guard', sim ? 'MuJoCo 闭环 · 不连接真机' : '真机会自动运动，请清空工作区并在现场监看');
+  $('#preview').hidden = !sim;
+  set('#run', sim ? '运行仿真' : '启动真机自动执行');
+  $('#limit').parentElement.hidden = execute;
+  $('#limit').min = sim || execute ? 0 : 1;
+  if (sim || execute) $('#limit').removeAttribute('max');
+  else $('#limit').max = 4;
+  if (reset) $('#limit').value = sim ? 8 : execute ? 0 : 3;
   rendered = '';
 }
 function controls() {
@@ -65,10 +67,10 @@ function controls() {
   const available = ['ready','sleeping'].includes(status?.model);
   const allowed = !block && !!token && (mode === 'real' || status?.sim);
   $('#run').disabled = !allowed || !available;
-  $('#preview').disabled = !allowed;
+  $('#preview').disabled = !allowed || execute;
   $('#stop').disabled = !status?.active || busy || !token || !!selected;
   $('#history').disabled = busy || !!status?.active;
-  for (const id of ['#real','#execute','#sim','#limit','#index','#suite','#speed']) $(id).disabled = block;
+  for (const id of ['#execute','#sim','#limit','#index','#suite','#speed']) $(id).disabled = block;
   $('#task').disabled = block || mode === 'sim';
   $('#seed').disabled = block || mode !== 'sim';
   $('#new').hidden = !selected;
@@ -134,8 +136,9 @@ function cameras() {
 }
 function resultText(t) {
   const r = t.receipt;
-  if (r.error || r.reason || r.refused) return r.error || r.reason || r.refused;
-  if (r.executed) return '已停稳 · TCP ' + mm(r.tcp_m) + ' · 夹爪 ' + r.jaw_ticks + ' 计数' + (r.partial?' · 分段移动':'');
+  if (r.error || r.reason || r.refused) return (r.error || r.reason || r.refused) + (r.tcp_m ? '\n实测 TCP  ' + mm(r.tcp_m) : '');
+  if (r.executed) return (r.reached?'已到位':'已停稳') + ' · TCP ' + mm(r.tcp_m) + ' · 夹爪 ' + r.jaw_ticks + ' 计数' +
+    (r.error_mm!=null?'\n位置偏差 ' + r.error_mm + ' mm · 修正 ' + r.corrections + ' 次':'');
   if (r.xy) return names[r.camera] + ' · ' + r.query + '\n' + r.engine + (r.xyz_m ? '\n基座 XYZ  ' + mm(r.xyz_m) : '\n归一化坐标  ' + r.xy.join(' / '));
   if (r.tcp_m) return (r.blocked ? '路径受阻' : r.reached ? '已到达' : '仿真反馈') + ' · ' + (r.steps || 0) + ' 步\nTCP  ' + mm(r.tcp_m) + '\n夹爪开度  ' + (r.width_m*1000).toFixed(1) + ' mm';
   return '等待反馈…';
@@ -169,12 +172,11 @@ function reviewStep() {
   $('#review').hidden = !show;
   $('#confirm').disabled = !show || confirming || busy || owner?.id !== job?.id;
   if (!show) return;
-  const left = Math.max(0, Math.ceil(job.expires - Date.now()/1000));
   set('#step-label', '第 ' + job.turn + ' 轮 · ' + (plan.jaw ? (plan.jaw==='open'?'张开夹爪':'闭合夹爪') : '移动机械臂'));
   set('#step-check', plan.jaw ? '当前位置 ' + mm(plan.tcp_m) + ' · 请确认夹爪内外均无人手' :
-    'TCP ' + mm(plan.tcp_m) + ' → ' + mm(plan.goal_m) + (plan.partial?' · 仅执行本段':'') +
+    'TCP ' + mm(plan.tcp_m) + ' → ' + mm(plan.goal_m) + ' · ' + (plan.waypoints?.length||1) + ' 段' +
     ' · 关节角 ' + plan.joints_deg.join(' / ') + '°');
-  set('#review-note', owner?.id === job.id ? '请在现场检查路径与桌面净空，远离机械臂。确认后会真实运动，剩余 ' + left + ' 秒。' :
+  set('#review-note', owner?.id === job.id ? '请在现场检查整条路径与桌面净空，远离机械臂。确认后会真实运动。' :
     '需要在发起本次任务的页面确认。');
 }
 function render() {
@@ -190,7 +192,7 @@ function render() {
   const arm = robot?.robot;
   set('#connection', sim ? 'LIBERO · MuJoCo' : arm?.connected ? '已连接 · ' + Number(arm.voltage).toFixed(2) + ' V' : '真机未连接');
   set('#pose', 'TCP ' + mm(job?.tcp || (!sim && arm?.tcp?.map(v=>v/1000))));
-  set('#count', job ? '轮次 ' + job.turn + ' / ' + job.limit : '轮次 —');
+  set('#count', job ? '轮次 ' + job.turn + (job.limit ? ' / ' + job.limit : ' · 持续') : '轮次 —');
   set('#elapsed', job ? clock(Math.max(0, Math.round((job.ended || Date.now()/1000) - job.started))) : '00:00');
   set('#outcome', sim && job?.steps != null ? job.steps + ' 步 · ' + (job.success ? '成功' : '未达成') : job ? states[job.state] : '');
   set('#instruction', job?.task || (sim ? '预览场景后显示 LIBERO 的任务指令' : $('#task').value));
@@ -199,7 +201,7 @@ function render() {
   set('#step-title', job?.state === 'failed' ? '任务中断' : job ? phases[phase] : '等待任务');
   $('#step-title').classList.toggle('failed',job?.state==='failed');
   set('#step-note', job?.message || (sim ? '先预览初始场景，再由 Lento 逐轮执行。成功与否由仿真器判定。' :
-    '采集当前画面，或让 Lento 根据两路 RGB 图像生成下一步建议。定位使用腕部相机的配准深度。'));
+    '输入任务后启动。模型根据两路相机、深度和编码器回执连续执行。请保持页面连接，必要时立即停止。'));
   $('#download').hidden = !job || running;
   if (job) $('#download').href = base + 'record?id=' + job.id;
   set('#log', JSON.stringify({model:status.model, weights:files, perception:status.perception, run:job}, null, 2));
@@ -252,11 +254,14 @@ async function submit(preview=false, stop=false) {
   error();
   controls();
   try {
-    const payload = {mode, task:$('#task').value.trim(), execute:execute && !preview, fast:$('#speed').value==='fast',
-      limit:execute && preview ? 1 : Number($('#limit').value),
+    const payload = {mode, task:$('#task').value.trim(), execute:execute && !preview, automatic:execute && !preview, fast:$('#speed').value==='fast',
+      limit:execute ? (preview ? 1 : 0) : Number($('#limit').value),
       bench:'libero_' + $('#suite').value + '_t' + $('#index').value, seed:Number($('#seed').value), preview};
     if (stop) await api('lento/stop', {id:status.active});
-    else owner = await api('lento/start',payload);
+    else {
+      owner = await api('lento/start',payload);
+      if (payload.automatic && owner.owner) maintain(owner);
+    }
   } catch(e) { error(e.message); token=''; }
   finally { busy=false; await refresh(); }
 }
@@ -273,13 +278,25 @@ $('#confirm').onclick = async () => {
   catch(e) { error(e.message); }
   finally { await refresh(); confirming=false; }
 };
-for (const id of ['sim','real','execute']) $('#'+id).onclick = () => { environment(id); error(); render(); };
+async function maintain(lease) {
+  if (owner !== lease) return;
+  try { if ((await api('lento/live',lease)).ended) { await refresh(); return; } }
+  catch(e) {
+    if (status?.active===lease.id) await refresh();
+    if (status?.active!==lease.id) return;
+  }
+  if (owner===lease && (!status?.active || status.active===lease.id)) {
+    if (status?.job?.id===lease.id && status.job.state!=='running') return;
+    setTimeout(()=>maintain(lease),800);
+  }
+}
+for (const id of ['sim','execute']) $('#'+id).onclick = () => { environment(id); error(); render(); };
 $('#wall-mode').onclick = () => {
   const enabled = document.body.classList.toggle('wall-mode');
   $('#wall-mode').setAttribute('aria-pressed', enabled);
   set('#wall-mode',enabled?'退出大屏':'大屏模式');
 };
 document.addEventListener('keydown',e=>{if (e.key==='Escape' && document.body.classList.contains('wall-mode')) $('#wall-mode').click();});
-environment('real');
+environment('execute');
 poll();
 device();

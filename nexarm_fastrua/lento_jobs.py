@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from itertools import count
 from contextlib import AsyncExitStack, suppress
 import json
 import logging
@@ -102,7 +103,9 @@ class LentoJobs:
                     self.update(task=info["instruction"], success=info["success"], steps=info["step"])
                 self.capture(scene, 0)
                 message = "已获取观测，未调用模型"
-                for i in range(0 if preview else job["limit"]):
+                for i in (() if preview else (range(job["limit"]) if job["limit"] else count())):
+                    if self.motion and i:
+                        self.motion.check_connection()
                     if scene.regions is None and not job["fast"]:
                         self.update(phase="observe", message="正在检查可见物体与深度")
                         scene.regions = await policy.semantic_map(http, scene)
@@ -130,10 +133,14 @@ class LentoJobs:
                         break
                     elif self.motion:
                         entry["receipt"] = await self.motion.step(scene, action, i+1, self.update)
+                        if entry["receipt"].get("error"):
+                            if entry["receipt"].get("tcp_m"):
+                                self.update(tcp=entry["receipt"]["tcp_m"])
+                            raise SceneError(entry["receipt"]["error"])
                         self.update(phase="observe", message="本步已停稳，正在重新采集")
                         scene = await observe(http, robot, self.motion.headers["Authorization"])
                         self.capture(scene, job["frame"]+1)
-                        message = "已执行并重新观测，达到轮数上限"
+                        message = "已执行并重新观测"
                     elif real:
                         message = "已生成动作预览，未向机械臂发送指令"
                         entry["receipt"] = {"executed": False, "reason": message}
@@ -164,14 +171,18 @@ class LentoJobs:
     def start(self, body, http, robot, auth, key=None):
         mode = body.get("mode")
         task = body.get("task", "")
-        limit = body.get("limit", 3)
+        limit = body.get("limit", 0 if body.get("execute") else 3)
         preview = body.get("preview", False)
         execute = body.get("execute", False)
+        automatic = body.get("automatic", False)
+        if type(automatic) is not bool or (automatic and not execute):
+            raise SceneError("无效的自动执行参数")
         fast = body.get("fast", False)
         if type(execute) is not bool or type(fast) is not bool or (execute and (mode!="real" or preview or not key)):
             raise SceneError("真机执行参数无效")
         if (mode not in ("real", "sim") or not isinstance(task, str) or len(task) > 500 or
-                type(limit) is not int or not 1 <= limit <= (4 if mode == "real" and not execute else 20) or
+                type(limit) is not int or limit < 0 or
+                (mode=="real" and not execute and not 1 <= limit <= 4) or
                 type(preview) is not bool or not isinstance(body.get("bench", ""), str)):
             raise SceneError("任务参数不正确")
         if mode == "real" and not task.strip() and not preview:
@@ -182,7 +193,7 @@ class LentoJobs:
                         "bench": sim.task if sim else None, "seed": sim.seed if sim else None,
                         "turns": [], "limit": limit, "started": time.time(), "turn": 0,
                         "state": "running", "hardware_motion": False, "preview": preview,
-                        "execute":execute, "fast":fast,
+                        "execute":execute, "fast":fast, "automatic":automatic,
                         "model": policy.MODEL, "phase": "observe", "message": "正在获取观测"}
         self.records = {identifier: self.current, **self.records}
         if len(self.records) > MAX_RECORDS:
@@ -193,7 +204,7 @@ class LentoJobs:
             with suppress(OSError):
                 folder.rmdir()
         self.update()
-        self.motion = ReviewedMotion(http, robot, auth, key) if execute else None
+        self.motion = ReviewedMotion(http, robot, auth, key, automatic) if execute else None
         self.worker = asyncio.create_task(self.run(http, robot, auth if sim is None else None, sim, preview))
 
     async def dispatch(self, console, request):
@@ -201,14 +212,20 @@ class LentoJobs:
             return web.json_response(data, status=status, headers=HEADERS)
 
         op = request.path.removeprefix("/fastrua/api/lento/")
-        if request.method == "POST" and op in ("start", "stop", "confirm"):
+        if request.method == "POST" and op in ("start", "stop", "confirm", "live"):
             if not console.valid_key(request):
                 return reply({"error": "请刷新工作台后重试"}, 403)
             try:
                 body = await request.json()
                 if not isinstance(body, dict):
                     raise SceneError("任务格式无效")
-                if op == "confirm":
+                if op == "live":
+                    if not self.busy and self.current and body.get("id") == self.current["id"]:
+                        return reply({"ended":True})
+                    if (not self.busy or not self.motion or body.get("id") != self.current["id"]
+                            or not self.motion.heartbeat(body)):
+                        return reply({"error":"任务已结束或工作台连接中断"}, 409)
+                elif op == "confirm":
                     if (not self.busy or not self.motion or not console.robot_key or
                             request.headers.get("X-Sim-Key") != console.robot_key or
                             body.get("id") != self.current["id"] or not self.motion.confirm(body)):
@@ -243,7 +260,7 @@ class LentoJobs:
             if job and op == "record":
                 return reply(job)
             frame, view = request.query.get("n", ""), request.query.get("view", "")
-            if job and re.fullmatch("[0-9]{1,2}", frame) and view in ("wrist", "external"):
+            if job and re.fullmatch("[0-9]{1,16}", frame) and view in ("wrist", "external"):
                 path = self.data / job["id"] / f"{frame}-{view}.jpg"
                 if path.is_file() and not path.is_symlink():
                     return web.FileResponse(path, headers=HEADERS)

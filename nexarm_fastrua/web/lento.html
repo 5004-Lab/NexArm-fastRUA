@@ -22,25 +22,25 @@
       <div class="section-title">
         <h1 id="page-title">Lento 1.0</h1>
         <div class="modes" role="group" aria-label="运行环境">
-          <button id="real" aria-pressed="true" disabled>真机观测</button><button id="execute" aria-pressed="false" disabled>真机执行</button><button id="sim" aria-pressed="false" disabled>LIBERO 仿真</button>
+          <button id="execute" aria-pressed="true" disabled>真机执行</button><button id="sim" aria-pressed="false" disabled>LIBERO 仿真</button>
         </div>
-        <span id="guard">只读相机与位姿 · 不下发动作</span>
+        <span id="guard">真机会自动运动，请清空工作区并在现场监看</span>
       </div>
       <form id="task-form" class="controls">
         <label class="task-input" id="real-input">输入任务
-          <textarea id="task" rows="2" maxlength="500" required>观察桌面，描述可见物体和夹爪的位置，不要移动机械臂。</textarea>
+          <textarea id="task" rows="2" maxlength="500" placeholder="输入要在真机上执行的任务" required></textarea>
         </label>
         <div id="sim-input" hidden>
           <label>任务集<select id="suite"><option value="spatial">LIBERO Spatial</option><option value="object">LIBERO Object</option><option value="goal">LIBERO Goal</option><option value="10">LIBERO Long</option></select></label>
           <label>任务<select id="index"></select></label>
           <label>种子<input type="number" id="seed" value="0" min="0" max="9999" required></label>
         </div>
-        <label>最多轮数<input id="limit" type="number" min="1" max="4" value="3" required></label>
+        <label hidden>轮数（0 不限）<input id="limit" type="number" min="0" value="0" required></label>
         <label>感知模式<select id="speed"><option value="fast">快速 · Lento</option><option value="full">完整 · 多模型</option></select></label>
         <label>运行记录<select id="history"><option value="">当前任务</option></select></label>
         <div class="actions">
-          <button id="preview" type="button" disabled>采集观测</button>
-          <button class="primary" id="run" type="submit" disabled>开始推理</button>
+          <button id="preview" type="button" hidden disabled>预览场景</button>
+          <button class="primary" id="run" type="submit" disabled>启动真机自动执行</button>
           <button class="stop" id="stop" type="button" disabled>停止任务</button>
         </div>
       </form>
@@ -66,7 +66,7 @@
           <figure class="wall-view" id="external"><figcaption class="wall-caption"><b>外部相机</b><span></span></figcaption><div class="wall-frame"><img alt="外部观察视角" hidden><div class="placeholder">等待画面</div></div></figure>
           <figure class="wall-view" id="depth"><figcaption class="wall-caption"><b>D405 深度图</b><span></span></figcaption><div class="wall-frame"><img alt="D405 深度预览" hidden><div class="placeholder">等待画面</div></div></figure>
           <figure class="wall-view" id="wrist"><figcaption class="wall-caption"><b>腕部 RGB</b><span></span></figcaption><div class="wall-frame"><img alt="腕部视角" hidden><div class="placeholder">等待画面</div></div></figure>
-          <figure class="wall-view analysis-tile focused" id="analysis"><figcaption class="wall-caption"><b>Lento · 定位视角</b><span></span></figcaption><div class="wall-frame"><img alt="本轮模型观测与目标位置" hidden><div class="placeholder">采集观测或开始推理后显示</div><i id="point" hidden></i></div></figure>
+          <figure class="wall-view analysis-tile focused" id="analysis"><figcaption class="wall-caption"><b>Lento · 定位视角</b><span></span></figcaption><div class="wall-frame"><img alt="本轮模型观测与目标位置" hidden><div class="placeholder">启动任务后显示定位画面</div><i id="point" hidden></i></div></figure>
         </div>
         <aside class="process" aria-label="模型决策">
           <div class="process-inner">
