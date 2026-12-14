@@ -177,6 +177,11 @@ async def decide(http, task, scene, turns, real, *, execute=False, replan_delta=
     if scene.regions:
         state["candidate_regions_xyxy_0_1000_unverified"] = scene.regions
     if execute:
+        state["placement_rule"] = (
+            "A green container is the open mint-colored tin, never a solid green block. "
+            "Use a separate ground query for its opening. The reference opening_center_at_rim_height "
+            "is at the top rim, not the floor. Do not enter the walls or release before visually "
+            "confirming the held object is above the opening. Never infer coordinates from external RGB.")
         state["jaw_angle_deg"] = scene.jaw_angle_deg
         state["jaw_rule"] = (
             "Higher jaw angle means more closed. Inspect both images for an object already between "

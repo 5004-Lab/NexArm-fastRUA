@@ -12,6 +12,7 @@ const gb = n => (n/1e9).toFixed(1);
 let mode = 'real', selected = '', token = '', busy = false, status, job, robot, version = 0;
 let rendered = '', historyStamp = '', marker = null;
 let execute = false, owner = null, confirming = false;
+let instance = '', activeId = null, reconnecting = false;
 const live = new Map();
 const samples = [];
 function transfer(files) {
@@ -34,11 +35,20 @@ function error(message='') {
   $('#error').hidden = !message;
   set('#error', message);
 }
+function connectionNotice(message='') {
+  $('#network').hidden = !message;
+  set('#network', message);
+}
 async function api(path, body) {
   const options = {cache:'no-store', signal:AbortSignal.timeout(12000)};
   if (body) Object.assign(options, {method:'POST', headers:{'Content-Type':'application/json', 'X-Sim-Key':token}, body:JSON.stringify(body)});
-  const r = await fetch('/fastrua/api/' + path, options);
-  const data = await r.json();
+  let r, data;
+  try {
+    r = await fetch('/fastrua/api/' + path, options);
+    data = await r.json();
+  } catch {
+    throw new Error(body ? '未收到操作回执，请核对任务状态和现场。不会自动重发操作。' : '工作台连接中断');
+  }
   if (!r.ok) throw new Error(data.error || 'HTTP ' + r.status);
   return data;
 }
@@ -68,7 +78,7 @@ function controls() {
   const allowed = !block && !!token && (mode === 'real' || status?.sim);
   $('#run').disabled = !allowed || !available;
   $('#preview').disabled = !allowed || execute;
-  $('#stop').disabled = !status?.active || busy || !token || !!selected;
+  $('#stop').disabled = !activeId || busy || !token || !!selected;
   $('#history').disabled = busy || !!status?.active;
   for (const id of ['#execute','#sim','#limit','#index','#suite','#speed']) $(id).disabled = block;
   $('#task').disabled = block || mode === 'sim';
@@ -96,6 +106,7 @@ function tile(name, src, label, placeholder) {
   }
   if (!src) {
     live.delete(name);
+    img.onload = img.onerror = null;
     img.removeAttribute('src');
     visible(false);
     return;
@@ -123,19 +134,26 @@ function cameras() {
   for (const [view,key] of Object.entries({external:'external',wrist:'realsense_rgb',depth:'depth'})) {
     if (realtime) {
       const connected = robot?.cameras?.[key]?.status === 'live';
-      tile(view, connected ? '/fastrua/api/real/camera?view='+(view === 'wrist' ? 'head' : view) : '',
+      tile(view, connected ? '/fastrua/api/real/camera?view='+(view === 'wrist' ? 'head' : view)+'&instance='+instance : '',
         '实时', robot ? '未连接' : '正在连接相机…');
     } else tile(view, view === 'depth' ? '' : frame(view), '帧 ' + (job?.frame ?? 0), '等待场景观测');
   }
-  const target = job?.turns.findLast(t=>t.receipt?.xy);
-  marker = target?.receipt.xy;
+  const target = job?.turns.findLast(t=>t.action?.name==='ground');
+  marker = target?.receipt.error ? null : target?.receipt.xy;
   const focus = target?.receipt.camera || job?.camera;
-  const caption = target ? target.action.arg : names[focus] || '';
-  tile('analysis', frame(focus, target?.frame ?? job?.frame), caption, '采集观测或开始推理后显示');
+  const caption = target?.receipt.error ? '未确认目标位置' : target ? target.action.arg : names[focus] || '';
+  tile('analysis', frame(focus, target?.receipt.source_frame ?? target?.frame ?? job?.frame), caption, '采集观测或开始推理后显示');
   set('#frame-info', job?.frame != null ? job.note || (job.depth ? 'RGB-D 已配准' : '仅 RGB') : realtime ? '实时预览' : '请选择仿真任务');
+}
+function oldBoxWarning(t) {
+  const r = t?.receipt;
+  return r?.outside_workspace && !r.reference && /盒|箱|容器|\b(box|bin|tin|container)\b/i.test(r.query || '')
+    ? '旧记录未校验盒口，定位点可能属于其他物体。请勿按该点的偏移量移动盒子。' : '';
 }
 function resultText(t) {
   const r = t.receipt;
+  const warning = oldBoxWarning(t);
+  if (warning) return warning;
   if (r.unchanged) return r.reason + '\n实测 TCP  ' + mm(r.fresh_tcp_m || r.tcp_m);
   if (r.jaw_contact && r.executed && !r.error)
     return '夹爪接触停稳，保持开度 · 夹持状态待画面判断\n实测 TCP  ' + mm(r.fresh_tcp_m || r.tcp_m);
@@ -208,7 +226,7 @@ function render() {
   document.querySelectorAll('[data-phase]').forEach(el=>el.toggleAttribute('aria-current',el.dataset.phase===phase));
   set('#step-title', job?.state === 'failed' ? '任务中断' : job ? phases[phase] : '等待任务');
   $('#step-title').classList.toggle('failed',job?.state==='failed');
-  set('#step-note', job?.message || (sim ? '先预览初始场景，再由 Lento 逐轮执行。成功与否由仿真器判定。' :
+  set('#step-note', oldBoxWarning(job?.turns.at(-1)) || job?.message || (sim ? '先预览初始场景，再由 Lento 逐轮执行。成功与否由仿真器判定。' :
     '输入任务后启动。模型根据两路相机、深度和编码器回执连续执行。请保持页面连接，必要时立即停止。'));
   $('#download').hidden = !job || running;
   if (job) $('#download').href = base + 'record?id=' + job.id;
@@ -229,9 +247,17 @@ function render() {
 async function refresh() {
   const seq = ++version;
   try {
-    if (!token) token = (await api('session')).key;
     const next = await api('lento/status' + (selected?'?id='+selected:''));
     if (seq !== version) return;
+    if (!token || reconnecting || instance !== next.instance) {
+      const session = await api('session');
+      if (seq !== version) return;
+      token = session.key;
+      instance = next.instance || '';
+    }
+    reconnecting = false;
+    connectionNotice();
+    activeId = next.active;
     status = next;
     if (next.job && (selected || next.active)) {
       if (mode !== next.job.mode || (!next.job.preview && execute !== !!next.job.execute)) environment(next.job.execute?'execute':next.job.mode);
@@ -240,14 +266,18 @@ async function refresh() {
     render();
   } catch(e) {
     if (seq !== version) return;
+    reconnecting = true;
     status = null;
-    error(e.message);
+    robot = null;
+    connectionNotice(e.message + '，正在自动重连。恢复后只更新状态和画面。');
+    set('#connection', '工作台重连中');
+    if (mode === 'real' && !selected) cameras();
     controls();
   }
 }
 async function poll() {
   await refresh();
-  setTimeout(poll, status?.active ? 650 : 4000);
+  setTimeout(poll, reconnecting ? 1100 : status?.active ? 650 : 4000);
 }
 async function device() {
   if (mode==='real' && !selected && !document.hidden) {
@@ -265,12 +295,14 @@ async function submit(preview=false, stop=false) {
     const payload = {mode, task:$('#task').value.trim(), execute:execute && !preview, automatic:execute && !preview, fast:$('#speed').value==='fast',
       limit:execute ? (preview ? 1 : 0) : Number($('#limit').value),
       bench:'libero_' + $('#suite').value + '_t' + $('#index').value, seed:Number($('#seed').value), preview};
-    if (stop) await api('lento/stop', {id:status.active});
+    if (stop) await api('lento/stop', {id:activeId});
     else {
+      // A robot gateway restart can rotate the key without restarting the GPU service.
+      token = (await api('session')).key;
       owner = await api('lento/start',payload);
       if (payload.automatic && owner.owner) maintain(owner);
     }
-  } catch(e) { error(e.message); token=''; }
+  } catch(e) { error(e.message); reconnecting=true; }
   finally { busy=false; await refresh(); }
 }
 $('#task-form').onsubmit = e => {e.preventDefault(); if (!$('#run').disabled) submit();};
@@ -305,6 +337,8 @@ $('#wall-mode').onclick = () => {
   set('#wall-mode',enabled?'退出大屏':'大屏模式');
 };
 document.addEventListener('keydown',e=>{if (e.key==='Escape' && document.body.classList.contains('wall-mode')) $('#wall-mode').click();});
+window.addEventListener('online', () => refresh());
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 environment('execute');
 poll();
 device();

@@ -60,6 +60,7 @@ class Console:
         self.offline_key = secrets.token_urlsafe(32)
         self.robot_key = None
         self.lento = LentoJobs()
+        self.camera_streams = set()
         self.pages = {
             route: render_shell((WEB / filename).read_text(encoding="utf-8"), page, lento=True)
             for route, (filename, page) in PAGES.items()
@@ -86,6 +87,16 @@ class Console:
         key = request.headers.get("X-Sim-Key", "").encode()
         return any(secrets.compare_digest(key, expected.encode())
                    for expected in (self.robot_key, self.offline_key) if expected)
+
+    async def shutdown(self, app):
+        # Live multipart responses have no last frame. End them before aiohttp
+        # waits for handlers, leaving time for the normal job cancellation path.
+        streams = tuple(self.camera_streams)
+        for task in streams:
+            task.cancel()
+        await self.lento.close()
+        if streams:
+            await asyncio.gather(*streams, return_exceptions=True)
 
     async def dispatch(self, request):
         h = request.headers
@@ -142,6 +153,9 @@ class Console:
         timeout = ClientTimeout(total=None, sock_connect=3, sock_read=5 if session else
                                 (1800 if path.endswith(("/archive", "/video", "/export")) else 30))
         sent = False
+        stream = request.method == "GET" and path == "/fastrua/api/real/camera"
+        if stream:
+            self.camera_streams.add(asyncio.current_task())
         try:
             # Fixed destinations, no redirects, no retries of commands and no proxy environment.
             async with self.http.request(request.method, URL(upstream + target, encoded=True),
@@ -170,10 +184,14 @@ class Console:
                 # Only simulation accepts this key. Hardware never accepts a substitute credential.
                 return web.json_response({"key": self.offline_key}, headers={"Cache-Control": "no-store"})
             return error(503, "GPU 仿真服务未连接" if is_sim else "机械臂主机暂时离线，请检查原控制台连接")
+        finally:
+            if stream:
+                self.camera_streams.discard(asyncio.current_task())
 
     def application(self):
         app = web.Application(client_max_size=65537)
         app.cleanup_ctx.append(self.client)
+        app.on_shutdown.append(self.shutdown)
         app.router.add_route("*", "/{path:.*}", self.dispatch)
         return app
 

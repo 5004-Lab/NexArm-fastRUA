@@ -18,6 +18,7 @@ from aiohttp import web
 
 from . import ROOT
 from . import lento_policy as policy
+from .lento_container import GreenBox, box_request, green_box
 from .lento_execution import ReviewedMotion
 from .lento_workspace import outside, reachable_point
 from .lento_scene import SceneError, Simulator, observe, simulator_available
@@ -72,6 +73,7 @@ def progress():
 class LentoJobs:
     def __init__(self, data=ROOT / ".runs/lento"):
         self.data = data
+        self.instance = uuid.uuid4().hex
         self.worker = None
         self.motion = None
         self.current = None
@@ -128,11 +130,16 @@ class LentoJobs:
                     scene, info = await sim.step()
                     self.update(task=info["instruction"], success=info["success"], steps=info["step"])
                 self.capture(scene, 0)
+                container = GreenBox() if self.motion and green_box(job["task"]) else None
+                opening = measured_frame = None
                 replanned = set()
                 message = "已获取观测，未调用模型"
                 for i in (() if preview else (range(job["limit"]) if job["limit"] else count())):
                     if self.motion and i:
                         self.motion.check_connection()
+                    if container and measured_frame != job["frame"]:
+                        measured_frame = job["frame"]
+                        opening = await asyncio.to_thread(container.locate, scene, measured_frame)
                     if scene.regions is None and not job["fast"]:
                         self.update(phase="observe", message="正在检查可见物体与深度")
                         scene.regions = await policy.semantic_map(http, scene)
@@ -148,8 +155,27 @@ class LentoJobs:
                     job["turns"].append(entry)
                     if name == "ground":
                         self.update(phase="ground", message="正在定位目标并检查深度")
-                        entry["receipt"] = await policy.ground(http, action["arg"], scene, fast=job["fast"])
-                        if self.motion:
+                        if self.motion and box_request(action["arg"], job["task"]):
+                            if container is None:
+                                container = GreenBox()
+                                measured_frame = job["frame"]
+                                opening = await asyncio.to_thread(container.locate, scene, measured_frame)
+                            if opening.get("needs_view"):
+                                self.update(message="正在重新采集绿色盒口和深度")
+                                self.motion.check_connection()
+                                scene = await observe(http, robot, self.motion.headers["Authorization"])
+                                measured_frame = job["frame"]+1
+                                self.capture(scene, measured_frame)
+                                entry.update(frame=measured_frame, regions=None)
+                                opening = await asyncio.to_thread(container.locate, scene, measured_frame)
+                            entry["receipt"] = dict(opening, camera="wrist", query=action["arg"],
+                                                    engine="D405 · 盒口测量", executed=False,
+                                                    reference="opening_center_at_rim_height")
+                            if opening.get("error"):
+                                raise SceneError(opening["error"])
+                        else:
+                            entry["receipt"] = await policy.ground(http, action["arg"], scene, fast=job["fast"])
+                        if self.motion and not entry["receipt"].get("reference"):
                             entry["receipt"] = await asyncio.to_thread(reachable_point, scene, entry["receipt"], job["task"])
                             if entry["receipt"].get("outside_workspace"):
                                 raise SceneError(entry["receipt"]["error"])
@@ -317,7 +343,7 @@ class LentoJobs:
                 history = [{k: j.get(k) for k in ("id", "started", "mode", "task", "state", "execute")}
                            for j in self.records.values()]
                 model, perception = await asyncio.gather(policy.health(console.http), policy.perception(console.http))
-                return reply({"job": job, "history": history, "perception": perception,
+                return reply({"job": job, "history": history, "perception": perception, "instance": self.instance,
                               "active": self.current["id"] if self.busy else None,
                               "model": model, "files": progress(),
                               "sim": simulator_available()})
