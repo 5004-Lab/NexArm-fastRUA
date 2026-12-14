@@ -21,7 +21,8 @@ Images are named. Inspect the current images and the previous tool receipts befo
 All XYZ use meters in the robot base frame, z points up. You have these tools:
 robo.ground(query="specific object description") -> returns a measured visible surface point for that object.
 robo.move_pose(xyz=[x,y,z]) -> move the grasp center to an absolute point, keeping the current orientation.
-robo.move_delta(dxyz=[dx,dy,dz]) -> move relative to the current TCP, at most 0.15 m.
+robo.move_delta(dxyz=[dx,dy,dz]) -> move relative to the current TCP. The vector length must be <= 0.15 m.
+For longer moves choose only the next clear waypoint. Reassess the measured TCP and images after each step.
 robo.set_gripper(gripper=-1) opens the gripper. robo.set_gripper(gripper=1) closes it.
 robo.finish(status="success", summary="evidence") or robo.finish(status="stuck", summary="reason").
 For an object task first ground the target. Use measured positions, never invent coordinates.
@@ -34,13 +35,24 @@ text ::= "\"" [^"\\\x00-\x1f]{1,160} "\""
 vector ::= "[" num "," " "? num "," " "? num "]"
 num ::= "-"? [01] ("." [0-9]{1,5})?
 '''.strip()
+# Only for a new decision after an unexecuted long delta. Keep the model free
+# to inspect the scene or stop. A single axis can use the full stroke per step.
+REPLAN_GRAMMAR = r'''
+root ::= "robo." ("ground(query=" text | "finish(status=\"stuck\"," " "? "summary=" text | "move_delta(dxyz=" step) ")"
+text ::= "\"" [^"\\\x00-\x1f]{1,160} "\""
+step ::= "[" (axis sep zero sep zero | zero sep axis sep zero | zero sep zero sep axis | component sep component sep component) "]"
+sep ::= "," " "?
+zero ::= "0" ("." "0"{1,5})?
+axis ::= "-"? "0" ("." ("0" [0-9]{0,4} | "1" ([0-4] [0-9]{0,3} | "5" "0"{0,3})?))?
+component ::= "-"? "0" ("." "0" ([0-7] [0-9]{0,3} | "8" "0"{0,3})?)?
+'''.strip()
 POINT_GRAMMAR = r'''
 root ::= "absent()" | "point(" coord "," " "? coord ")"
 coord ::= "1000" | "0" | [1-9] [0-9]{0,2}
 '''.strip()
 
 
-def parse_call(raw, *, pointing=False):
+def parse_call(raw, *, pointing=False, planning=False):
     if not isinstance(raw, str) or len(raw) > 1024:
         raise SceneError("模型返回的指令过长或为空")
     try:
@@ -72,6 +84,9 @@ def parse_call(raw, *, pointing=False):
             ):
                 raise ValueError
             if name == "move_delta" and math.hypot(*arg) > .15001:
+                if planning:
+                    # A proposal is never an executable robot primitive.
+                    return {"name": "replan_delta", "arg": arg}
                 raise SceneError("相对位移超过 150 mm，已拒绝")
         elif name == "set_gripper":
             if type(arg) is not int or arg not in (-1, 1):
@@ -128,7 +143,7 @@ async def semantic_map(http, scene):
     return data.get("regions")
 
 
-async def infer(http, system, prompt, images, *, pointing=False):
+async def infer(http, system, prompt, images, *, pointing=False, grammar=GRAMMAR):
     content = [{"type": "text", "text": prompt}]
     for key, data in images.items():
         content.extend([{"type": "text", "text": key + " camera:"},
@@ -136,7 +151,7 @@ async def infer(http, system, prompt, images, *, pointing=False):
     body = {"model": MODEL, "temperature": 0, "max_tokens": 28 if pointing else 180,
             "chat_template_kwargs": {"enable_thinking": False},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
-            "grammar": POINT_GRAMMAR if pointing else GRAMMAR}
+            "grammar": POINT_GRAMMAR if pointing else grammar}
     start = time.monotonic()
     try:
         async with http.post(URL + "/v1/chat/completions", json=body, allow_redirects=False,
@@ -153,14 +168,22 @@ async def infer(http, system, prompt, images, *, pointing=False):
         raise SceneError("本地量化推理服务暂不可用或返回异常") from None
 
 
-async def decide(http, task, scene, turns, real, *, execute=False):
+async def decide(http, task, scene, turns, real, *, execute=False, replan_delta=False):
     history = [{"code": x["code"], "receipt": x["receipt"]} for x in turns[-6:]]
+    grammar = GRAMMAR
     state = {"tcp_m": scene.tcp, "width_m": scene.width,
              "ground_camera": scene.camera, "hardware_motion": False,
              "mode": "NexArm observation and action preview" if real else "LIBERO simulation"}
     if scene.regions:
         state["candidate_regions_xyxy_0_1000_unverified"] = scene.regions
     if execute:
+        if replan_delta:
+            grammar = REPLAN_GRAMMAR
+            state["next_step"] = (
+                "The long delta was NOT sent. Reassess grasp and clearance using the new images and tcp_m. "
+                "Use one short move_delta toward a reachable waypoint only if clear. "
+                "For a lift move vertically first. Never repeat the full displacement or assume a grasp. "
+                "If uncertain, ground the target or finish stuck.")
         state["feedback_rule"] = ("A measured_pose reports a stationary pose, not guaranteed arrival. "
                                   "Use fresh_tcp_m and the latest camera views for the next decision. "
                                   "Never repeatedly press down. Only close if the intended grasp region is "
@@ -176,8 +199,8 @@ async def decide(http, task, scene, turns, real, *, execute=False):
                      "If the path is unclear, stop. Use only the measured robot base frame.")
     prompt = "Task: " + task + "\nTool history: " + json.dumps(history, ensure_ascii=False)
     prompt += "\nCurrent state: " + json.dumps(state)
-    code, timing = await infer(http, SYSTEM, prompt, scene.images)
-    return {"code": code, "timing": timing, "action": parse_call(code), "tcp": scene.tcp}
+    code, timing = await infer(http, SYSTEM, prompt, scene.images, grammar=grammar)
+    return {"code": code, "timing": timing, "action": parse_call(code, planning=execute), "tcp": scene.tcp}
 
 
 async def ground(http, query, scene, *, fast=False):

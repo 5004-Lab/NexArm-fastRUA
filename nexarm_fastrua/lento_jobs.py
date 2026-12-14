@@ -7,6 +7,7 @@ from itertools import count
 from contextlib import AsyncExitStack, suppress
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -24,6 +25,30 @@ from .lento_scene import SceneError, Simulator, observe, simulator_available
 MODELS = Path(os.environ.get("LENTO_MODELS", "/mnt/disk_2T/wangji/models"))
 MAX_RECORDS = 30
 HEADERS = {"Cache-Control": "private, no-store"}
+
+
+def motion_feedback(scene, action):
+    """Return a planning receipt only for proposals that have never been sent."""
+    name = action["name"]
+    if name not in ("move_pose", "move_delta", "replan_delta"):
+        return None
+    if len(scene.tcp) != 3 or scene.depth is None:
+        raise SceneError("缺少配准深度或实测 TCP，未发送动作")
+    xyz = action["arg"] if name == "move_pose" else [
+        a+b for a,b in zip(scene.tcp, action["arg"])]
+    distance = math.dist(scene.tcp, xyz)
+    offset = outside(scene.workspace, xyz)
+    receipt = {"executed": False, "requested_m": xyz, "tcp_m": scene.tcp,
+               "distance_m": round(distance, 5)}
+    if offset:
+        return dict(receipt, replan="workspace", outside_workspace=True,
+                    reason="目标超出实测工作区，未发送动作。基座坐标需调整 " + offset)
+    if name == "replan_delta":
+        return dict(receipt, replan="long_delta",
+                    reason=f"相对位移 {distance*1000:.1f} mm，原指令未发送，改为分步规划")
+    if distance < .001:
+        return dict(receipt, replan="near", reason="目标距当前 TCP 不足 1 mm，未发送微动，重新判断下一步")
+    return None
 
 
 def progress():
@@ -103,7 +128,7 @@ class LentoJobs:
                     scene, info = await sim.step()
                     self.update(task=info["instruction"], success=info["success"], steps=info["step"])
                 self.capture(scene, 0)
-                rejected_frame = None
+                replanned = set()
                 message = "已获取观测，未调用模型"
                 for i in (() if preview else (range(job["limit"]) if job["limit"] else count())):
                     if self.motion and i:
@@ -114,7 +139,7 @@ class LentoJobs:
                         self.update(regions=scene.regions)
                     self.update(phase="policy", message="正在生成下一步", turn=i+1)
                     entry = await policy.decide(http, job["task"], scene, job["turns"], real,
-                                                execute=job["execute"])
+                                                execute=job["execute"], replan_delta="long_delta" in replanned)
                     action = entry["action"]
                     name = action["name"]
                     entry["frame"] = job["frame"]
@@ -138,19 +163,23 @@ class LentoJobs:
                         entry["receipt"] = {"reason": message}
                         break
                     elif self.motion:
-                        if name in ("move_pose","move_delta") and len(scene.tcp)==3:
-                            xyz = action["arg"] if name=="move_pose" else [
-                                a+b for a,b in zip(scene.tcp,action["arg"])]
-                            offset = outside(scene.workspace, xyz)
-                            if offset:
-                                reason = "规划位置超出实测工作区，未发送动作。基座坐标需调整 " + offset
-                                entry["receipt"] = {"error":reason, "executed":False, "requested_m":xyz}
-                                if rejected_frame == job["frame"]:
-                                    raise SceneError(reason)
-                                rejected_frame = job["frame"]
-                                message = "原位置不可达，正在根据实测位置重新规划"
-                                self.update(message=message)
-                                continue
+                        feedback = motion_feedback(scene, action)
+                        if feedback:
+                            entry["receipt"] = feedback
+                            cause = feedback["replan"]
+                            if cause in replanned:
+                                feedback["error"] = "重新规划后仍未找到可执行的下一步，未发送该动作"
+                                raise SceneError(feedback["error"])
+                            replanned.add(cause)
+                            message = feedback["reason"]
+                            self.update(phase="observe", message=message)
+                            self.motion.check_connection()
+                            scene = await observe(http, robot, self.motion.headers["Authorization"])
+                            self.capture(scene, job["frame"]+1)
+                            if scene.depth is None or len(scene.tcp) != 3:
+                                raise SceneError("重新规划未取得配准深度和实测 TCP，未发送动作")
+                            feedback["fresh_tcp_m"] = scene.tcp
+                            continue
                         try:
                             entry["receipt"] = await self.motion.step(scene, action, i+1, self.update)
                         except SceneError as exc:
@@ -163,6 +192,7 @@ class LentoJobs:
                             if entry["receipt"].get("tcp_m"):
                                 self.update(tcp=entry["receipt"]["tcp_m"])
                             raise SceneError(entry["receipt"]["error"])
+                        replanned.clear()
                         self.update(phase="observe", message="已停稳，正在重新采集实测位姿和画面")
                         scene = await observe(http, robot, self.motion.headers["Authorization"])
                         self.capture(scene, job["frame"]+1)
