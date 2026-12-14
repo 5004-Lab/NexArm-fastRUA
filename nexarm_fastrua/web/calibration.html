@@ -28,6 +28,11 @@
       <div class="panel-body">
         <p id="setup-hint" class="hint"></p>
         <div id="pivot-tools" hidden>
+          <div class="pivot-guide">
+            <div><strong>① 在桌上固定基准</strong>停机并隔离动力后，在机械臂可达、四周留空处牢固安装标定台。台顶十字的交点就是固定参考点。</div>
+            <div><strong>② 对准夹持中心</strong>用治具标出两指实际夹持中心。保持爪距，把该中心对准台顶交点，同时核对高度，避免压碰。</div>
+            <div><strong>③ 换方向，保持同一点</strong>交替调整俯仰和滚转，四个姿态两两至少相差 10°。每次对准后稳定 2.5 秒自动记录。</div>
+          </div>
           <div class="pivot-actions">
             <button id="pivot-start" class="primary" type="button">已对准，开始自动采集</button>
             <button id="pivot-prepare" type="button">先调姿</button>
@@ -37,7 +42,7 @@
             <span id="pivot-message" role="status"></span>
           </div>
           <ol id="pivot-progress" aria-label="四点标定进度"></ol>
-          <p class="subtle">保持夹爪开度不变。每次变换姿态后仍要对准原参考点，建议交替改变俯仰和滚转。调整途中可暂停采集。核验通过后移走治具，再启动真机任务。</p>
+          <p class="subtle">点击外部画面可标记十字中心，仅作视觉提示，不测深度、不移动机械臂。调姿途中可暂停采集。标定台移动后需重新标定。复核通过后停机移走治具，再启动真机任务。</p>
         </div>
         <div class="session-controls">
           <label class="session-label">历史会话<select id="session"><option value="">选择会话</option></select></label>
@@ -65,7 +70,15 @@
       </div>
       <div class="images">
         <figure><figcaption><span id="live-label">实时画面</span><button type="button" id="view-toggle" hidden>查看深度</button></figcaption><div class="image"><img id="live" alt="标定相机实时画面"></div></figure>
-        <figure><figcaption id="preview-label">采集画面</figcaption><div class="image"><img id="preview" alt="采集图像与棋盘角点" hidden><img id="pivot-external" alt="外部相机实时画面" hidden><span id="preview-empty">等待采集</span></div></figure>
+        <figure>
+          <figcaption><span id="preview-label">采集画面</span><button id="reference-clear" type="button" hidden>清除标记</button></figcaption>
+          <div class="image">
+            <img id="preview" alt="采集图像与棋盘角点" hidden>
+            <img id="pivot-external" alt="外部相机实时画面，可点选固定参考点" draggable="false" hidden>
+            <i id="reference-mark" aria-hidden="true" hidden></i>
+            <span id="preview-empty">等待采集</span>
+          </div>
+        </figure>
       </div>
     </section>
     <section class="cal-panel cal-pose">
@@ -75,6 +88,7 @@
         <div class="arm-tools"><label>点动步长 <select id="step"><option value="1">1°</option><option value="2" selected>2°</option><option value="5">5°</option></select></label></div>
         <div id="joints"></div>
         <p class="hint" id="motion-hint">点动按钮会立即移动相应关节。</p>
+        <p id="jog-feedback" class="hint" role="status"></p>
         <details class="record-details" id="auto-log" hidden open><summary>自动标定记录</summary><div id="auto-steps" class="motions"></div></details>
         <details class="record-details"><summary>姿态操作记录</summary><div class="motions" id="motions"><p class="empty">等待点动。</p></div></details>
       </div>
@@ -94,7 +108,7 @@
         <p id="feedback" class="hint" role="status" aria-live="polite"></p>
         <div id="pivot-result" hidden>
           <div class="pivot-values"><span>工具局部偏移 XYZ</span><strong id="pivot-offset">—</strong>
-            <span>固定点基座 XYZ</span><strong id="pivot-point">—</strong>
+            <span>固定点基座 XYZ（四点求解）</span><strong id="pivot-point">—</strong>
             <span>四点最大残差</span><strong id="pivot-fit">—</strong></div>
           <p id="pivot-check"></p>
           <a id="pivot-link" href="/fastrua/lento/" hidden>前往 Lento 真机执行 →</a>

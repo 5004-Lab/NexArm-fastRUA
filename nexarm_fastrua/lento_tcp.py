@@ -18,6 +18,7 @@ import numpy as np
 from PIL import Image
 
 from . import ROOT, tcp_pivot as pivot
+from .bridge_motion import ENCODER_JITTER_COUNTS, STATIONARY_SECONDS
 from .cameras import Cameras
 from .console import Console, MotionRefused
 from .lento_jaws import jaw_centre, jaw_geometry
@@ -76,6 +77,27 @@ def _stationary(robot):
         raise MotionRefused("当前控制器与现场模型不匹配")
     robot.target(np.asarray(state["tcp"]) / 1000)
     return state
+
+
+def check_calibration_stillness(state, seconds=STATIONARY_SECONDS):
+    """Examine the controller history between browser polls, including uncommanded motion."""
+    scope = state.get("servo_scope") or {}
+    samples = scope.get("samples") or []
+    age = scope.get("age_ms")
+    if not samples or age is None or not 0 <= age <= STATIONARY_SECONDS * 1000:
+        raise MotionRefused("等待新鲜关节反馈，暂不点动或采集")
+    end = previous = samples[-1][0]
+    actual = [row[0] for row in state["feedback"]]
+    for sample in reversed(samples):
+        at, positions = sample[:2]
+        if (sample[4] != "idle" or not 0 <= previous - at <= STATIONARY_SECONDS
+                or len(positions) != 6 or any(abs(a-b) > ENCODER_JITTER_COUNTS
+                                               for a, b in zip(positions, actual))):
+            break
+        if end - at >= seconds:
+            return
+        previous = at
+    raise MotionRefused("关节反馈尚未持续稳定，暂不点动或采集。若持续晃动，请现场急停并排查。")
 
 
 def _unchanged(initial, current):
@@ -203,6 +225,7 @@ class AutoCheck:
             robot = Console(config, allow_motion=False)
             try:
                 state = _stationary(robot)
+                check_calibration_stillness(state, seconds=1.)
                 pose = robot.native.pose(state)
                 return {"at":time.time(), "revision":float(state["revision"]),
                         "rotation":pose[:3,:3].tolist(), "tcp_mm":state["tcp"],
@@ -299,6 +322,13 @@ class AutoCheck:
 
 
 _AUTO = AutoCheck()
+
+
+def reset_pivot_dwell():
+    with _AUTO.lock:
+        _AUTO.collector.reset()
+
+
 readiness = _AUTO.status
 operate_pivot = _AUTO.operate
 pivot_snapshot = _AUTO.snapshot

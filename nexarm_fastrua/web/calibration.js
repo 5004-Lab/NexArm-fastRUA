@@ -1,7 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const apiRoot = '/fastrua/api/real/calibration/';
 const modes = {
-  tcp: {camera:'腕部 D405', view:'head', hint:'用定位治具标出两指实际夹持中心，四次对准同一固定点。先对准再开始，每个姿态稳定 2.5 秒自动记录。程序不会自动移动机械臂。'},
+  tcp: {camera:'腕部 D405', view:'head', hint:'固定参考点在哪里？请使用固定在桌面上的标定台顶面十字中心。系统没有预设坐标，请勿用活动积木或画面中心代替。'},
   wrist: { camera: '腕部 D405', view: 'head', hint: '固定桌面棋盘，清空机械臂工作区后点击「自动标定」。系统自动调整取景、采样并计算留出误差。' },
   external: { camera: '固定外部 RGB 相机', view: 'external', hint: '固定外部相机，把棋盘刚性安装在末端。采集多个位置、距离及倾斜角度，覆盖画面不同区域。' },
   rgbd: { camera: '腕部 D405', view: 'head', hint: '固定桌面棋盘，清空机械臂工作区后可自动采集近、中、远距离。深度验证需要至少 50 mm 的距离跨度。' },
@@ -48,8 +48,10 @@ function updateCamera() {
   const tcpMode = mode === 'tcp';
   document.querySelector('.calibration-main').classList.toggle('tcp-mode',tcpMode);
   $('pivot-tools').hidden = $('pivot-result').hidden = $('pivot-external').hidden = !tcpMode;
-  if (tcpMode) $('pivot-external').src = '/fastrua/api/real/camera?view=external';
-  else {
+  if (tcpMode) {
+    if (!$('pivot-external').hasAttribute('src')) $('pivot-external').src = '/fastrua/api/real/camera?view=external';
+  } else {
+    $('reference-clear').hidden = $('reference-mark').hidden = true;
     $('pivot-external').removeAttribute('src');
     $('sample-head').innerHTML = sampleHeaders;
   }
@@ -167,10 +169,24 @@ function renderReport() {
     return item;
   });
   $('reports').replaceChildren(...history);
-  const motions = (data.motions || []).map((motion) => el('p',
-    `${stamp(motion.at)} · J${motion.joint} ${motion.delta_deg > 0 ? '+' : ''}${motion.delta_deg}° · ${motion.error || `TCP ${motion.tcp_mm.map((v) => v.toFixed(1)).join(' / ')} mm`}`,
-    motion.error ? 'bad-text' : ''));
-  $('motions').replaceChildren(...(motions.length ? motions : [el('p', '等待点动。', 'empty')]));
+}
+
+function motionSummary(m) {
+  const parts = [stamp(m.at), 'J' + m.joint + ' ' + (m.delta_deg > 0 ? '+' : '') + m.delta_deg + '°'];
+  if (m.actual_deg != null) parts.push('实测 ' + m.actual_deg + '° / 目标 ' + m.target_deg + '°');
+  if (m.error) parts.push(m.error);
+  else if (m.residual_deg != null) parts.push('已停稳，偏差 ' + m.residual_deg + '°');
+  if (m.tcp_mm) parts.push('TCP ' + triplet(m.tcp_mm));
+  return parts.join(' · ');
+}
+
+function renderMotions() {
+  const list = data.motions || [], latest = list[0], note = $('jog-feedback');
+  const moving = pending === 'jog' || data.busy === 'jog';
+  note.dataset.error = !moving && !!latest?.error;
+  note.textContent = moving ? '正在点动，等待停稳回执…' : latest ? '上次点动 · ' + motionSummary(latest) : '';
+  const rows = list.map(m => el('p', motionSummary(m), m.error ? 'bad-text' : ''));
+  $('motions').replaceChildren(...(rows.length ? rows : [el('p', '等待点动。', 'empty')]));
 }
 
 function canResume() {
@@ -179,15 +195,76 @@ function canResume() {
 }
 
 let collecting = false, sampling = null, sampleNote = '', sampleId = '';
+let resumeAfter = null, stopGeneration = 0;
 const triplet = xyz => xyz ? xyz.map(n => n.toFixed(2)).join(' / ') + ' mm' : '—';
 const sampleHeaders = $('sample-head').innerHTML;
+
+// A visual bookmark in the fixed camera only. Never pass image coordinates to motion or fitting.
+const external = $('pivot-external');
+let reference = null, referenceSession;
+
+function imageBox() {
+  if (!external.naturalWidth || !external.naturalHeight) return null;
+  const rect = external.getBoundingClientRect();
+  const scale = Math.min(rect.width / external.naturalWidth, rect.height / external.naturalHeight);
+  if (!scale) return null;
+  const width = external.naturalWidth * scale, height = external.naturalHeight * scale;
+  return { rect, width, height, left: (rect.width-width)/2, top: (rect.height-height)/2 };
+}
+
+function drawReference() {
+  if (mode !== 'tcp') return;
+  const box = imageBox(), mark = $('reference-mark');
+  const locked = !!data.pivot?.samples?.length && data.pivot.phase !== 'active';
+  external.classList.toggle('markable', !locked);
+  $('reference-clear').hidden = !reference || locked;
+  $('preview-label').textContent = '外部相机 · ' + (reference ?
+    (locked ? '参考点标记已锁定' : '已标记参考点，可点击重选') :
+    (locked ? '请对准首次采集的实体点' : '点击标定台顶面十字中心，可选'));
+  mark.hidden = !reference || !box;
+  if (mark.hidden) return;
+  mark.style.left = (box.left + reference.x * box.width) + 'px';
+  mark.style.top = (box.top + reference.y * box.height) + 'px';
+}
+
+function setReference(point) {
+  reference = point;
+  try {
+    if (point && referenceSession) sessionStorage.setItem('tcp-reference', JSON.stringify({id:referenceSession, point}));
+    else sessionStorage.removeItem('tcp-reference');
+  } catch { /* Private browsing can disable storage. */ }
+  drawReference();
+}
+
+function displayReference(session) {
+  if (session !== referenceSession) {
+    referenceSession = session;
+    reference = null;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem('tcp-reference'));
+      if (session && saved?.id === session) reference = saved.point;
+    } catch { /* The marker is optional. */ }
+  }
+  drawReference();
+}
+
+external.addEventListener('click', e => {
+  const box = imageBox();
+  if (!box || !external.classList.contains('markable') || mode !== 'tcp') return;
+  const x = (e.clientX-box.rect.left-box.left)/box.width, y = (e.clientY-box.rect.top-box.top)/box.height;
+  if (x >= 0 && x <= 1 && y >= 0 && y <= 1) setReference({x,y});
+});
+$('reference-clear').onclick = () => setReference(null);
+external.addEventListener('load', drawReference);
+new ResizeObserver(drawReference).observe(external);
 
 function renderPivot(busy, ready) {
   const rec = data.pivot || {}, check = data.check || {}, rows = rec.samples || [];
   const open = rec.phase === 'collecting', pendingConfig = rec.phase === 'verifying';
   const waiting = open || pendingConfig || rec.phase === 'failed';
   const passed = rec.phase === 'active' && check.tcp_verified === true;
-  if (!open || sampleId !== rec.id) collecting = false;
+  const last = data.motions?.[0];
+  if (!open || sampleId !== rec.id || (last?.error && resumeAfter !== last.at)) collecting = false;
   id = rec.id || '';
   $('pivot-start').hidden = $('pivot-prepare').hidden = waiting;
   $('pivot-start').disabled = $('pivot-prepare').disabled = !!busy || !ready;
@@ -207,7 +284,7 @@ function renderPivot(busy, ready) {
     return item;
   }));
   $('preview').hidden = $('preview-empty').hidden = true;
-  $('preview-label').textContent = '外部相机 · 实时';
+  displayReference(waiting ? id : '');
   $('count').textContent = rows.length + ' / 4';
   $('sample-head').replaceChildren(...['姿态','时间','原始 TCP (mm)','J1–J5 实测角 (°)','残差'].map(s=>el('th',s)));
   $('samples-empty').hidden = !!rows.length;
@@ -220,7 +297,7 @@ function renderPivot(busy, ready) {
   }));
   $('samples').dataset.rendered = 'tcp';
   $('verdict').textContent = passed ? '已生效' : pendingConfig ? '待复核通过' : rec.phase === 'failed' ? '求解失败' :
-    rec.phase === 'active' ? '等待重新核验' : open ? '采集中' : '待采集';
+    rec.phase === 'active' ? '等待重新核验' : open ? (collecting ? '采集中' : '已暂停') : '待采集';
   $('verdict').dataset.state = passed ? 'good' : rec.error || check.phase === 'mismatch' ? 'bad' : '';
   $('pivot-offset').textContent = triplet(rec.fit?.offset_mm);
   $('pivot-point').textContent = triplet(rec.fit?.reference_mm);
@@ -242,6 +319,11 @@ async function pivotCommand(action, autoCollect = true) {
     if (sampling) await sampling;
     const res = await post(action, {});
     sampleId = res.id || '';
+    resumeAfter = null;
+    if (action === 'tcp-start' || action === 'tcp-cancel') {
+      referenceSession = sampleId;
+      setReference(action === 'tcp-start' ? reference : null);
+    }
     collecting = autoCollect && action === 'tcp-start';
     sampleNote = res.message || '';
     feedback('');
@@ -258,11 +340,15 @@ async function samplePose() {
   if (mode !== 'tcp' || !collecting || pending || document.hidden || sampling || sampleId !== id) return;
   const active = id;
   try {
-    sampling = post('tcp-tick', {});
+    sampling = post('tcp-tick', {resume_after: resumeAfter});
     const result = await sampling;
-    if (active !== id || mode !== 'tcp' || pending) return;
+    if (active !== id || mode !== 'tcp' || pending || !collecting) return;
     sampleNote = result.message;
-    if (result.phase) {
+    if (result.paused) {
+      collecting = false;
+      feedback(sampleNote, true);
+      await refresh();
+    } else if (result.phase) {
       if (result.phase !== 'collecting') collecting = false;
       await refresh();
     } else $('pivot-message').textContent = sampleNote;
@@ -279,6 +365,7 @@ $('pivot-cancel').onclick = () => pivotCommand('tcp-cancel');
 $('pivot-undo').onclick = () => pivotCommand('tcp-undo');
 $('pivot-pause').onclick = () => {
   collecting = !collecting;
+  resumeAfter = collecting ? data.motions?.[0]?.at ?? null : null;
   sampleId = id;
   sampleNote = '';
   render();
@@ -297,6 +384,7 @@ function render() {
   const ready = robot.connected && robot.power_ok && robot.hz > 0 && !robot.moving && !robot.operator_busy && !robot.read_only;
   const busy = pending || (data.busy !== 'tcp-tick' && data.busy) || data.real_active;
   if (pivotMode) renderPivot(busy, ready);
+  renderMotions();
   const status = $('robot-status');
   status.textContent = !robot.connected ? '六轴反馈未连接' : !robot.power_ok ? '供电未就绪' : robot.moving ? '机械臂运动中' : robot.operator_busy || data.real_active ? '机械臂被占用' : '六轴反馈在线';
   status.dataset.state = ready ? 'good' : 'bad';
@@ -304,7 +392,7 @@ function render() {
   const tool = robot.tool_pose;
   $('tool-pose').textContent = tool?.rpy_deg ? `R / P / Y ${tool.rpy_deg.map((v) => v.toFixed(1)).join(' / ')}°` : 'R / P / Y —';
   $('tool-offset').textContent = tool ? `${pivotMode ? '控制台原始工具点' : '工具点'} ${tool.tool_frame} · ${tool.offset_mm.join(' / ')} mm` : '工具点 —';
-  $('motion-hint').textContent = ready ? '点动时保持工作区清空。手动调姿完成后，待机械臂停稳再采样。' : status.textContent;
+  $('motion-hint').textContent = ready ? '点动会立即移动关节。清空工作区，若仍在晃动请现场急停，排查后再操作。' : status.textContent;
   for (const [index, row] of [...$('joints').children].entries()) {
     const angle = robot.angles?.[index];
     row.querySelector('output').textContent = angle == null ? '—' : `${Number(angle).toFixed(1)}°`;
@@ -358,8 +446,11 @@ async function refresh() {
   render();
 }
 
-async function post(action, fields) {
+async function post(action, fields, initialStop = stopGeneration) {
   token ||= (await json('/fastrua/api/session')).key;
+  if ((action === 'jog' || action === 'auto') && initialStop !== stopGeneration) {
+    throw new Error('已取消待发送的运动。');
+  }
   return json(`${apiRoot}${action}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Sim-Key': token },
     body: JSON.stringify({ id, ...fields }),
@@ -368,17 +459,27 @@ async function post(action, fields) {
 
 async function operate(action, fields = {}) {
   if (action === 'stop') {
+    ++stopGeneration;
+    collecting = false;
+    sampleNote = '';
+    render();
     try { await post(action, fields); feedback('已请求停止当前运动。'); await refresh(); }
     catch (error) { feedback(error.message, true); }
     return;
   }
   if (pending) return;
+  const initialStop = stopGeneration, session = id;
   pending = action;
+  if (action === 'jog') sampleNote = '';
   feedback({ create: '正在创建会话…', auto: '正在启动自动标定…', capture: '正在采集并识别棋盘…', solve: '正在求解与计算留出误差…', jog: '正在点动机械臂…' }[action] || '正在更新样本…');
   render();
   try {
     if (sampling) await sampling;
-    const result = await post(action, fields);
+    const result = await post(action, {id:session, ...fields}, initialStop);
+    if (action === 'jog') {
+      if (result.error || initialStop !== stopGeneration) collecting = false;
+      if (initialStop !== stopGeneration) return;
+    }
     if (action === 'create' || action === 'auto') {
       id = result.id;
       selected = '';
@@ -386,6 +487,7 @@ async function operate(action, fields = {}) {
     if (action === 'capture') selected = result.id;
     feedback(result.error || ({ create: '会话已创建。', auto: '', capture: '样本已保存。', solve: '验证报告已保存。', jog: '点动结束，已收到实测位置。' }[action] ?? '样本选择已更新。'), Boolean(result.error));
   } catch (error) {
+    if (action === 'jog') collecting = false;
     feedback(error.message, true);
   } finally {
     pending = undefined;

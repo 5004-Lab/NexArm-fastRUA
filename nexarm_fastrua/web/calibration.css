@@ -82,7 +82,16 @@
 .cal-tool-pose { display: flex; flex-wrap: wrap; gap: 5px 14px; padding: 5px 9px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 .calibration-main [hidden] { display:none !important }
 .calibration-main.tcp-mode .session-controls, .tcp-mode #session-info,
-.tcp-mode :is(#capture, #auto, #solve, #sample-detail, #report-detail, #report-history, #metrics, #motions, #scope) { display:none }
+.tcp-mode :is(#capture, #auto, #solve, #sample-detail, #report-detail, #report-history, #metrics, #scope) { display:none }
+.tcp-mode #setup-hint { font-weight:600; color:var(--blue-dark) }
+.pivot-guide { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,305px),1fr)); gap:12px; padding:9px 12px; margin-bottom:10px; background:var(--soft); line-height:1.55; font-size:13px }
+.pivot-guide strong { display:block; color:var(--blue-dark); font-size:14px }
+#pivot-external.markable { cursor:crosshair }
+#reference-mark { position:absolute; pointer-events:none; width:26px; height:26px; transform:translate(-50%,-50%); border:2px solid #ffe44c; border-radius:50%; filter:drop-shadow(0 0 2px #101820) }
+#reference-mark::before, #reference-mark::after { content:""; position:absolute; top:50%; left:50%; width:38px; height:2px; transform:translate(-50%,-50%); background:#ffe44c }
+#reference-mark::after { transform:translate(-50%,-50%) rotate(90deg) }
+#jog-feedback:not(:empty) { background:var(--soft); border-left:3px solid var(--blue); padding:8px; line-height:1.5 }
+#jog-feedback[data-error=true] { color:#923b2e; border-color:#bd5035; background:#fff1ec }
 .pivot-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
 #pivot-message { color:var(--blue-dark); font-weight:600 }
 #pivot-progress { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:6px; padding:0; margin:10px 0; list-style:none }

@@ -14,14 +14,16 @@ from PIL import Image
 
 from . import ROOT
 from .auto_calibration import AutomaticCalibration
+from .bridge_motion import PRECISION_TICKS
 from .calibration_workflows import MODES, depth_observation, solve
 from .cameras import Cameras
 from .chessboard import board_corners, capture_board, draw_board, object_points
 from .cli import load_config
-from .console import Console
+from .console import Console, joint_motion_timeout, settled_receipt
 from .handeye import rotation_deg
 from .kinematic_pose import model_poses
-from .lento_tcp import operate_pivot, pivot_snapshot, readiness
+from .lento_tcp import (check_calibration_stillness, operate_pivot, pivot_snapshot,
+                        readiness, reset_pivot_dwell)
 
 
 DATA = ROOT / ".runs/calibration"
@@ -46,6 +48,11 @@ def session_folder(identifier):
     if not (folder / "session.json").is_file():
         raise ValueError("标定会话不存在。")
     return folder
+
+
+def recent_motions(folder, count=20):
+    paths = sorted(folder.glob("motion-*.json"), reverse=True)
+    return [read(path) for path in paths[:count]]
 
 
 def evidence(folder, item):
@@ -84,7 +91,8 @@ class CalibrationDashboard:
             pending = record.get("phase") == "verifying"
             check = readiness(load_config(CONFIG), idle=not (result["busy"] or result["real_active"])
                               and (pending or (record.get("phase") == "active" and not last)))
-            result.update(pivot=record, check=check)
+            motions = recent_motions(DATA / record["id"]) if record.get("id") else []
+            result.update(pivot=record, check=check, motions=motions)
             return result
         if identifier:
             folder = session_folder(identifier)
@@ -100,7 +108,7 @@ class CalibrationDashboard:
                           stale=bool(report and report["sample_ids"] != current),
                           calculations=[{k: entry[k] for k in ("at", "passed", "error", "filename")}
                                         for entry in (read(path) for path in reports[:20])],
-                          motions=[read(path) for path in sorted(folder.glob("motion-*.json"), reverse=True)[:20]])
+                          motions=recent_motions(folder))
         return result
 
     @contextmanager
@@ -239,27 +247,44 @@ class CalibrationDashboard:
         try:
             state = console.state()
             console.check_joint_readiness(state)
-            if console.vendor_model is None:
-                raise ValueError("缺少已校准的 NexArm 控制模型。")
+            if (console.vendor_model is None or not console.overlay_signature
+                    or not state.get("fastrua_pose_settling")):
+                raise ValueError("缺少已校准的运动模型或 Fast-RUA 停稳回执支持。")
+            check_calibration_stillness(state)
             start = [row[0] for row in state["feedback"]]
             joint_idx = joint - 1
             target = start.copy()
             requested = console.vendor_model.angle(joint_idx, start[joint_idx]) + delta
             target[joint_idx] = console.vendor_model.position_for_angle(joint_idx, requested)
             angles = console.check_joint_command(state, target)
-            event.update(start_pulses=start, target_pulses=target)
+            event.update(start_pulses=start, target_pulses=target, completion_mode="settled_pose")
             with self.command_lock:
                 if self.cancel.is_set():
                     raise ValueError("点动已停止。")
                 self.console = console
                 console._claim_control()
-                console.post("move-joints", {"angles": angles})
-            result = console.wait_motion(timeout=8)
-            event.update(actual_pulses=[row[0] for row in result["feedback"]], tcp_mm=result["tcp"])
+                # Same single-segment contract as Fast-RUA. No endpoint trim or jaw command.
+                console.post("move-joints", {"angles": [*angles[:5], None], "completion_mode": "settled_pose"})
+            span = abs(target[joint_idx] - start[joint_idx])
+            result = console.wait_motion(timeout=joint_motion_timeout(span), target=target, settle_to_pose=True)
+            if (self.cancel.is_set() or not console.owned or not result.get("armed")
+                    or not settled_receipt(result, target)):
+                raise ValueError("点动已中断或停稳回执不匹配，未确认到位。")
+            actual = [row[0] for row in result["feedback"]]
+            measured = console.vendor_model.angle(joint_idx, actual[joint_idx])
+            error = measured - angles[joint_idx]
+            event.update(actual_pulses=actual, tcp_mm=result["tcp"], actual_deg=round(measured, 2),
+                         target_deg=round(angles[joint_idx], 2), residual_deg=round(error, 2))
+            # Stationary feedback is not proof of accurate arrival. Keep the existing
+            # precision check on the requested axis, but never drive back to chase it.
+            if abs(actual[joint_idx] - target[joint_idx]) > PRECISION_TICKS:
+                event["error"] = f"J{joint} 已停稳，偏差 {error:+.2f}°。未自动补动，请重新核对位置。"
         except EXPECTED_ERRORS as exc:
             event["error"] = str(exc)
         finally:
             with self.command_lock:
+                if self.cancel.is_set():
+                    event.setdefault("error", "点动已停止。")
                 self.console = None
                 try:
                     console.close()
@@ -363,6 +388,11 @@ class CalibrationDashboard:
             return self.start_automatic(folder, read(folder / "session.json"), resume=data.get("resume") is True)
         with self.reserve(action):
             if action in ("tcp-start", "tcp-tick", "tcp-undo", "tcp-cancel"):
+                if action == "tcp-tick":
+                    last = recent_motions(session_folder(data.get("id")), count=1)
+                    if last and last[0].get("error") and data.get("resume_after") != last[0]["at"]:
+                        reset_pivot_dwell()
+                        return {"paused": True, "message": "点动未到位，采集已暂停。请核对参考点后再继续。"}
                 result = operate_pivot(load_config(CONFIG), action, data)
                 if result.get("phase") == "verifying":
                     readiness(load_config(CONFIG), idle=True)
@@ -381,6 +411,7 @@ class CalibrationDashboard:
             if action == "solve":
                 return self.calculate(folder, session)
             if action == "jog":
+                reset_pivot_dwell()
                 return self.jog(folder, data)
             if action == "exclude":
                 identifier = data.get("sample")
