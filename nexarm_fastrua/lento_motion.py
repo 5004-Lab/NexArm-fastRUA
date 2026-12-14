@@ -12,10 +12,10 @@ import numpy as np
 from .cli import load_config
 from .console import (Console, GRIPPER_CLOSE_PULSE, GRIPPER_OPEN_PULSE,
                       MotionRefused, matching_motion_target)
+from .lento_tcp import FieldCheck, readiness
 
 WATCHDOG = 3.0
 JAW_SAME_POSE_DEG = 1.0
-TCP_PENDING = "当前标定的夹爪中心 TCP 尚未完成现场核验，已暂停 Lento 真机动作"
 
 
 def vector(value):
@@ -30,8 +30,9 @@ def pulses(state):
 
 
 def check(robot, state):
-    if robot.config.get("tcp_verified") is not True:
-        raise MotionRefused(TCP_PENDING)
+    status = readiness(robot.config)
+    if status["tcp_verified"] is not True:
+        raise MotionRefused(status["notice"])
     robot.check_joint_readiness(state)
     if (not robot.native or not robot.overlay_signature or
             state.get("fastrua_native_geometry_signature") != robot.native.signature or
@@ -182,6 +183,7 @@ class JointSteps:
     def __init__(self, real, manual, config):
         self.real, self.manual, self.config = real, manual, config
         self.pending = self.active = None
+        self.field_check = FieldCheck()
         self.last_jaw = None
         self.result = {}
 
@@ -193,10 +195,15 @@ class JointSteps:
     def dispatch(self, op, data):
         with self.real.lock:
             if op == "readiness":
-                verified = load_config(self.config).get("tcp_verified") is True
-                return {"tcp_verified":verified, "notice":"" if verified else TCP_PENDING}
+                return readiness(load_config(self.config))
+            if op in ("tcp-sample", "tcp-verify"):
+                self.idle()
+                if self.active or self.pending:
+                    raise MotionRefused("已有待执行的真机动作，请先结束任务")
+                return self.field_check.handle(load_config(self.config), op, data)
             if op == "plan":
                 self.idle()
+                self.field_check.sample = None
                 robot = Console(load_config(self.config))
                 try:
                     state = robot.state()

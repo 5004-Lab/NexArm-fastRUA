@@ -77,6 +77,7 @@ class LentoJobs:
         self.data = data
         self.instance = uuid.uuid4().hex
         self.worker = None
+        self.tcp_check = asyncio.Lock()
         self.motion = None
         self.current = None
         self.records = {}
@@ -408,6 +409,23 @@ class LentoJobs:
             return web.json_response(data, status=status, headers=HEADERS)
 
         op = request.path.removeprefix("/fastrua/api/lento/")
+        if request.method == "POST" and op in ("tcp-sample", "tcp-verify"):
+            if (not console.robot_key or not console.valid_key(request)
+                    or request.headers.get("X-Sim-Key") != console.robot_key):
+                return reply({"error": "请刷新真机工作台后重试"}, 403)
+            try:
+                body = await request.json()
+                if not isinstance(body, dict) or request.content_length > 1024:
+                    raise ValueError
+                if self.busy or self.tcp_check.locked():
+                    return reply({"error": "请等待当前任务或采集结束后再进行现场核验"}, 409)
+                client = ReviewedMotion(console.http, console.robot, request.headers["Authorization"], console.robot_key)
+                async with self.tcp_check:
+                    return reply(await client.request(op, body))
+            except SceneError as exc:
+                return reply({"error": str(exc)}, 409)
+            except (ValueError, TypeError, RecursionError):
+                return reply({"error": "核验数据格式无效"}, 400)
         if request.method == "POST" and op in ("start", "stop", "confirm", "live"):
             if not console.valid_key(request):
                 return reply({"error": "请刷新工作台后重试"}, 403)
@@ -432,6 +450,8 @@ class LentoJobs:
                     await self.close()
                 elif self.busy:
                     return reply({"error": "已有 Lento 任务正在运行"}, 409)
+                elif self.tcp_check.locked():
+                    return reply({"error": "TCP 核验尚未结束，暂时无法启动任务"}, 409)
                 else:
                     key = console.robot_key if request.headers.get("X-Sim-Key") == console.robot_key else None
                     self.start(body, console.http, console.robot, request.headers["Authorization"], key)

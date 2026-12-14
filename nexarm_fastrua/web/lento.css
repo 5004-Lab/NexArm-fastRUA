@@ -1,5 +1,20 @@
 .lento .section-title { justify-content:flex-start; flex-wrap:wrap }
 .lento #guard, .lento #frame-info { margin-left:auto }
+.lento #tcp-panel { background:white; border:1px solid #c5d4e0 }
+.lento #tcp-panel .section-title { gap:10px }
+.lento #tcp-sample { margin-left:auto }
+.lento #tcp-panel p { margin:8px 12px; line-height:1.55 }
+.lento #tcp-form:not([hidden]) { display:flex; flex-wrap:wrap; gap:16px; padding:6px 12px 12px; align-items:center }
+.lento #tcp-image { width:min(100%, 500px); height:auto; border-radius:3px }
+.lento #tcp-form > div { flex:1 1 360px; max-width:650px }
+.lento #tcp-form p { margin:8px 0 }
+.lento .tcp-inputs { display:flex; gap:10px; flex-wrap:wrap }
+.lento .tcp-inputs label { display:grid; gap:4px; flex:1 1 132px }
+.lento .tcp-inputs input { width:100%; min-width:0 }
+.lento .tcp-match { display:flex; align-items:center; gap:6px; margin:12px 0 }
+.lento #tcp-match { width:16px; height:16px; min-height:0; margin:0 }
+.lento #tcp-result { color:#126541 }
+.lento #tcp-result.failed { color:#a82d1e }
 .modes { display:flex }
 .modes button { min-height:28px; padding:3px 12px }
 .modes button + button { margin-left:-1px }
