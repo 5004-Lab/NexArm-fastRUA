@@ -15,11 +15,13 @@ from yarl import URL
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from nexarm_fastrua.workbench_shell import render_shell
+from nexarm_fastrua.lento_jobs import LentoJobs
 
 WEB = ROOT / "nexarm_fastrua" / "web"
 PAGES = {
     "/fastrua/": ("index.html", "simulation"),
     "/fastrua/real/": ("real.html", "real"),
+    "/fastrua/lento/": ("lento.html", "lento"),
     "/fastrua/real/calibration/": ("calibration.html", "calibration"),
     "/fastrua/rl/": ("rl.html", "reinforcement"),
 }
@@ -29,6 +31,8 @@ ASSETS = {
     "/fastrua/real/calibration/calibration.css": "calibration.css",
     "/fastrua/rl/app.js": "rl.js",
     "/fastrua/rl/style.css": "rl.css",
+    "/fastrua/lento/app.js": "lento.js",
+    "/fastrua/lento/style.css": "lento.css",
 }
 SIM_READ = {"/api/sim/" + name for name in ("status", "tasks", "media", "live")} | {"/api/rl/status"}
 SIM_WRITE = {f"/api/{area}/{op}" for area in ("sim", "rl") for op in ("start", "stop")}
@@ -55,8 +59,9 @@ class Console:
         self.simulation = simulation
         self.offline_key = secrets.token_urlsafe(32)
         self.robot_key = None
+        self.lento = LentoJobs()
         self.pages = {
-            route: render_shell((WEB / filename).read_text(encoding="utf-8"), page)
+            route: render_shell((WEB / filename).read_text(encoding="utf-8"), page, lento=True)
             for route, (filename, page) in PAGES.items()
         }
         # Only publish the built UI, never the source tree, .env, data or model weights.
@@ -75,6 +80,12 @@ class Console:
                                  trust_env=False, skip_auto_headers={"Accept-Encoding"}) as client:
             self.http = client
             yield
+            await self.lento.close()
+
+    def valid_key(self, request):
+        key = request.headers.get("X-Sim-Key", "").encode()
+        return any(secrets.compare_digest(key, expected.encode())
+                   for expected in (self.robot_key, self.offline_key) if expected)
 
     async def dispatch(self, request):
         h = request.headers
@@ -101,6 +112,8 @@ class Console:
         if not path.startswith(("/api/", "/fastrua/api/")) or request.rel_url.raw_path != path or ".." in path:
             return error(404, "资源不存在")
 
+        if path.startswith("/fastrua/api/lento/"):
+            return await self.lento.dispatch(self, request)
         is_sim = path.startswith(("/fastrua/api/sim/", "/fastrua/api/rl/"))
         upstream = self.simulation if is_sim else self.robot
         target = path.removeprefix("/fastrua") if is_sim else path
@@ -109,9 +122,7 @@ class Console:
             if target not in (SIM_WRITE if write else SIM_READ):
                 return error(404, "资源不存在")
             if write:
-                key = h.get("X-Sim-Key", "").encode()
-                if not any(secrets.compare_digest(key, expected.encode())
-                           for expected in (self.robot_key, self.offline_key) if expected):
+                if not self.valid_key(request):
                     return error(403, "请刷新工作台")
                 if request.content_length > 4096:
                     return error(400, "请求大小无效")

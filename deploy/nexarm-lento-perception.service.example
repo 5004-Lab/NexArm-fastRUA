@@ -1,0 +1,23 @@
+[Unit]
+Description=NexArm Lento local RUAInfer perception
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/mnt/disk_2T/wangji/projects/nexarm-13005/NexArm-fastRUA
+Environment=PYTHONPATH=/mnt/disk_2T/wangji/projects/lento-runtime/perception-py:/mnt/disk_2T/wangji/projects/lento-runtime/RUAInfer-main
+Environment=HF_HUB_OFFLINE=1
+Environment=ULTRALYTICS_OFFLINE=true
+Environment=CUDA_VISIBLE_DEVICES=
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=OMP_NUM_THREADS=16
+Environment=TOKENIZERS_PARALLELISM=false
+ExecStart=/mnt/disk_2T/wangji/projects/NexArm-fastRUA/.venv/bin/python -B scripts/lento_perception.py
+Restart=on-failure
+RestartSec=20
+Nice=5
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

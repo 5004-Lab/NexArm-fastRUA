@@ -1,5 +1,7 @@
 # NexArm-fastRUA
 
+在 13005 工作台中，点击 **Fast-RUA 真机** 右侧的 **Lento 1.0** 可采集双视角观测、预览模型动作及运行 LIBERO 闭环仿真。详见 [5090 量化部署与使用说明](docs/LENTO.md)。
+
 本分支为 GPU 主机提供与原控制台相同的网页入口。安装、验收及两台主机的分工见 [GPU 工作台部署说明](docs/GPU_CONSOLE.md)。
 
 将 [Fast-RUA](https://github.com/roboterax/Fast-RUA) 的视觉语言模型、SAM3 感知和 Python 工具闭环接入 Hiwonder NexArm。GPU 服务器负责推理及生成代码的系统隔离执行，NexArm 主机使用现有 `nexarm-console` 采集 RGB-D 和执行已检查的运动。上游固定为 `652562b661f726fa02150ff681ce79fe9fd035ce`，保留原许可证和署名。

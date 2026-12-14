@@ -13,13 +13,16 @@ PAGES = (
 )
 
 
-def navigation(active=None, *, local=False):
+def navigation(active=None, *, local=False, lento=False):
     links = []
     for key, label, href in PAGES:
         if not local and href.startswith("#"):
             href = "/" + href
         attrs = ' aria-current="page"' if key == active else ""
         links.append(f'  <a href="{href}"{attrs}>{label}</a>')
+        if key == "real" and lento:
+            attrs = ' aria-current="page"' if active == "lento" else ""
+            links.append(f'  <a href="/fastrua/lento/"{attrs}>Lento 1.0</a>')
     return '<nav class="page-nav" aria-label="工作台页面">\n' + "\n".join(links) + '\n</nav>'
 
 
@@ -29,5 +32,6 @@ def brand(*, local=False):
             '<span aria-hidden="true">N</span><b>NexArm</b><i></i><small>机械臂实验台</small></a>')
 
 
-def render_shell(html, active):
-    return html.replace("<!-- workbench-brand -->", brand()).replace("<!-- workbench-nav -->", navigation(active))
+def render_shell(html, active, *, lento=False):
+    return html.replace("<!-- workbench-brand -->", brand()).replace(
+        "<!-- workbench-nav -->", navigation(active, lento=lento))

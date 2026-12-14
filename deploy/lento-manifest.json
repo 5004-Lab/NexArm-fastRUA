@@ -1,0 +1,130 @@
+{
+  "files": {
+    ".gitattributes": [
+      1570,
+      "52373fe24473b1aa44333d318f578ae6bf04b49b"
+    ],
+    "LICENSE": [
+      11544,
+      "f938136e3adacfd92be087f6e113b5d6d97f678f"
+    ],
+    "README.md": [
+      8931,
+      "48057df4b79b6125dd7846ec4979129f1a5fa1ee"
+    ],
+    "chat_template.jinja": [
+      9004,
+      "9bd39df8984ba783a0b32cf2ebcd2117136e79ff"
+    ],
+    "config.json": [
+      4312,
+      "706cebd746c4b6f2b1d1f892630867acfdfd3df8"
+    ],
+    "generation_config.json": [
+      202,
+      "023756cfadf88e5bf69eefeee3e172f38c448d64"
+    ],
+    "merges.txt": [
+      3353259,
+      "a494e019ca1502219fd0128658b979e5f05ae8e8"
+    ],
+    "model-00001-of-00018.safetensors": [
+      3966730552,
+      "358a200bf6a351d4c105d7c815caf26fc06a288d367666499cb066537c5c480a"
+    ],
+    "model-00002-of-00018.safetensors": [
+      3043080328,
+      "1719a364d2433ad48cb335655714aad024184643dfd274c6e3590e539435bee5"
+    ],
+    "model-00003-of-00018.safetensors": [
+      2542796952,
+      "2e1bf62cbcd406eaa64b60d10353e1f0ef4039d0976e56f05cabe953454f9968"
+    ],
+    "model-00004-of-00018.safetensors": [
+      3988973152,
+      "76d9f890a47c1fd6ea19fc040aa6834cd7dfbf600d7cf07764b8d37bd913c289"
+    ],
+    "model-00005-of-00018.safetensors": [
+      2099339864,
+      "813d6a81de1b7ded3c5da3bbdafe8a6e7470d84705c347a404ef12c149f21e11"
+    ],
+    "model-00006-of-00018.safetensors": [
+      3979553696,
+      "03432369129108f3973bc57d6a9512d79d06981c94679d4696217c2f84c7cd7a"
+    ],
+    "model-00007-of-00018.safetensors": [
+      2108759344,
+      "21f08e1c0c7f78609403fb949082d904dacbd279fb50770991e860bf8569497b"
+    ],
+    "model-00008-of-00018.safetensors": [
+      3979553696,
+      "5f5089d935744b58aeb1581a15ff6d25b0ccff882b17b4f5b2060cc05c29ba80"
+    ],
+    "model-00009-of-00018.safetensors": [
+      2108759344,
+      "79b9f19fb047295f89ee0eec53f72c362c71589d83d8389697450aeb3e97f517"
+    ],
+    "model-00010-of-00018.safetensors": [
+      3979553696,
+      "ad498ccdb5f37408538a938733a93b6ff8e6ffced925848deb5759856c93edd4"
+    ],
+    "model-00011-of-00018.safetensors": [
+      2108759344,
+      "ceb897a116fffa88d8cbb395183e89edd3c1f902e0063c0452a6f55737bdb91d"
+    ],
+    "model-00012-of-00018.safetensors": [
+      3979553696,
+      "f3555dfca3a7338e4f79f2cb6409ff01c78b63fc589ffe0b529e1abf091d691f"
+    ],
+    "model-00013-of-00018.safetensors": [
+      2108759344,
+      "6a053f3347a0a0793a2bed7b8bb747fd3dfdca9ad939bce3f7c69147cae65435"
+    ],
+    "model-00014-of-00018.safetensors": [
+      3979553696,
+      "4c7ef3d5f17f239d497a76fdc18453aab1c52a9197b20d828af99e8c5ae6007b"
+    ],
+    "model-00015-of-00018.safetensors": [
+      2108759344,
+      "59b4cb8ccc875c14a0e87094f83665e8712700de78a13e8cea77657078561618"
+    ],
+    "model-00016-of-00018.safetensors": [
+      3979564040,
+      "3cddac51f9dd1e2a4b9d680cdd22ad1f8d60e368b9cf4f8ea9a1b5cdb5eb0033"
+    ],
+    "model-00017-of-00018.safetensors": [
+      2108759344,
+      "4c34560824f8c7ed9bef247edc0da10c295f10694bffe1b93e6faa11663c6f7b"
+    ],
+    "model-00018-of-00018.safetensors": [
+      3392197344,
+      "1d3479509e21494658f9b64d317f5ea8e55c4025d28c702d6c4d0b356ce8ea06"
+    ],
+    "model.safetensors.index.json": [
+      112216,
+      "da35e3c564457dface7d138f0b6cac284ff8958c"
+    ],
+    "preprocessor_config.json": [
+      390,
+      "2ea84a437d448ff71b08df68fdd949d5cc4ebb64"
+    ],
+    "tokenizer.json": [
+      12809320,
+      "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3"
+    ],
+    "tokenizer_config.json": [
+      9984,
+      "35b5ec3afea617e41060511a1e5b49946e0a2a76"
+    ],
+    "video_preprocessor_config.json": [
+      385,
+      "3ba673a5ad7d4d13f54155ecd38b2a94a6dac8fe"
+    ],
+    "vocab.json": [
+      6722759,
+      "0aa0ce0658d60ac4a5d609f4eadb0e8e43514176"
+    ]
+  },
+  "repo": "RLinf/Lento-1.0",
+  "revision": "47e7a4fd104a298165e3ac110b15200707e5e108"
+}

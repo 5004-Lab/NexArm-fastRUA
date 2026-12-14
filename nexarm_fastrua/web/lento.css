@@ -1,0 +1,51 @@
+.lento .section-title { justify-content:flex-start; flex-wrap:wrap }
+.lento #guard, .lento #frame-info { margin-left:auto }
+.modes { display:flex }
+.modes button { min-height:28px; padding:3px 12px }
+.modes button + button { margin-left:-1px }
+.modes [aria-pressed=true] { background:#e0edf7; color:#17486a; border-color:#5888aa; z-index:1 }
+.lento .controls { align-items:center }
+.lento #task { min-height:47px; line-height:1.4 }
+#sim-input { display:flex; flex:1 1 260px; gap:7px; flex-wrap:wrap }
+#sim-input label:first-child { flex:1 }
+.lento #limit { width:65px }
+.lento #seed { width:78px }
+.lento .actions { align-self:flex-end; padding-bottom:2px }
+.lento .viewer-footer { padding-block:7px }
+#metrics { margin-right:auto; font-variant-numeric:tabular-nums }
+#point { position:absolute; width:20px; height:20px; border:2px solid white; background:#0de9bc70; box-shadow:0 0 0 2px #006953,0 0 8px #000; border-radius:50%; transform:translate(-50%,-50%) }
+#point::after { position:absolute; inset:5px; border-radius:50%; content:""; background:white }
+.lento .stage-tabs [aria-current] { background:#91d9ff }
+.lento .process-body { scrollbar-gutter:stable }
+.lento #step-note { font-size:.94em; color:#dce8f2 }
+.lento .process-body section { margin-top:.85em; padding-top:.7em }
+.lento .process h3 { margin:0 0 .45em; font-size:.87em; font-weight:500; color:var(--accent) }
+.lento .process h3 span { float:right; color:#b6c9d8 }
+#turns pre { color:#d8cbff; font-size:.86em }
+#turns p { color:#9ce4cc; font-size:.91em; margin-top:.4em; white-space:pre-wrap }
+.lento .process-body .failed { color:#ffad94 }
+.lento .camera-wall.static { grid-template-rows:auto auto }
+.static #depth { display:none }
+.static #analysis { grid-column:1/-1 }
+.static #analysis .wall-frame { aspect-ratio:8/3 }
+.static #analysis .wall-frame img { object-fit:contain }
+#outcome { color:#9ce4cc }
+.lento.wall-mode .task-input { display:none }
+.lento .wall-frame { overflow:hidden }
+.lento #run, .lento #preview { min-height:34px }
+@media(max-width:760px) {
+  .lento .section-title { gap:5px 8px }
+  .lento .controls { align-items:flex-end }
+  .lento .actions { padding:0 }
+  .lento #history { max-width:190px }
+  .lento .section-title > span { font-size:12px }
+  .lento .modes button { padding-inline:7px }
+  .lento #frame-info { max-width:55%; overflow-wrap:anywhere }
+  .lento .process { height:400px }
+}
+@media(max-width:400px) {
+  .lento #guard { margin-left:0 }
+  .lento .wall-caption { flex-wrap:wrap }
+  .lento .wall-caption span { font-size:10px }
+  .lento #frame-info { max-width:42% }
+}

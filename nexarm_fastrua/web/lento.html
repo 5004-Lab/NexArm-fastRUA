@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Lento 1.0 · NexArm</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/fastrua/shell.css">
+  <link rel="stylesheet" href="/fastrua/style.css">
+  <link rel="stylesheet" href="/fastrua/real.css">
+  <link rel="stylesheet" href="/fastrua/lento/style.css">
+  <script src="/fastrua/lento/app.js" defer></script>
+</head>
+<body class="real-page lento">
+  <header class="app-bar">
+    <!-- workbench-brand -->
+    <div class="status-items"><span id="connection">读取设备状态…</span><span class="model-name">Lento 1.0 · 27B · Q4_K_M</span></div>
+  </header>
+  <!-- workbench-nav -->
+  <main class="run-page">
+    <section class="run-toolbar" aria-labelledby="page-title">
+      <div class="section-title">
+        <h1 id="page-title">Lento 1.0</h1>
+        <div class="modes" role="group" aria-label="运行环境">
+          <button id="real" aria-pressed="true" disabled>真机观测</button><button id="sim" aria-pressed="false" disabled>LIBERO 仿真</button>
+        </div>
+        <span id="guard">只读相机与位姿 · 不下发动作</span>
+      </div>
+      <form id="task-form" class="controls">
+        <label class="task-input" id="real-input">输入任务
+          <textarea id="task" rows="2" maxlength="500" required>观察桌面，描述可见物体和夹爪的位置，不要移动机械臂。</textarea>
+        </label>
+        <div id="sim-input" hidden>
+          <label>任务集<select id="suite"><option value="spatial">LIBERO Spatial</option><option value="object">LIBERO Object</option><option value="goal">LIBERO Goal</option><option value="10">LIBERO Long</option></select></label>
+          <label>任务<select id="index"></select></label>
+          <label>种子<input type="number" id="seed" value="0" min="0" max="9999" required></label>
+        </div>
+        <label>最多轮数<input id="limit" type="number" min="1" max="4" value="3" required></label>
+        <label>运行记录<select id="history"><option value="">当前任务</option></select></label>
+        <div class="actions">
+          <button id="preview" type="button" disabled>采集观测</button>
+          <button class="primary" id="run" type="submit" disabled>开始推理</button>
+          <button class="stop" id="stop" type="button" disabled>停止任务</button>
+        </div>
+      </form>
+      <div class="statusbar">
+        <div><span id="status-dot" class="dot"></span><span id="status" role="status">正在连接模型服务…</span></div>
+        <div class="stats"><span id="pose">TCP —</span><span id="count">轮次 —</span><span id="elapsed">00:00</span></div>
+      </div>
+    </section>
+    <div id="error" class="error" role="alert" hidden></div>
+    <section class="visual" aria-label="观测与推理">
+      <div class="section-title camera-title">
+        <h2 id="view-title">真机画面</h2>
+        <span id="frame-info">等待相机连接</span>
+        <button id="new" type="button" hidden>返回当前任务</button>
+        <button id="wall-mode" class="wall-button" aria-pressed="false">大屏模式</button>
+      </div>
+      <div class="real-camera-stage">
+        <div class="camera-wall">
+          <figure class="wall-view" id="external"><figcaption class="wall-caption"><b>外部相机</b><span></span></figcaption><div class="wall-frame"><img alt="外部观察视角" hidden><div class="placeholder">等待画面</div></div></figure>
+          <figure class="wall-view" id="depth"><figcaption class="wall-caption"><b>D405 深度图</b><span></span></figcaption><div class="wall-frame"><img alt="D405 深度预览" hidden><div class="placeholder">等待画面</div></div></figure>
+          <figure class="wall-view" id="wrist"><figcaption class="wall-caption"><b>腕部 RGB</b><span></span></figcaption><div class="wall-frame"><img alt="腕部视角" hidden><div class="placeholder">等待画面</div></div></figure>
+          <figure class="wall-view analysis-tile focused" id="analysis"><figcaption class="wall-caption"><b>Lento · 定位视角</b><span></span></figcaption><div class="wall-frame"><img alt="本轮模型观测与目标位置" hidden><div class="placeholder">采集观测或开始推理后显示</div><i id="point" hidden></i></div></figure>
+        </div>
+        <aside class="process" aria-label="模型决策">
+          <div class="process-inner">
+            <div class="process-header">
+              <div class="task-strip"><b>当前任务</b><span id="outcome"></span></div>
+              <p id="instruction"></p>
+            </div>
+            <div class="stage-tabs">
+              <span data-phase="observe">观测<small>RGB-D</small></span><span data-phase="policy">决策<small>POLICY</small></span>
+              <span data-phase="ground">定位<small>GROUND</small></span><span data-phase="action">仿真<small>ACTION</small></span>
+              <span data-phase="result">结果<small>RESULT</small></span>
+            </div>
+            <div class="process-body" tabindex="0">
+              <h2 id="step-title">等待任务</h2><p id="step-note"></p>
+              <div id="turns"></div>
+            </div>
+          </div>
+        </aside>
+      </div>
+      <div class="viewer-footer">
+        <span id="metrics">推理用时与输出长度将在此显示</span>
+        <a id="download" download hidden>导出记录 JSON ↓</a>
+        <a href="https://lento-1.github.io/" target="_blank" rel="noreferrer">项目主页 ↗</a>
+        <a href="https://huggingface.co/RLinf/Lento-1.0" target="_blank" rel="noreferrer">模型权重 ↗</a>
+      </div>
+      <details class="raw"><summary>模型部署与观测详情</summary><pre id="log"></pre></details>
+    </section>
+  </main>
+</body>
+</html>

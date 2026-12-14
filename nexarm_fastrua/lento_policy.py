@@ -1,0 +1,187 @@
+"""Lento Min ARI adapter. Parse a single literal call without executing generated code."""
+from __future__ import annotations
+
+import ast
+import asyncio
+import base64
+import json
+import math
+import time
+
+from aiohttp import ClientError, ClientTimeout
+import numpy as np
+
+from .lento_scene import SceneError
+
+MODEL = "Lento-1.0-Q4_K_M"
+URL = "http://127.0.0.1:18885"
+PERCEPTION = "http://127.0.0.1:18886"
+SYSTEM = """You are Lento, a robot-use policy. Write ONE short Python call, no markdown or reasoning.
+Images are named. Inspect the current images and the previous tool receipts before every decision.
+All XYZ use meters in the robot base frame, z points up. You have these tools:
+robo.ground(query="specific object description") -> returns a measured visible surface point for that object.
+robo.move_pose(xyz=[x,y,z]) -> move the grasp center to an absolute point, keeping the current orientation.
+robo.move_delta(dxyz=[dx,dy,dz]) -> move relative to the current TCP, at most 0.15 m.
+robo.set_gripper(gripper=-1) opens the gripper. robo.set_gripper(gripper=1) closes it.
+robo.finish(status="success", summary="evidence") or robo.finish(status="stuck", summary="reason").
+For an object task first ground the target. Use measured positions, never invent coordinates.
+Approach above, descend, close, lift clear, transfer above the destination before lowering and releasing.
+If a motion was blocked, adapt to the receipt. If uncertain, finish with a clear reason.
+For observation-only instructions, report what you see in finish(), in the user's language."""
+GRAMMAR = r'''
+root ::= "robo." ("ground(query=" text | "finish(status=" ("\"success\"" | "\"stuck\"") "," " "? "summary=" text | "set_gripper(gripper=" ("-1" | "1") | ("move_pose(xyz=" | "move_delta(dxyz=") vector) ")"
+text ::= "\"" [^"\\\x00-\x1f]{1,160} "\""
+vector ::= "[" num "," " "? num "," " "? num "]"
+num ::= "-"? [01] ("." [0-9]{1,5})?
+'''.strip()
+POINT_GRAMMAR = r'''
+root ::= "absent()" | "point(" coord "," " "? coord ")"
+coord ::= "1000" | "0" | [1-9] [0-9]{0,2}
+'''.strip()
+
+
+def parse_call(raw, *, pointing=False):
+    if not isinstance(raw, str) or len(raw) > 1024:
+        raise SceneError("模型返回的指令过长或为空")
+    try:
+        node = ast.parse(raw.strip(), mode="eval").body
+        if not isinstance(node, ast.Call):
+            raise ValueError
+        if pointing:
+            if not isinstance(node.func, ast.Name) or node.keywords:
+                raise ValueError
+            name = node.func.id
+            args = [ast.literal_eval(arg) for arg in node.args]
+            if name == "absent" and not args:
+                return None
+            if name == "point" and len(args) == 2 and all(type(x) is int and 0 <= x <= 1000 for x in args):
+                return args
+            raise ValueError
+        if (node.args or not isinstance(node.func, ast.Attribute)
+                or not isinstance(node.func.value, ast.Name) or node.func.value.id != "robo"):
+            raise ValueError
+        name = node.func.attr
+        fields = {"move_pose": ["xyz"], "move_delta": ["dxyz"], "set_gripper": ["gripper"],
+                  "ground": ["query"], "finish": ["status", "summary"]}
+        if [k.arg for k in node.keywords] != fields.get(name):
+            raise ValueError
+        arg = ast.literal_eval(node.keywords[-1].value)
+        if name in ("move_pose", "move_delta"):
+            if not isinstance(arg, list) or len(arg) != 3 or not all(
+                type(v) in (int, float) and math.isfinite(v) and abs(v) <= 1.5 for v in arg
+            ):
+                raise ValueError
+            if name == "move_delta" and math.hypot(*arg) > .15001:
+                raise SceneError("相对位移超过 150 mm，已拒绝")
+        elif name == "set_gripper":
+            if type(arg) is not int or arg not in (-1, 1):
+                raise ValueError
+            arg = "open" if arg == -1 else "close"
+        elif name in ("ground", "finish"):
+            if not isinstance(arg, str) or not 0 < len(arg.strip()) <= 200:
+                raise ValueError
+            if name == "finish":
+                status = ast.literal_eval(node.keywords[0].value)
+                if status not in ("stuck", "success"):
+                    raise ValueError
+                return {"name": name, "arg": arg, "status": status}
+        else:
+            raise ValueError
+        return {"name": name, "arg": arg}
+    except (ValueError, SyntaxError, TypeError, RecursionError, OverflowError):
+        raise SceneError("模型返回了不支持的指令，未执行") from None
+
+
+async def health(http):
+    try:
+        async with http.get(URL + "/props", timeout=ClientTimeout(total=2),
+                            allow_redirects=False) as response:
+            if response.status == 503:
+                return "loading"
+            if response.status == 200:
+                props = await response.json()
+                if props.get("model_alias") == MODEL or MODEL in props.get("model_path", ""):
+                    return "sleeping" if props.get("is_sleeping") else "ready"
+    except (ClientError, asyncio.TimeoutError, ValueError):
+        pass
+    return "offline"
+
+
+async def perception(http, op="health", body=None):
+    try:
+        async with http.request("GET" if body is None else "POST", PERCEPTION + "/" + op,
+                                json=body, allow_redirects=False,
+                                timeout=ClientTimeout(total=2 if body is None else 240, sock_connect=2)) as r:
+            if r.status == 200:
+                return await r.json()
+    except (ClientError, asyncio.TimeoutError, ValueError):
+        pass
+    return {}
+
+
+async def semantic_map(http, scene):
+    body = {"image": scene.images[scene.camera]}
+    if scene.depth is not None:
+        mask = np.isfinite(scene.depth) & (scene.depth > 0)
+        body["valid"] = base64.b64encode(np.packbits(mask)).decode()
+    data = await perception(http, "regions", body)
+    return data.get("regions")
+
+
+async def infer(http, system, prompt, images, *, pointing=False):
+    content = [{"type": "text", "text": prompt}]
+    for key, data in images.items():
+        content.extend([{"type": "text", "text": key + " camera:"},
+                        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + data}}])
+    body = {"model": MODEL, "temperature": 0, "max_tokens": 28 if pointing else 180,
+            "chat_template_kwargs": {"enable_thinking": False},
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
+            "grammar": POINT_GRAMMAR if pointing else GRAMMAR}
+    start = time.monotonic()
+    try:
+        async with http.post(URL + "/v1/chat/completions", json=body, allow_redirects=False,
+                             timeout=ClientTimeout(total=360, sock_connect=5)) as response:
+            if response.status != 200:
+                raise SceneError(f"Lento 推理请求失败（HTTP {response.status}）")
+            result = await response.json()
+            text = result["choices"][0]["message"]["content"].strip()
+            return text, {"seconds": round(time.monotonic() - start, 2),
+                          "tokens": result.get("usage", {}).get("completion_tokens")}
+    except asyncio.TimeoutError:
+        raise SceneError("本轮推理超时，请检查 5090 负载") from None
+    except (ClientError, KeyError, IndexError, ValueError, TypeError, AttributeError):
+        raise SceneError("本地量化推理服务暂不可用或返回异常") from None
+
+
+async def decide(http, task, scene, turns, real):
+    history = [{"code": x["code"], "receipt": x["receipt"]} for x in turns[-6:]]
+    state = {"tcp_m": scene.tcp, "width_m": scene.width,
+             "ground_camera": scene.camera, "hardware_motion": False,
+             "mode": "NexArm observation and action preview" if real else "LIBERO simulation"}
+    if scene.regions:
+        state["candidate_regions_xyxy_0_1000_unverified"] = scene.regions
+    prompt = "Task: " + task + "\nTool history: " + json.dumps(history, ensure_ascii=False)
+    prompt += "\nCurrent state: " + json.dumps(state)
+    code, timing = await infer(http, SYSTEM, prompt, scene.images)
+    return {"code": code, "timing": timing, "action": parse_call(code), "tcp": scene.tcp}
+
+
+async def ground(http, query, scene):
+    start = time.monotonic()
+    result = await perception(http, "point", {"image":scene.images[scene.camera], "query":query})
+    system = ("Point to one visible object. Return point(x,y) with integer coordinates normalized to "
+              "0..1000, origin top-left. Use a point inside the requested object, away from edges. "
+              "If not visible, return absent().")
+    if "xy" in result:
+        xy = result["xy"]
+        engine = "Molmo2-8B-INT8"
+        timing = {"seconds":round(time.monotonic()-start, 2), "tokens":result["tokens"]}
+    else:
+        code, timing = await infer(http, system, "Point to: " + query, {scene.camera: scene.images[scene.camera]},
+                                   pointing=True)
+        xy = parse_call(code, pointing=True)
+        engine = MODEL
+    receipt = {"camera": scene.camera, "query": query, "pointing": timing, "engine": engine}
+    if xy is None:
+        return dict(receipt, error="目标在当前定位相机中不可见")
+    return dict(receipt, xy=xy, **scene.locate(*xy))

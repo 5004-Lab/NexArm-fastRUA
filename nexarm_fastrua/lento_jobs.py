@@ -1,0 +1,223 @@
+"""Bounded Lento sessions for the authenticated GPU console."""
+from __future__ import annotations
+
+import asyncio
+import base64
+from contextlib import AsyncExitStack, suppress
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import time
+import uuid
+
+from aiohttp import web
+
+from . import ROOT
+from . import lento_policy as policy
+from .lento_scene import SceneError, Simulator, observe, simulator_available
+
+MODELS = Path(os.environ.get("LENTO_MODELS", "/mnt/disk_2T/wangji/models"))
+MAX_RECORDS = 30
+HEADERS = {"Cache-Control": "private, no-store"}
+
+
+def progress():
+    spec = json.loads((ROOT / "deploy/lento-manifest.json").read_text())
+    folder = MODELS / "Lento-1.0"
+    total = used = done = 0
+    for name, (size, _) in spec["files"].items():
+        if not name.endswith(".safetensors"):
+            continue
+        total += size
+        try:
+            stat = (folder / name).stat()
+            used += min(size, getattr(stat, "st_blocks", 0)*512)
+            done += int(stat.st_size == size and not (folder / (name + ".aria2")).exists())
+        except FileNotFoundError:
+            continue
+    return {"bytes": used, "total": total, "done": done, "revision": spec["revision"],
+            "converted": (MODELS / "Lento-1.0-GGUF/verified.json").is_file()}
+
+
+class LentoJobs:
+    def __init__(self, data=ROOT / ".runs/lento"):
+        self.data = data
+        self.worker = None
+        self.current = None
+        self.records = {}
+        for path in sorted(data.glob("*/run.json"), reverse=True)[:MAX_RECORDS]:
+            try:
+                job = json.loads(path.read_text())
+                if not re.fullmatch("[a-f0-9]{32}", path.parent.name) or path.parent.name != job["id"]:
+                    continue
+                if job["state"] == "running":
+                    job.update(state="stopped", message="服务重启，任务已中止")
+                self.records[job["id"]] = job
+            except (ValueError, KeyError, OSError):
+                continue
+        self.current = next(iter(self.records.values()), None)
+
+    @property
+    def busy(self):
+        return self.worker is not None and not self.worker.done()
+
+    async def close(self):
+        if self.busy:
+            self.worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await self.worker
+            if self.current["state"] == "running":
+                self.update(state="stopped", message="已停止", ended=time.time())
+
+    def update(self, **values):
+        self.current.update(values)
+        folder = self.data / self.current["id"]
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        temp = folder / "run.tmp"
+        temp.write_text(json.dumps(self.current, ensure_ascii=False, allow_nan=False))
+        temp.replace(folder / "run.json")
+
+    def capture(self, scene, index):
+        for name, encoded in scene.images.items():
+            (self.data / self.current["id"] / f"{index}-{name}.jpg").write_bytes(base64.b64decode(encoded))
+        self.update(frame=index, cameras=list(scene.images), tcp=scene.tcp, depth=scene.depth is not None,
+                    note=scene.reason, camera=scene.camera)
+
+    async def run(self, http, robot, auth, sim, preview):
+        job = self.current
+        real = sim is None
+        try:
+            async with AsyncExitStack() as stack:
+                if real:
+                    scene = await observe(http, robot, auth)
+                    auth = None
+                else:
+                    await stack.enter_async_context(sim)
+                    scene, info = await sim.step()
+                    self.update(task=info["instruction"], success=info["success"], steps=info["step"])
+                self.capture(scene, 0)
+                message = "已获取观测，未调用模型"
+                for i in range(0 if preview else job["limit"]):
+                    if scene.regions is None:
+                        self.update(phase="observe", message="正在检查可见物体与深度")
+                        scene.regions = await policy.semantic_map(http, scene)
+                        self.update(regions=scene.regions)
+                    self.update(phase="policy", message="正在生成下一步", turn=i+1)
+                    entry = await policy.decide(http, job["task"], scene, job["turns"], real)
+                    action = entry["action"]
+                    name = action["name"]
+                    entry["frame"] = job["frame"]
+                    entry["regions"] = scene.regions
+                    entry["receipt"] = {}
+                    job["turns"].append(entry)
+                    if name == "ground":
+                        self.update(phase="ground", message="正在定位目标并检查深度")
+                        entry["receipt"] = await policy.ground(http, action["arg"], scene)
+                        message = entry["receipt"].get("error", "已返回目标位置")
+                    elif name == "finish":
+                        if not real and action["status"] == "success" and not job.get("success"):
+                            message = "LIBERO 尚未判定成功，继续检查观测"
+                            entry["receipt"] = {"error": "task_not_complete"}
+                            continue
+                        message = action["arg"]
+                        entry["receipt"] = {"reason": message}
+                        break
+                    elif real:
+                        message = "已生成动作预览，未向机械臂发送指令"
+                        entry["receipt"] = {"executed": False, "reason": message}
+                        break
+                    else:
+                        self.update(phase="action", message="正在 LIBERO 中执行并重新观测")
+                        scene, info = await sim.step(action)
+                        entry["receipt"] = dict(info["receipt"], tcp_m=scene.tcp, width_m=scene.width)
+                        self.capture(scene, job["frame"]+1)
+                        self.update(success=info["success"], steps=info["step"])
+                        message = "已完成本轮仿真"
+                        if info["over"] or info["success"]:
+                            message = "LIBERO 判定成功" if info["success"] else "仿真步数已用完"
+                            break
+                self.update(state="done", phase="result", message=message, ended=time.time())
+        except asyncio.CancelledError:
+            self.update(state="stopped", phase="result", message="已停止", ended=time.time())
+            raise
+        except SceneError as exc:
+            self.update(state="failed", phase="result", message=str(exc), ended=time.time())
+        except Exception:
+            logging.exception("Lento run failed")
+            self.update(state="failed", phase="result", message="观测或仿真异常，请检查服务日志", ended=time.time())
+
+    def start(self, body, http, robot, auth):
+        mode = body.get("mode")
+        task = body.get("task", "")
+        limit = body.get("limit", 3)
+        preview = body.get("preview", False)
+        if (mode not in ("real", "sim") or not isinstance(task, str) or len(task) > 500 or
+                type(limit) is not int or not 1 <= limit <= (4 if mode == "real" else 20) or
+                type(preview) is not bool or not isinstance(body.get("bench", ""), str)):
+            raise SceneError("任务参数不正确")
+        if mode == "real" and not task.strip() and not preview:
+            raise SceneError("请填写任务")
+        sim = Simulator(body.get("bench", ""), body.get("seed", 0)) if mode == "sim" else None
+        identifier = f"{time.time_ns():016x}" + uuid.uuid4().hex[:16]
+        self.current = {"id": identifier, "mode": mode, "task": task.strip() if not sim else sim.task,
+                        "bench": sim.task if sim else None, "seed": sim.seed if sim else None,
+                        "turns": [], "limit": limit, "started": time.time(), "turn": 0,
+                        "state": "running", "hardware_motion": False, "preview": preview,
+                        "model": policy.MODEL, "phase": "observe", "message": "正在获取观测"}
+        self.records = {identifier: self.current, **self.records}
+        if len(self.records) > MAX_RECORDS:
+            old = self.records.pop(next(reversed(self.records)))
+            folder = self.data / old["id"]
+            for path in [folder / "run.json", *folder.glob("[0-9]*-*.jpg")]:
+                path.unlink(missing_ok=True)
+            with suppress(OSError):
+                folder.rmdir()
+        self.update()
+        self.worker = asyncio.create_task(self.run(http, robot, auth if sim is None else None, sim, preview))
+
+    async def dispatch(self, console, request):
+        def reply(data, status=200):
+            return web.json_response(data, status=status, headers=HEADERS)
+
+        op = request.path.removeprefix("/fastrua/api/lento/")
+        if request.method == "POST" and op in ("start", "stop"):
+            if not console.valid_key(request):
+                return reply({"error": "请刷新工作台后重试"}, 403)
+            try:
+                body = await request.json()
+                if not isinstance(body, dict):
+                    raise SceneError("任务格式无效")
+                if op == "stop":
+                    if not self.busy or body.get("id") != self.current["id"]:
+                        return reply({"error": "该任务已结束或已更换"}, 409)
+                    await self.close()
+                elif self.busy:
+                    return reply({"error": "已有 Lento 任务正在运行"}, 409)
+                else:
+                    self.start(body, console.http, console.robot, request.headers["Authorization"])
+                return reply({"id": self.current["id"]})
+            except (SceneError, ValueError, TypeError, RecursionError):
+                return reply({"error": "请检查任务、轮数和仿真参数"}, 400)
+        if request.method in ("GET", "HEAD") and op in ("status", "frame", "record"):
+            identifier = request.query.get("id")
+            job = self.records.get(identifier) if identifier else self.current
+            if identifier and not job:
+                return reply({"error": "记录不存在"}, 404)
+            if op == "status":
+                history = [{k: j[k] for k in ("id", "started", "mode", "task", "state")}
+                           for j in self.records.values()]
+                model, perception = await asyncio.gather(policy.health(console.http), policy.perception(console.http))
+                return reply({"job": job, "history": history, "perception": perception,
+                              "active": self.current["id"] if self.busy else None,
+                              "model": model, "files": progress(),
+                              "sim": simulator_available()})
+            if job and op == "record":
+                return reply(job)
+            frame, view = request.query.get("n", ""), request.query.get("view", "")
+            if job and re.fullmatch("[0-9]{1,2}", frame) and view in ("wrist", "external"):
+                path = self.data / job["id"] / f"{frame}-{view}.jpg"
+                if path.is_file() and not path.is_symlink():
+                    return web.FileResponse(path, headers=HEADERS)
+        return reply({"error": "资源不存在"}, 404)
