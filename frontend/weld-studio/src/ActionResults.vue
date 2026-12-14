@@ -134,6 +134,7 @@ function sample() {
         ['ablation', '6.2　消融实验'],
         ['comparison', '6.3　对比实验'],
         ['direction', '6.4　方向校正实验'],
+        ['retrieval', '6.5　经验检索实验'],
       ]"
       :href="id === 'all' ? '#results' : '#results/' + id"
       :aria-current="tab === id || (id === 'case' && tab === 'analysis') ? 'page' : null"
