@@ -153,22 +153,27 @@ async def infer(http, system, prompt, images, *, pointing=False):
         raise SceneError("本地量化推理服务暂不可用或返回异常") from None
 
 
-async def decide(http, task, scene, turns, real):
+async def decide(http, task, scene, turns, real, *, execute=False):
     history = [{"code": x["code"], "receipt": x["receipt"]} for x in turns[-6:]]
     state = {"tcp_m": scene.tcp, "width_m": scene.width,
              "ground_camera": scene.camera, "hardware_motion": False,
              "mode": "NexArm observation and action preview" if real else "LIBERO simulation"}
     if scene.regions:
         state["candidate_regions_xyxy_0_1000_unverified"] = scene.regions
+    if execute:
+        state.update(mode="NexArm supervised joint execution", hardware_motion=True,
+                     step_limit_m=.04, observation="Each approved step may cover only part of the goal. "
+                     "Check measured TCP and images. Do not infer successful grasp from gripper motion. "
+                     "If the path is unclear, stop. Use only the measured robot base frame.")
     prompt = "Task: " + task + "\nTool history: " + json.dumps(history, ensure_ascii=False)
     prompt += "\nCurrent state: " + json.dumps(state)
     code, timing = await infer(http, SYSTEM, prompt, scene.images)
     return {"code": code, "timing": timing, "action": parse_call(code), "tcp": scene.tcp}
 
 
-async def ground(http, query, scene):
+async def ground(http, query, scene, *, fast=False):
     start = time.monotonic()
-    result = await perception(http, "point", {"image":scene.images[scene.camera], "query":query})
+    result = {} if fast else await perception(http, "point", {"image":scene.images[scene.camera], "query":query})
     system = ("Point to one visible object. Return point(x,y) with integer coordinates normalized to "
               "0..1000, origin top-left. Use a point inside the requested object, away from edges. "
               "If not visible, return absent().")

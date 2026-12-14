@@ -15,6 +15,7 @@ from . import calibration_dashboard as calibration
 from .console_history import HistoryIndex
 from .motion_receipts import Geometry, MOTION_ACTIONS, Receipts
 from .manual_motion import ManualMotion
+from .lento_motion import JointSteps
 from .real_jobs import RealJobs,media_path,video_path
 from .cameras import depth_preview
 from .workbench_shell import render_shell
@@ -33,6 +34,7 @@ def application(base,host,port,sim_port=18881,*,history_database=None,console_so
     receipts=Receipts(geometry) if geometry else None
     manual=ManualMotion(real,receipts,calibration.CONFIG) if geometry else None
     real.manual=manual
+    steps=JointSteps(real,manual,calibration.CONFIG)
     if receipts:
         receipts.serve(upstream_port)
 
@@ -272,6 +274,17 @@ def application(base,host,port,sim_port=18881,*,history_database=None,console_so
             if not self.authorized():return
             if self.headers.get('Origin')!=f'http://{host}:{port}' or not secrets.compare_digest(self.headers.get('X-Sim-Key',''),token):
                 return self.reply(403,{'error':'请从当前工作台页面操作'})
+            if self.path.startswith('/fastrua/api/lento-joint/'):
+                if self.client_address[0] != '10.206.58.217' or port != 8766:
+                    return self.reply(403,{'error':'仅限 GPU 工作台'})
+                try:
+                    size=int(self.headers.get('Content-Length','0'))
+                    if not 0<size<=2048:raise ValueError('请求大小无效')
+                    data=json.loads(self.rfile.read(size))
+                    if not isinstance(data,dict):raise ValueError('请求内容无效')
+                    return self.reply(200,steps.dispatch(self.path.split('/')[-1],data))
+                except (ValueError,RuntimeError,KeyError,TypeError,OSError) as error:
+                    return self.reply(409,{'error':str(error)[:180]})
             if self.path.startswith(CAL_URL):
                 try:
                     size=int(self.headers.get('Content-Length','0'))

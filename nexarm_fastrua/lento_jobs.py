@@ -16,6 +16,7 @@ from aiohttp import web
 
 from . import ROOT
 from . import lento_policy as policy
+from .lento_execution import ReviewedMotion
 from .lento_scene import SceneError, Simulator, observe, simulator_available
 
 MODELS = Path(os.environ.get("LENTO_MODELS", "/mnt/disk_2T/wangji/models"))
@@ -45,6 +46,7 @@ class LentoJobs:
     def __init__(self, data=ROOT / ".runs/lento"):
         self.data = data
         self.worker = None
+        self.motion = None
         self.current = None
         self.records = {}
         for path in sorted(data.glob("*/run.json"), reverse=True)[:MAX_RECORDS]:
@@ -53,7 +55,7 @@ class LentoJobs:
                 if not re.fullmatch("[a-f0-9]{32}", path.parent.name) or path.parent.name != job["id"]:
                     continue
                 if job["state"] == "running":
-                    job.update(state="stopped", message="服务重启，任务已中止")
+                    job.update(state="stopped", pending=None, message="服务重启，任务已中止")
                 self.records[job["id"]] = job
             except (ValueError, KeyError, OSError):
                 continue
@@ -69,7 +71,8 @@ class LentoJobs:
             with suppress(asyncio.CancelledError):
                 await self.worker
             if self.current["state"] == "running":
-                self.update(state="stopped", message="已停止", ended=time.time())
+                self.update(state="stopped", pending=None, message="已停止", ended=time.time())
+        self.motion = None
 
     def update(self, **values):
         self.current.update(values)
@@ -100,12 +103,13 @@ class LentoJobs:
                 self.capture(scene, 0)
                 message = "已获取观测，未调用模型"
                 for i in range(0 if preview else job["limit"]):
-                    if scene.regions is None:
+                    if scene.regions is None and not job["fast"]:
                         self.update(phase="observe", message="正在检查可见物体与深度")
                         scene.regions = await policy.semantic_map(http, scene)
                         self.update(regions=scene.regions)
                     self.update(phase="policy", message="正在生成下一步", turn=i+1)
-                    entry = await policy.decide(http, job["task"], scene, job["turns"], real)
+                    entry = await policy.decide(http, job["task"], scene, job["turns"], real,
+                                                execute=job["execute"])
                     action = entry["action"]
                     name = action["name"]
                     entry["frame"] = job["frame"]
@@ -114,7 +118,7 @@ class LentoJobs:
                     job["turns"].append(entry)
                     if name == "ground":
                         self.update(phase="ground", message="正在定位目标并检查深度")
-                        entry["receipt"] = await policy.ground(http, action["arg"], scene)
+                        entry["receipt"] = await policy.ground(http, action["arg"], scene, fast=job["fast"])
                         message = entry["receipt"].get("error", "已返回目标位置")
                     elif name == "finish":
                         if not real and action["status"] == "success" and not job.get("success"):
@@ -124,6 +128,12 @@ class LentoJobs:
                         message = action["arg"]
                         entry["receipt"] = {"reason": message}
                         break
+                    elif self.motion:
+                        entry["receipt"] = await self.motion.step(scene, action, i+1, self.update)
+                        self.update(phase="observe", message="本步已停稳，正在重新采集")
+                        scene = await observe(http, robot, self.motion.headers["Authorization"])
+                        self.capture(scene, job["frame"]+1)
+                        message = "已执行并重新观测，达到轮数上限"
                     elif real:
                         message = "已生成动作预览，未向机械臂发送指令"
                         entry["receipt"] = {"executed": False, "reason": message}
@@ -140,21 +150,28 @@ class LentoJobs:
                             break
                 self.update(state="done", phase="result", message=message, ended=time.time())
         except asyncio.CancelledError:
-            self.update(state="stopped", phase="result", message="已停止", ended=time.time())
+            msg = "已请求停止，请核对真机是否停稳" if job.get("hardware_motion") else "已停止"
+            self.update(state="stopped", phase="result", pending=None, message=msg, ended=time.time())
             raise
         except SceneError as exc:
             self.update(state="failed", phase="result", message=str(exc), ended=time.time())
         except Exception:
             logging.exception("Lento run failed")
             self.update(state="failed", phase="result", message="观测或仿真异常，请检查服务日志", ended=time.time())
+        finally:
+            self.motion = None
 
-    def start(self, body, http, robot, auth):
+    def start(self, body, http, robot, auth, key=None):
         mode = body.get("mode")
         task = body.get("task", "")
         limit = body.get("limit", 3)
         preview = body.get("preview", False)
+        execute = body.get("execute", False)
+        fast = body.get("fast", False)
+        if type(execute) is not bool or type(fast) is not bool or (execute and (mode!="real" or preview or not key)):
+            raise SceneError("真机执行参数无效")
         if (mode not in ("real", "sim") or not isinstance(task, str) or len(task) > 500 or
-                type(limit) is not int or not 1 <= limit <= (4 if mode == "real" else 20) or
+                type(limit) is not int or not 1 <= limit <= (4 if mode == "real" and not execute else 20) or
                 type(preview) is not bool or not isinstance(body.get("bench", ""), str)):
             raise SceneError("任务参数不正确")
         if mode == "real" and not task.strip() and not preview:
@@ -165,6 +182,7 @@ class LentoJobs:
                         "bench": sim.task if sim else None, "seed": sim.seed if sim else None,
                         "turns": [], "limit": limit, "started": time.time(), "turn": 0,
                         "state": "running", "hardware_motion": False, "preview": preview,
+                        "execute":execute, "fast":fast,
                         "model": policy.MODEL, "phase": "observe", "message": "正在获取观测"}
         self.records = {identifier: self.current, **self.records}
         if len(self.records) > MAX_RECORDS:
@@ -175,6 +193,7 @@ class LentoJobs:
             with suppress(OSError):
                 folder.rmdir()
         self.update()
+        self.motion = ReviewedMotion(http, robot, auth, key) if execute else None
         self.worker = asyncio.create_task(self.run(http, robot, auth if sim is None else None, sim, preview))
 
     async def dispatch(self, console, request):
@@ -182,21 +201,29 @@ class LentoJobs:
             return web.json_response(data, status=status, headers=HEADERS)
 
         op = request.path.removeprefix("/fastrua/api/lento/")
-        if request.method == "POST" and op in ("start", "stop"):
+        if request.method == "POST" and op in ("start", "stop", "confirm"):
             if not console.valid_key(request):
                 return reply({"error": "请刷新工作台后重试"}, 403)
             try:
                 body = await request.json()
                 if not isinstance(body, dict):
                     raise SceneError("任务格式无效")
-                if op == "stop":
+                if op == "confirm":
+                    if (not self.busy or not self.motion or not console.robot_key or
+                            request.headers.get("X-Sim-Key") != console.robot_key or
+                            body.get("id") != self.current["id"] or not self.motion.confirm(body)):
+                        return reply({"error":"请在发起任务的页面确认当前步骤"}, 409)
+                elif op == "stop":
                     if not self.busy or body.get("id") != self.current["id"]:
                         return reply({"error": "该任务已结束或已更换"}, 409)
                     await self.close()
                 elif self.busy:
                     return reply({"error": "已有 Lento 任务正在运行"}, 409)
                 else:
-                    self.start(body, console.http, console.robot, request.headers["Authorization"])
+                    key = console.robot_key if request.headers.get("X-Sim-Key") == console.robot_key else None
+                    self.start(body, console.http, console.robot, request.headers["Authorization"], key)
+                    if self.motion:
+                        return reply({"id":self.current["id"], "owner":self.motion.owner})
                 return reply({"id": self.current["id"]})
             except (SceneError, ValueError, TypeError, RecursionError):
                 return reply({"error": "请检查任务、轮数和仿真参数"}, 400)
@@ -206,7 +233,7 @@ class LentoJobs:
             if identifier and not job:
                 return reply({"error": "记录不存在"}, 404)
             if op == "status":
-                history = [{k: j[k] for k in ("id", "started", "mode", "task", "state")}
+                history = [{k: j.get(k) for k in ("id", "started", "mode", "task", "state", "execute")}
                            for j in self.records.values()]
                 model, perception = await asyncio.gather(policy.health(console.http), policy.perception(console.http))
                 return reply({"job": job, "history": history, "perception": perception,

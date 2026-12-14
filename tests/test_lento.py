@@ -126,10 +126,77 @@ class Workbench(unittest.IsolatedAsyncioTestCase):
 
     async def test_invalid_request(self):
         for bad in [{"mode":"sim","bench":"libero_spatial_t1;echo"}, {"limit":99},
-                    {"limit":True}, {"task":""}, {"mode":"robot"}, {"preview":"false"}]:
+                    {"limit":True}, {"task":""}, {"mode":"robot"}, {"preview":"false"},
+                    {"execute":True,"preview":True},{"execute":"true"},{"execute":True,"mode":"sim"}]:
             r = await self.client.post(self.start, headers=self.h, json={**self.body,**bad})
             self.assertEqual(r.status,400)
         self.assertFalse(self.robot_calls)
+
+    async def test_hardware_step_requires_fresh_approval(self):
+        from nexarm_fastrua.lento_execution import ReviewedMotion
+        calls = []
+        async def fake_edge(op, payload):
+            calls.append(op)
+            if op == "plan":
+                return {"step":{"jaw":"close"}, "ticket":"secret", "expires_in":45}
+            if op == "commit":
+                return {"running":True}
+            return {"executed":True,"settled":True,"jaw_ticks":1234}
+        scene = Scene({"wrist":"b2s="}, [.1,0,.2], "wrist", depth=np.ones((10,10)))
+        decision = {"code":"robo.set_gripper(gripper=1)", "action":{"name":"set_gripper","arg":"close"},
+                    "timing":{}}
+        confirm = "/fastrua/api/lento/confirm"
+        with patch("nexarm_fastrua.lento_jobs.observe", new=AsyncMock(return_value=scene)), \
+                patch("nexarm_fastrua.lento_execution.observe", new=AsyncMock(return_value=scene)), \
+                patch("nexarm_fastrua.lento_policy.decide", new=AsyncMock(return_value=decision)), \
+                patch.object(ReviewedMotion,"request",new=AsyncMock(side_effect=fake_edge)):
+            response = await self.client.post(self.start,headers=self.h,json={**self.body,"execute":True,"limit":1})
+            credentials = await response.json()
+            job = self.gateway.lento.current
+            for _ in range(50):
+                if job["phase"]=="review":break
+                await asyncio.sleep(.01)
+            self.assertEqual(job["phase"], "review")
+            self.assertEqual(calls, ["plan"])
+            self.assertNotIn(credentials["owner"], str(job))
+            self.assertNotIn("secret", str(job))
+            for bad in [{"owner":"other"}, {"id":"other"}, {"turn":2}]:
+                response = await self.client.post(confirm,headers=self.h,json={**credentials,"turn":1,**bad})
+                self.assertEqual(response.status,409)
+            self.assertEqual(calls, ["plan"])
+            for expected in [200,409]:
+                response = await self.client.post(confirm,headers=self.h,json={**credentials,"turn":1})
+                self.assertEqual(response.status,expected)
+            await self.gateway.lento.worker
+            self.assertEqual(calls, ["plan","commit","pulse"])
+            self.assertEqual(job["frame"],1)
+            self.assertTrue(job["turns"][0]["receipt"]["settled"])
+            self.assertIsNone(self.gateway.lento.motion)
+        response = await self.client.post("/fastrua/api/lento-joint/commit",headers=self.h,json={})
+        self.assertEqual(response.status,404)
+        self.assertFalse(self.robot_calls)
+
+    async def test_changed_observation_or_stop_prevents_commit(self):
+        from nexarm_fastrua.lento_execution import ReviewedMotion
+        for stop in (True,False):
+            client=ReviewedMotion(None,"http://127.0.0.1","auth","key")
+            calls=[]
+            async def fake_edge(op, data):
+                calls.append(op)
+                return {"step":{"jaw":"open"}, "ticket":"token", "expires_in":45}
+            client.request=fake_edge
+            scene=Scene({},[.1,0,.2],"wrist",depth=np.ones((5,5)))
+            changed=Scene({},[.1,0,.2],"wrist",depth=np.ones((5,5))*.5)
+            with patch("nexarm_fastrua.lento_execution.observe",new=AsyncMock(return_value=changed)):
+                task=asyncio.create_task(client.step(scene,{},1,lambda **kw:None))
+                await asyncio.sleep(.01)
+                if stop:
+                    task.cancel()
+                else:
+                    self.assertTrue(client.confirm({"owner":client.owner,"turn":1}))
+                with self.assertRaises(asyncio.CancelledError if stop else SceneError):
+                    await task
+            self.assertEqual(calls,["plan","cancel"])
 
     async def test_real_motion_never_dispatched(self):
         decision = {"code":"robo.set_gripper(gripper=-1)", "action":{"name":"set_gripper","arg":"open"},

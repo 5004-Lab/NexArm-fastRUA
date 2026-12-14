@@ -4,13 +4,14 @@ const set = (id, text) => { if ($(id).textContent !== text) $(id).textContent = 
 const base = '/fastrua/api/lento/';
 const states = {running:'运行中', done:'已结束', stopped:'已停止', failed:'运行失败'};
 const names = {external:'外部相机', wrist:'腕部 RGB', depth:'D405 深度图'};
-const phases = {observe:'采集观测', policy:'模型推理', ground:'目标定位', action:'仿真执行', result:'任务结果'};
+const phases = {observe:'采集观测', policy:'模型推理', ground:'目标定位', review:'等待现场确认', action:'动作执行', result:'任务结果'};
 const modelNames = {ready:'推理服务就绪', sleeping:'推理服务待机，首次调用将加载权重', loading:'模型加载中', offline:'模型服务未连接'};
 const mm = xyz => xyz?.length === 3 ? xyz.map(x => Math.round(x * 1000)).join(' / ') + ' mm' : '—';
 const clock = seconds => [Math.floor(seconds/60), Math.floor(seconds%60)].map(x=>String(x).padStart(2,'0')).join(':');
 const gb = n => (n/1e9).toFixed(1);
 let mode = 'real', selected = '', token = '', busy = false, status, job, robot, version = 0;
 let rendered = '', historyStamp = '', marker = null;
+let execute = false, owner = null, confirming = false;
 const live = new Map();
 const samples = [];
 function transfer(files) {
@@ -42,19 +43,21 @@ async function api(path, body) {
   return data;
 }
 function environment(next, reset=true) {
-  mode = next;
+  execute = next === 'execute';
+  mode = execute ? 'real' : next;
   const sim = mode === 'sim';
   $('#sim-input').hidden = !sim;
   $('#real-input').hidden = sim;
   $('#task').disabled = sim;
   $('#seed').disabled = !sim;
-  $('#real').setAttribute('aria-pressed', !sim);
+  $('#real').setAttribute('aria-pressed', !sim && !execute);
+  $('#execute').setAttribute('aria-pressed', execute);
   $('#sim').setAttribute('aria-pressed', sim);
-  set('#guard', sim ? 'MuJoCo 闭环 · 不连接真机' : '只读相机与位姿 · 不下发动作');
+  set('#guard', sim ? 'MuJoCo 闭环 · 不连接真机' : execute ? '现场逐步确认 · 每步最多 40 mm' : '只读相机与位姿 · 不下发动作');
   set('#preview', sim ? '预览场景' : '采集观测');
-  set('#run', sim ? '运行仿真' : '开始推理');
-  $('#limit').max = sim ? 20 : 4;
-  if (reset) $('#limit').value = sim ? 8 : 3;
+  set('#run', sim ? '运行仿真' : execute ? '推理并规划' : '开始推理');
+  $('#limit').max = sim || execute ? 20 : 4;
+  if (reset) $('#limit').value = sim ? 8 : execute ? 15 : 3;
   rendered = '';
 }
 function controls() {
@@ -65,7 +68,7 @@ function controls() {
   $('#preview').disabled = !allowed;
   $('#stop').disabled = !status?.active || busy || !token || !!selected;
   $('#history').disabled = busy || !!status?.active;
-  for (const id of ['#real','#sim','#limit','#index','#suite']) $(id).disabled = block;
+  for (const id of ['#real','#execute','#sim','#limit','#index','#suite','#speed']) $(id).disabled = block;
   $('#task').disabled = block || mode === 'sim';
   $('#seed').disabled = block || mode !== 'sim';
   $('#new').hidden = !selected;
@@ -132,6 +135,7 @@ function cameras() {
 function resultText(t) {
   const r = t.receipt;
   if (r.error || r.reason || r.refused) return r.error || r.reason || r.refused;
+  if (r.executed) return '已停稳 · TCP ' + mm(r.tcp_m) + ' · 夹爪 ' + r.jaw_ticks + ' 计数' + (r.partial?' · 分段移动':'');
   if (r.xy) return names[r.camera] + ' · ' + r.query + '\n' + r.engine + (r.xyz_m ? '\n基座 XYZ  ' + mm(r.xyz_m) : '\n归一化坐标  ' + r.xy.join(' / '));
   if (r.tcp_m) return (r.blocked ? '路径受阻' : r.reached ? '已到达' : '仿真反馈') + ' · ' + (r.steps || 0) + ' 步\nTCP  ' + mm(r.tcp_m) + '\n夹爪开度  ' + (r.width_m*1000).toFixed(1) + ' mm';
   return '等待反馈…';
@@ -159,8 +163,23 @@ function turns() {
   const tokens = timings.reduce((n,t)=>n+(t.tokens||0),0);
   set('#metrics', timings.length ? '累计推理 ' + seconds.toFixed(2) + ' s · 输出 ' + tokens + ' tokens' : '推理用时与输出长度将在此显示');
 }
+function reviewStep() {
+  const plan = job?.pending;
+  const show = execute && !selected && job?.id === status.active && job?.phase === 'review' && !!plan;
+  $('#review').hidden = !show;
+  $('#confirm').disabled = !show || confirming || busy || owner?.id !== job?.id;
+  if (!show) return;
+  const left = Math.max(0, Math.ceil(job.expires - Date.now()/1000));
+  set('#step-label', '第 ' + job.turn + ' 轮 · ' + (plan.jaw ? (plan.jaw==='open'?'张开夹爪':'闭合夹爪') : '移动机械臂'));
+  set('#step-check', plan.jaw ? '当前位置 ' + mm(plan.tcp_m) + ' · 请确认夹爪内外均无人手' :
+    'TCP ' + mm(plan.tcp_m) + ' → ' + mm(plan.goal_m) + (plan.partial?' · 仅执行本段':'') +
+    ' · 关节角 ' + plan.joints_deg.join(' / ') + '°');
+  set('#review-note', owner?.id === job.id ? '请在现场检查路径与桌面净空，远离机械臂。确认后会真实运动，剩余 ' + left + ' 秒。' :
+    '需要在发起本次任务的页面确认。');
+}
 function render() {
   job = status.job?.mode === mode ? status.job : null;
+  if (job && !selected && !status.active && !!job.execute !== execute && !job.preview) job = null;
   const running = job?.state === 'running', sim = mode === 'sim', files = status.files;
   const ready = ['ready','sleeping'].includes(status.model);
   const preparation = !files.converted && files.bytes ? (files.done === 18 ? '正在校验或转换模型' :
@@ -187,12 +206,13 @@ function render() {
   const stamp = status.history.map(h=>h.id+h.state+h.task).join();
   if (stamp !== historyStamp) {
     const list = status.history.filter(h=>h.state!=='running').map(h=>new Option(
-      new Date(h.started*1000).toLocaleString('zh-CN',{hour12:false}) + ' · ' + (h.mode === 'real'?'真机':'仿真') + ' · ' + h.task.slice(0,28), h.id));
+      new Date(h.started*1000).toLocaleString('zh-CN',{hour12:false}) + ' · ' + (h.execute?'执行':h.mode === 'real'?'观测':'仿真') + ' · ' + h.task.slice(0,28), h.id));
     $('#history').replaceChildren(new Option('当前任务',''),...list);
     $('#history').value = selected;
     historyStamp = stamp;
   }
   controls();
+  reviewStep();
   cameras();
   turns();
 }
@@ -204,7 +224,7 @@ async function refresh() {
     if (seq !== version) return;
     status = next;
     if (next.job && (selected || next.active)) {
-      if (mode !== next.job.mode) environment(next.job.mode);
+      if (mode !== next.job.mode || (!next.job.preview && execute !== !!next.job.execute)) environment(next.job.execute?'execute':next.job.mode);
     }
     if (!selected && next.active && next.job.id !== next.active) return;
     render();
@@ -217,7 +237,7 @@ async function refresh() {
 }
 async function poll() {
   await refresh();
-  setTimeout(poll, status?.active ? 1000 : 4000);
+  setTimeout(poll, status?.active ? 650 : 4000);
 }
 async function device() {
   if (mode==='real' && !selected && !document.hidden) {
@@ -232,10 +252,11 @@ async function submit(preview=false, stop=false) {
   error();
   controls();
   try {
-    const payload = {mode, task:$('#task').value.trim(), limit:Number($('#limit').value),
+    const payload = {mode, task:$('#task').value.trim(), execute:execute && !preview, fast:$('#speed').value==='fast',
+      limit:execute && preview ? 1 : Number($('#limit').value),
       bench:'libero_' + $('#suite').value + '_t' + $('#index').value, seed:Number($('#seed').value), preview};
     if (stop) await api('lento/stop', {id:status.active});
-    else await api('lento/start',payload);
+    else owner = await api('lento/start',payload);
   } catch(e) { error(e.message); token=''; }
   finally { busy=false; await refresh(); }
 }
@@ -244,7 +265,15 @@ $('#preview').onclick = () => { if ($('#limit').reportValidity() && $('#seed').r
 $('#stop').onclick = () => submit(false,true);
 $('#history').onchange = e => { selected=e.target.value; error(); refresh(); };
 $('#new').onclick = () => { $('#history').value=''; selected=''; error(); refresh(); };
-for (const id of ['sim','real']) $('#'+id).onclick = () => { environment(id); error(); render(); };
+$('#confirm').onclick = async () => {
+  if (confirming || $('#confirm').disabled || !owner?.owner || owner.id!==job?.id || selected) return;
+  confirming=true;
+  $('#confirm').disabled=true;
+  try { await api('lento/confirm',{id:job.id,turn:job.turn,owner:owner.owner}); }
+  catch(e) { error(e.message); }
+  finally { await refresh(); confirming=false; }
+};
+for (const id of ['sim','real','execute']) $('#'+id).onclick = () => { environment(id); error(); render(); };
 $('#wall-mode').onclick = () => {
   const enabled = document.body.classList.toggle('wall-mode');
   $('#wall-mode').setAttribute('aria-pressed', enabled);

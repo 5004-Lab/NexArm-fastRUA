@@ -4,6 +4,14 @@
 .modes button { min-height:28px; padding:3px 12px }
 .modes button + button { margin-left:-1px }
 .modes [aria-pressed=true] { background:#e0edf7; color:#17486a; border-color:#5888aa; z-index:1 }
+.lento #execute[aria-pressed=true] { color:#7c3505; background:#fff1d5; border-color:#bd681e }
+.lento #review:not([hidden]) { margin:.65em 0; display:flex; gap:.7em; flex-wrap:wrap; align-items:center; padding:10px 14px; background:#fff6df; border:1px solid #cf8935; border-radius:7px; color:#71320b }
+.lento #review p { margin:4px 0; font-size:.94em; font-variant-numeric:tabular-nums }
+.lento #review-note { font-size:.9em }
+.lento #confirm { margin-left:auto; background:#974106; color:white; border-color:#823204; min-height:36px }
+.lento #confirm:disabled { opacity:.6 }
+.lento #speed { max-width:145px }
+.lento .modes { flex-wrap:wrap }
 .lento .controls { align-items:center }
 .lento #task { min-height:47px; line-height:1.4 }
 #sim-input { display:flex; flex:1 1 260px; gap:7px; flex-wrap:wrap }

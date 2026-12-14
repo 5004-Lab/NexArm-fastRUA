@@ -112,6 +112,8 @@ class Console:
         if not path.startswith(("/api/", "/fastrua/api/")) or request.rel_url.raw_path != path or ".." in path:
             return error(404, "资源不存在")
 
+        if path.startswith("/fastrua/api/lento-joint"):
+            return error(404, "资源不存在")
         if path.startswith("/fastrua/api/lento/"):
             return await self.lento.dispatch(self, request)
         is_sim = path.startswith(("/fastrua/api/sim/", "/fastrua/api/rl/"))

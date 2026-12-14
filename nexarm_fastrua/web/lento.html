@@ -22,7 +22,7 @@
       <div class="section-title">
         <h1 id="page-title">Lento 1.0</h1>
         <div class="modes" role="group" aria-label="运行环境">
-          <button id="real" aria-pressed="true" disabled>真机观测</button><button id="sim" aria-pressed="false" disabled>LIBERO 仿真</button>
+          <button id="real" aria-pressed="true" disabled>真机观测</button><button id="execute" aria-pressed="false" disabled>真机执行</button><button id="sim" aria-pressed="false" disabled>LIBERO 仿真</button>
         </div>
         <span id="guard">只读相机与位姿 · 不下发动作</span>
       </div>
@@ -36,6 +36,7 @@
           <label>种子<input type="number" id="seed" value="0" min="0" max="9999" required></label>
         </div>
         <label>最多轮数<input id="limit" type="number" min="1" max="4" value="3" required></label>
+        <label>感知模式<select id="speed"><option value="fast">快速 · Lento</option><option value="full">完整 · 多模型</option></select></label>
         <label>运行记录<select id="history"><option value="">当前任务</option></select></label>
         <div class="actions">
           <button id="preview" type="button" disabled>采集观测</button>
@@ -43,6 +44,10 @@
           <button class="stop" id="stop" type="button" disabled>停止任务</button>
         </div>
       </form>
+      <div id="review" role="alert" hidden>
+        <div><strong id="step-label"></strong><p id="step-check"></p><span id="review-note"></span></div>
+        <button id="confirm" type="button" disabled>确认执行本步</button>
+      </div>
       <div class="statusbar">
         <div><span id="status-dot" class="dot"></span><span id="status" role="status">正在连接模型服务…</span></div>
         <div class="stats"><span id="pose">TCP —</span><span id="count">轮次 —</span><span id="elapsed">00:00</span></div>
@@ -71,7 +76,7 @@
             </div>
             <div class="stage-tabs">
               <span data-phase="observe">观测<small>RGB-D</small></span><span data-phase="policy">决策<small>POLICY</small></span>
-              <span data-phase="ground">定位<small>GROUND</small></span><span data-phase="action">仿真<small>ACTION</small></span>
+              <span data-phase="ground">定位<small>GROUND</small></span><span data-phase="action">动作<small>ACTION</small></span>
               <span data-phase="result">结果<small>RESULT</small></span>
             </div>
             <div class="process-body" tabindex="0">
