@@ -9,6 +9,10 @@ from aiohttp import ClientError, ClientTimeout
 from .lento_scene import SceneError, observe
 
 
+class ViewPlanRejected(SceneError):
+    """The gateway could not plan a viewpoint. No ticket or movement was issued."""
+
+
 class ReviewedMotion:
     def __init__(self, http, robot, authorization, key, automatic=False):
         self.http, self.robot = http, robot
@@ -40,7 +44,13 @@ class ReviewedMotion:
                                       timeout=ClientTimeout(total=6 if op=="plan" else 2.5)) as r:
                 data = await r.json()
                 if r.status != 200 or not isinstance(data, dict):
-                    raise SceneError(str(data.get("error") or "机器人端拒绝本步")[:180])
+                    reason = str(data.get("error") or "机器人端拒绝本步")[:180]
+                    if op == "plan" and r.status == 409 and reason in (
+                            "当前姿态没有通过限位、碰撞和桌面净空检查的短步路径",
+                            "无法规划持续接近目标的关节路径",
+                            "Target lies outside the measured workspace"):
+                        raise ViewPlanRejected(reason)
+                    raise SceneError(reason)
                 return data
         except (ClientError, asyncio.TimeoutError, ValueError, AttributeError):
             raise SceneError("机器人端通信中断，请检查真机状态，不会重发动作") from None

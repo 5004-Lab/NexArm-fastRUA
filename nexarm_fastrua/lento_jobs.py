@@ -19,7 +19,8 @@ from aiohttp import web
 from . import ROOT
 from . import lento_policy as policy
 from .lento_container import GreenBox, box_request, green_box
-from .lento_execution import ReviewedMotion
+from .lento_execution import ReviewedMotion, ViewPlanRejected
+from .lento_views import VIEW_COUNT, require_view, view_goals
 from .lento_workspace import outside, reachable_point
 from .lento_scene import SceneError, Simulator, observe, simulator_available
 
@@ -117,6 +118,94 @@ class LentoJobs:
         self.update(frame=index, cameras=list(scene.images), tcp=scene.tcp, depth=scene.depth is not None,
                     note=scene.reason, camera=scene.camera)
 
+    async def ground_real(self, http, robot, scene, entry, container, opening, is_box):
+        job = self.current
+        motion = self.motion
+        query = entry["action"]["arg"]
+        moves = []
+
+        async def locate():
+            if is_box:
+                result = dict(opening, camera="wrist", query=query, engine="D405 · 盒口测量",
+                              reference="opening_center_at_rim_height")
+            else:
+                result = await policy.ground(http, query, scene, fast=job["fast"])
+                result = await asyncio.to_thread(reachable_point, scene, result, job["task"])
+            if moves:
+                result.update(view_moves=len(moves), fresh_tcp_m=scene.tcp)
+            entry["receipt"] = result
+            if result.get("outside_workspace") or (result.get("error") and not result.get("needs_view")):
+                raise SceneError(result["error"])
+            return not result.get("needs_view")
+
+        async def recapture():
+            nonlocal scene, opening
+            motion.check_connection()
+            scene = await observe(http, robot, motion.headers["Authorization"])
+            self.capture(scene, job["frame"]+1)
+            entry.update(frame=job["frame"], regions=None)
+            require_view(scene)
+            if container:
+                opening = await asyncio.to_thread(container.locate, scene, job["frame"])
+
+        if await locate():
+            return scene, opening
+        self.update(phase="observe", message="目标未看清，原位重新采集 RGB-D")
+        await recapture()
+        if await locate():
+            return scene, opening
+        if not motion.automatic:
+            raise SceneError(entry["receipt"]["error"])
+
+        entry["views"] = moves
+        entry["view_plans"] = []
+        visited = [scene.tcp]
+        for index in range(VIEW_COUNT):
+            choices = await asyncio.to_thread(
+                lambda: list(view_goals(scene, index, query, is_box, entry["receipt"], visited, job["turns"])))
+            while choices:
+                motion.check_connection()
+                self.update(phase="policy", message=f"Lento 正在看双视角，判断第 {index+1} 次取景位置")
+                selected, reason, timing = await policy.choose_view(
+                    http, job["task"], query, scene, choices, entry["receipt"]["error"], moves)
+                decision = {"frame":job["frame"], "reason":reason, "timing":timing}
+                entry["view_plans"].append(decision)
+                if selected is None:
+                    entry["receipt"]["error"] = reason + "，已停止取景"
+                    raise SceneError(entry["receipt"]["error"])
+                label, goal = choices.pop(selected)
+                decision.update(label=label, goal_m=goal)
+                self.update(phase="action", message=f"取景 {index+1}/{VIEW_COUNT} · {reason}，{label}")
+                try:
+                    result = await motion.step(scene, {"name":"move_pose", "arg":goal},
+                                               job["turn"], self.update)
+                except ViewPlanRejected as exc:
+                    # Re-select from the remaining views only on a rejected preflight.
+                    decision["rejected"] = str(exc)
+                    continue
+                except SceneError as exc:
+                    entry["receipt"] = {"error":str(exc), "executed":None}
+                    raise
+                moves.append({"label":label, "reason":reason, "goal_m":goal, "tcp_m":result.get("tcp_m"),
+                              "settled":result.get("settled",False), "from_frame":job["frame"]})
+                if result.get("error") or not (result.get("settled") and result.get("executed")):
+                    entry["receipt"] = result
+                    raise SceneError(result.get("error") or "取景动作未确认停稳")
+                break
+            else:
+                break
+            self.update(phase="ground", message=f"{label}已停稳，重新定位同一目标")
+            await recapture()
+            moves[-1].update(frame=job["frame"], tcp_m=scene.tcp)
+            if await locate():
+                return scene, opening
+            visited.append(scene.tcp)
+        target = "完整绿色盒口和有效深度" if is_box else "目标和有效深度"
+        detail = f"已换位 {len(moves)} 次" if moves else "未找到可用的取景路径"
+        reason = f"{detail}，仍未确认{target}。已停止，未继续抓放。"
+        entry["receipt"]["error"] = reason
+        raise SceneError(reason)
+
     async def run(self, http, robot, auth, sim, preview):
         job = self.current
         real = sim is None
@@ -155,30 +244,18 @@ class LentoJobs:
                     job["turns"].append(entry)
                     if name == "ground":
                         self.update(phase="ground", message="正在定位目标并检查深度")
-                        if self.motion and box_request(action["arg"], job["task"]):
-                            if container is None:
+                        if self.motion:
+                            is_box = box_request(action["arg"], job["task"])
+                            if is_box and container is None:
                                 container = GreenBox()
                                 measured_frame = job["frame"]
                                 opening = await asyncio.to_thread(container.locate, scene, measured_frame)
-                            if opening.get("needs_view"):
-                                self.update(message="正在重新采集绿色盒口和深度")
-                                self.motion.check_connection()
-                                scene = await observe(http, robot, self.motion.headers["Authorization"])
-                                measured_frame = job["frame"]+1
-                                self.capture(scene, measured_frame)
-                                entry.update(frame=measured_frame, regions=None)
-                                opening = await asyncio.to_thread(container.locate, scene, measured_frame)
-                            entry["receipt"] = dict(opening, camera="wrist", query=action["arg"],
-                                                    engine="D405 · 盒口测量", executed=False,
-                                                    reference="opening_center_at_rim_height")
-                            if opening.get("error"):
-                                raise SceneError(opening["error"])
+                            scene, opening = await self.ground_real(http, robot, scene, entry, container, opening, is_box)
+                            measured_frame = job["frame"]
+                            if entry["receipt"].get("view_moves"):
+                                replanned.clear()
                         else:
                             entry["receipt"] = await policy.ground(http, action["arg"], scene, fast=job["fast"])
-                        if self.motion and not entry["receipt"].get("reference"):
-                            entry["receipt"] = await asyncio.to_thread(reachable_point, scene, entry["receipt"], job["task"])
-                            if entry["receipt"].get("outside_workspace"):
-                                raise SceneError(entry["receipt"]["error"])
                         message = entry["receipt"].get("error", "已返回目标位置")
                     elif name == "finish":
                         if not real and action["status"] == "success" and not job.get("success"):

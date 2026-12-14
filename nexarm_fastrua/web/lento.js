@@ -141,7 +141,9 @@ function cameras() {
   const target = job?.turns.findLast(t=>t.action?.name==='ground');
   marker = target?.receipt.error ? null : target?.receipt.xy;
   const focus = target?.receipt.camera || job?.camera;
-  const caption = target?.receipt.error ? '未确认目标位置' : target ? target.action.arg : names[focus] || '';
+  const searching = target?.receipt.needs_view && job.state === 'running' && target === job.turns.at(-1);
+  const caption = searching ? '重新取景中 · ' + target.action.arg :
+    target?.receipt.error ? '未确认目标位置' : target ? target.action.arg : names[focus] || '';
   tile('analysis', frame(focus, target?.receipt.source_frame ?? target?.frame ?? job?.frame), caption, '采集观测或开始推理后显示');
   set('#frame-info', job?.frame != null ? job.note || (job.depth ? 'RGB-D 已配准' : '仅 RGB') : realtime ? '实时预览' : '请选择仿真任务');
 }
@@ -181,13 +183,18 @@ function turns() {
     stamp.textContent = t.timing.seconds + ' s';
     h.append(stamp);
     pre.textContent = t.code;
-    p.textContent = resultText(t);
+    const seeking = t.receipt.needs_view && job.state === 'running' && i === records.length-1;
+    const details = (t.views || []).map((view,n) =>
+      '取景 ' + (n+1) + ' · ' + view.reason + ' → ' + view.label + ' · ' +
+      (view.settled ? 'TCP ' + mm(view.tcp_m) : '未确认停稳'));
+    details.push(seeking ? job.message : resultText(t));
+    p.textContent = details.join('\n');
     row.append(h, pre, p);
     return row;
   }).reverse();
   $('#turns').replaceChildren(...nodes);
   $('.process-body').scrollTop = 0;
-  const timings = records.flatMap(t => [t.timing,t.receipt?.pointing]).filter(Boolean);
+  const timings = records.flatMap(t => [t.timing,t.receipt?.pointing,...(t.view_plans||[]).map(p=>p.timing)]).filter(Boolean);
   const seconds = timings.reduce((n,t)=>n+t.seconds,0);
   const tokens = timings.reduce((n,t)=>n+(t.tokens||0),0);
   set('#metrics', timings.length ? '累计推理 ' + seconds.toFixed(2) + ' s · 输出 ' + tokens + ' tokens' : '推理用时与输出长度将在此显示');

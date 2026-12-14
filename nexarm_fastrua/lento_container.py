@@ -17,6 +17,11 @@ _GREEN_BOX = re.compile(
     r"(?:绿|青色|薄荷色)[^，。；,]{0,8}?(?:盒|箱|容器|罐|筐)|"
     r"\b(?:green|mint|teal|turquoise)\b(?:[\s-]+\w+){0,4}[\s-]+(?:box|tin|container|bin|basket)\b", re.I)
 _OPENING = re.compile(r"盒口|盒子|盒内|箱子|容器|开口内|\b(?:opening|box|tin|container|bin)\b", re.I)
+_RELATION = re.compile(
+    r"[,，。；;]|\b(?:in front of|behind|beside|near|next to|to the (?:left|right) of|"
+    r"left of|right of|above|below|under|between|closest to|in the vicinity of|"
+    r"in(?:side)? (?:the |a )?(?=(?:green|mint|teal|turquoise|box|tin|container|bin)\b))\b", re.I)
+_PART = re.compile(r"积木|木块|方块|圆柱|螺丝刀|手柄|\b(?:block|cube|cylinder|screwdriver|handle|puck)\b", re.I)
 
 
 def green_box(text):
@@ -24,9 +29,11 @@ def green_box(text):
 
 
 def box_request(query, task):
-    # A block next to a box is still a block query.
-    subject = re.split(r"[,，。；]|\b(?:beside|near|next to)\b", query, maxsplit=1, flags=re.I)[0]
-    if re.search(r"(?:旁边|旁|附近|左侧|右侧|前方).*(?:积木|螺丝刀|木块)", subject):
+    # English usually puts the landmark last, Chinese often puts it first.
+    subject = _RELATION.split(query, maxsplit=1)[0]
+    if re.search(r"[\u4e00-\u9fff]", subject):
+        subject = re.split(r"(?:前面|后面|前方|后方|旁边|旁|附近|左侧|右侧|左边|右边|面前|正前|正后)的?", subject)[-1] or subject
+    if _PART.search(subject):
         return False
     return green_box(subject) or (green_box(task) and bool(_OPENING.search(subject)))
 
@@ -134,7 +141,7 @@ class GreenBox:
             if match and not match["partially_occluded"] and self.rim_still_visible(scene):
                 return {**self.point, "source_frame":self.frame,
                         "selection":"外部轮廓与当前腕部盒沿深度均吻合，沿用本任务实测盒口"}
-        return {"error":"腕部未确认完整绿色盒口和有效深度，无法确定放置点。请在停机后调整视野，让盒口完整入镜。",
+        return {"error":"腕部未确认完整绿色盒口和有效深度，无法确定放置点。",
                 "needs_view":True}
 
     def rim_still_visible(self, scene):
